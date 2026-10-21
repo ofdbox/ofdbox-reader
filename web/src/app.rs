@@ -4,6 +4,7 @@ use ofdbox_reader_ui::{
     FontMatchPolicy, OpenFileButton, PageStage, ReaderHandle, ReaderStyles, ThumbnailList,
     ThumbnailOptions, use_reader,
 };
+use std::sync::Mutex;
 
 /// 通过 Local Font Access API 读取本机字体，匹配文档声明的字体名后注入渲染器。
 fn load_local_fonts(
@@ -29,6 +30,14 @@ fn load_local_fonts(
     names.dedup();
 
     spawn(async move {
+        if CACHED_FALLBACK.lock().expect("fallback cache").is_none()
+            && let Some(bytes) = read_cached_fallback().await
+        {
+            *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
+            reader.load_local_fonts_with_fallback(Vec::new(), Some(bytes));
+            status.set(Some("使用缓存字体，正在读取本机字体…".to_owned()));
+        }
+
         status.set(Some("正在读取本机字体…".to_owned()));
 
         let mut eval = document::eval(
@@ -193,9 +202,14 @@ fn load_local_fonts(
 
         let count = fonts.len();
         let fallback = select_fallback(&fonts, &policy);
+        let cache_bytes = fallback.clone();
         reader.load_local_fonts_with_fallback(fonts, fallback);
         prompt.set(false);
         status.set(Some(format!("已加载 {count} 个本机字体")));
+        if let Some(bytes) = cache_bytes {
+            *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
+            let _ = write_cached_fallback(&bytes).await;
+        }
     });
 }
 
@@ -217,6 +231,69 @@ fn select_fallback(fonts: &[(String, Vec<u8>)], policy: &FontMatchPolicy) -> Opt
     }
 
     None
+}
+
+static CACHED_FALLBACK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+fn apply_cached_fallback(reader: &mut ReaderHandle) {
+    if let Some(bytes) = CACHED_FALLBACK.lock().expect("fallback cache").as_ref() {
+        reader.load_local_fonts_with_fallback(Vec::new(), Some(bytes.clone()));
+    }
+}
+
+async fn read_cached_fallback() -> Option<Vec<u8>> {
+    let mut eval = document::eval(
+        r#"
+        try {
+            const request = indexedDB.open('ofdbox-reader', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('fonts');
+            const db = await new Promise((resolve, reject) => {
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            const value = await new Promise((resolve, reject) => {
+                const tx = db.transaction('fonts', 'readonly').objectStore('fonts').get('fallback');
+                tx.onsuccess = () => resolve(tx.result);
+                tx.onerror = () => reject(tx.error);
+            });
+            dioxus.send(value ? value.name + '\n' + value.data : '');
+        } catch (_) {
+            dioxus.send('');
+        }
+        "#,
+    );
+    let payload = eval.recv::<String>().await.ok()?;
+    let (_, data) = payload.split_once('\n')?;
+    base64::engine::general_purpose::STANDARD.decode(data).ok()
+}
+
+async fn write_cached_fallback(bytes: &[u8]) {
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut eval = document::eval(
+        r#"
+        try {
+            const data = await dioxus.recv();
+            const request = indexedDB.open('ofdbox-reader', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('fonts');
+            const db = await new Promise((resolve, reject) => {
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error);
+            });
+            await new Promise((resolve, reject) => {
+                const tx = db.transaction('fonts', 'readwrite').objectStore('fonts');
+                tx.put({ name: 'cached-cjk', data }, 'fallback');
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => reject(tx.error);
+            });
+            dioxus.send(true);
+        } catch (_) {
+            dioxus.send(false);
+        }
+        "#,
+    );
+    if eval.send(data).is_ok() {
+        let _ = eval.recv::<bool>().await;
+    }
 }
 
 fn parse_thumbnail_options(search: &str) -> Option<ThumbnailOptions> {
@@ -287,8 +364,10 @@ pub fn App() -> Element {
                             label: "打开 OFD",
                             on_load: move |(name, bytes)| {
                                 reader.open_bytes(name, bytes);
+                                let needs_local_fonts = reader.has_missing_fonts();
+                                apply_cached_fallback(&mut reader);
                                 panel_open.set(true);
-                                if reader.has_missing_fonts() {
+                                if needs_local_fonts {
                                     load_local_fonts(reader, font_status, font_prompt);
                                 }
                             },
@@ -301,8 +380,10 @@ pub fn App() -> Element {
                             label: "+",
                             on_load: move |(name, bytes)| {
                                 reader.open_bytes(name, bytes);
+                                let needs_local_fonts = reader.has_missing_fonts();
+                                apply_cached_fallback(&mut reader);
                                 panel_open.set(true);
-                                if reader.has_missing_fonts() {
+                                if needs_local_fonts {
                                     load_local_fonts(reader, font_status, font_prompt);
                                 }
                             },
