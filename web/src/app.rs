@@ -21,6 +21,7 @@ fn load_local_fonts(
 
     let policy = reader.font_policy();
     let mut names = reader.font_names();
+    let document_names = names.clone();
     log::debug!("local fonts: document declares {names:?}");
 
     names.extend(policy.final_fallback.iter().cloned());
@@ -91,7 +92,7 @@ fn load_local_fonts(
                 });
 
                 matched.push([font.family, font.fullName, font.postscriptName, dataUrl].join('\n'));
-                if (matched.length >= 6) break;
+                if (matched.length >= 32) break;
             }
 
             dioxus.send(matched.length);
@@ -174,6 +175,20 @@ fn load_local_fonts(
                 names.replace('\n', " / "),
                 bytes.len()
             );
+        }
+
+        for name in &document_names {
+            let key = FontMatchPolicy::normalize(name);
+            let resolved = fonts.iter().any(|(labels, _)| {
+                labels.split('\n').any(|label| {
+                    let label = FontMatchPolicy::normalize(label);
+                    !label.is_empty()
+                        && (label == key || label.contains(&key) || key.contains(&label))
+                })
+            });
+            if !resolved {
+                log::debug!("local fonts: unresolved document font {name}");
+            }
         }
 
         let count = fonts.len();

@@ -141,6 +141,17 @@ impl FontMatchPolicy {
     }
 
     /// 平台加载字体时需要的候选名称，包括最终兜底。
+    /// Expand exact and substring aliases for one font name.
+    pub fn candidate_keys(&self, key: &str) -> Vec<String> {
+        let mut keys = self.alias_keys(key);
+        for (needle, aliases) in &self.substring_fallbacks {
+            if key.contains(needle) {
+                keys.extend(aliases.iter().map(|alias| Self::normalize(alias)));
+            }
+        }
+        keys
+    }
+
     pub fn wanted_keys(&self, names: &[String]) -> HashSet<String> {
         let mut wanted = HashSet::new();
 
@@ -364,7 +375,7 @@ fn lookup_local_font(
     }
 
     for key in candidates.into_iter().filter(|key| !key.is_empty()) {
-        for alias in policy.alias_keys(&key) {
+        for alias in policy.candidate_keys(&key) {
             if let Some(bytes) = fonts.get(&alias) {
                 return Some(Arc::clone(bytes));
             }
