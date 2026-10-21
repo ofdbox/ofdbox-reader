@@ -84,6 +84,12 @@ impl Default for FontMatchPolicy {
                     "couriernew".into(),
                     "couriernewpsmt".into(),
                 ],
+                vec![
+                    "fangsong".into(),
+                    "仿宋".into(),
+                    "仿宋gb2312".into(),
+                    "仿宋_gb2312".into(),
+                ],
             ],
             substring_fallbacks: vec![
                 (
@@ -106,10 +112,18 @@ impl Default for FontMatchPolicy {
                 ),
             ],
             final_fallback: vec![
-                "Microsoft YaHei".into(),
-                "微软雅黑".into(),
                 "SimSun".into(),
                 "宋体".into(),
+                "NSimSun".into(),
+                "新宋体".into(),
+                "FangSong".into(),
+                "仿宋".into(),
+                "KaiTi".into(),
+                "楷体".into(),
+                "SimHei".into(),
+                "黑体".into(),
+                "Microsoft YaHei".into(),
+                "微软雅黑".into(),
                 "Noto Sans CJK SC".into(),
                 "PingFang SC".into(),
             ],
