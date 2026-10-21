@@ -6,9 +6,12 @@
 mod open_file;
 mod page_stage;
 mod theme;
+mod thumbnail_list;
 mod use_reader;
 
+pub use ofdbox_reader_core::ThumbnailOptions;
 pub use open_file::{OpenFileButton, OpenFileButtonProps};
 pub use page_stage::{PageStage, PageStageProps};
 pub use theme::{READER_CSS, ReaderStyles};
-pub use use_reader::{ReaderHandle, use_reader};
+pub use thumbnail_list::{ThumbnailList, ThumbnailListProps};
+pub use use_reader::{ReaderHandle, use_reader, use_reader_with_thumbnails};

@@ -1,5 +1,12 @@
 use dioxus::prelude::*;
-use ofdbox_reader_ui::{PageStage, ReaderHandle, ReaderStyles, use_reader};
+use ofdbox_reader_ui::{
+    PageStage, ReaderHandle, ReaderStyles, ThumbnailList, ThumbnailOptions, use_reader,
+};
+
+const DESKTOP_THUMBNAIL_OPTIONS: ThumbnailOptions = ThumbnailOptions {
+    max_dimension: 200,
+    max_dpi: 30.0,
+};
 
 fn pick_and_open(mut reader: ReaderHandle) {
     let desktop = dioxus::desktop::window();
@@ -31,6 +38,10 @@ fn pick_and_open(mut reader: ReaderHandle) {
 #[component]
 pub fn App() -> Element {
     let mut reader = use_reader();
+    use_hook(move || {
+        let mut reader = reader;
+        reader.set_thumbnail_options(DESKTOP_THUMBNAIL_OPTIONS);
+    });
 
     let count = (reader.page_count)();
     let current = (reader.current_page)();
@@ -52,14 +63,11 @@ pub fn App() -> Element {
                 if let Some(name) = file_name {
                     div { class: "file-name", title: "{name}", "{name}" }
                 }
-                div { class: "page-list",
-                    for index in 0..count {
-                        button {
-                            class: if index == current { "page-item active" } else { "page-item" },
-                            onclick: move |_| reader.go_to(index),
-                            "第 {index + 1} 页"
-                        }
-                    }
+                ThumbnailList {
+                    page_count: reader.page_count,
+                    current: reader.current_page,
+                    thumbnails: reader.thumbnails,
+                    on_select: move |index| reader.go_to(index),
                 }
             }
             main { class: "main",

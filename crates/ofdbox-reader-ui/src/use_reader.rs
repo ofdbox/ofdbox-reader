@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use ofdbox_reader_core::ReaderSession;
+use ofdbox_reader_core::{ReaderSession, ThumbnailOptions};
 
 /// 阅读器状态与操作入口。
 #[derive(Clone, Copy)]
@@ -17,10 +17,20 @@ pub struct ReaderHandle {
     pub current_page: Signal<usize>,
     /// 当前文件名。
     pub file_name: Signal<Option<String>>,
+    /// 每页缩略图（PNG data URL）。
+    pub thumbnails: Signal<Vec<Option<String>>>,
+    thumbnail_epoch: Signal<u64>,
+    generate_thumbnails: bool,
+    thumbnail_options: ThumbnailOptions,
 }
 
-/// 在组件中创建阅读器状态。
+/// 在组件中创建阅读器状态（桌面/Web 默认生成缩略图）。
 pub fn use_reader() -> ReaderHandle {
+    use_reader_with_thumbnails(true)
+}
+
+/// 在组件中创建阅读器状态，可关闭缩略图生成（例如手机端）。
+pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
     ReaderHandle {
         session: use_signal(|| None::<ReaderSession>),
         page_url: use_signal(|| None::<String>),
@@ -29,6 +39,10 @@ pub fn use_reader() -> ReaderHandle {
         page_count: use_signal(|| 0usize),
         current_page: use_signal(|| 0usize),
         file_name: use_signal(|| None::<String>),
+        thumbnails: use_signal(Vec::new),
+        thumbnail_epoch: use_signal(|| 0u64),
+        generate_thumbnails,
+        thumbnail_options: ThumbnailOptions::default(),
     }
 }
 
@@ -39,6 +53,7 @@ impl ReaderHandle {
         self.error.set(None);
 
         let mut session = ReaderSession::default();
+        session.set_thumbnail_options(self.thumbnail_options);
         let result = session.open_bytes(bytes);
 
         if result.is_ok() {
@@ -51,6 +66,7 @@ impl ReaderHandle {
                 self.current_page.set(0);
                 self.file_name.set(Some(name));
                 self.refresh();
+                self.restart_thumbnails();
             }
             Err(error) => {
                 self.error.set(Some(error.to_string()));
@@ -120,6 +136,22 @@ impl ReaderHandle {
         }
     }
 
+    /// 设置缩略图渲染参数；已打开文档时立即重新生成。
+    pub fn set_thumbnail_options(&mut self, options: ThumbnailOptions) {
+        self.thumbnail_options = options;
+
+        if let Some(session) = self.session.write().as_mut() {
+            session.set_thumbnail_options(options);
+        }
+
+        self.restart_thumbnails();
+    }
+
+    /// 当前缩略图渲染参数。
+    pub fn thumbnail_options(&self) -> ThumbnailOptions {
+        self.thumbnail_options
+    }
+
     /// 当前文档声明的字体名称。
     pub fn font_names(&mut self) -> Vec<String> {
         let mut session = self.session.write();
@@ -140,6 +172,7 @@ impl ReaderHandle {
 
         if applied {
             self.refresh();
+            self.restart_thumbnails();
         } else {
             self.error.set(Some("请先打开 OFD 文档".to_owned()));
         }
@@ -153,5 +186,53 @@ impl ReaderHandle {
     /// 是否已打开文档。
     pub fn has_document(&self) -> bool {
         (self.page_count)() > 0
+    }
+
+    fn restart_thumbnails(&mut self) {
+        let count = (self.page_count)();
+        let epoch = (self.thumbnail_epoch)() + 1;
+        self.thumbnail_epoch.set(epoch);
+
+        if !self.generate_thumbnails {
+            self.thumbnails.set(Vec::new());
+            return;
+        }
+
+        self.thumbnails.set(vec![None; count]);
+        self.spawn_thumbnail_task(count, epoch);
+    }
+
+    fn spawn_thumbnail_task(&self, count: usize, epoch: u64) {
+        let mut handle = *self;
+
+        spawn(async move {
+            for index in 0..count {
+                if (handle.thumbnail_epoch)() != epoch {
+                    return;
+                }
+
+                let thumbnail = {
+                    let mut session = handle.session.write();
+                    session
+                        .as_mut()
+                        .and_then(|session| session.render_thumbnail(index).ok())
+                };
+
+                if (handle.thumbnail_epoch)() != epoch {
+                    return;
+                }
+
+                if let Some(page) = thumbnail {
+                    let url = page.data_url();
+                    if let Some(slot) = handle.thumbnails.write().get_mut(index) {
+                        *slot = Some(url);
+                    }
+                }
+
+                // 让出一次宏任务，保证缩略图逐个出现而不是整段阻塞 UI。
+                let _ =
+                    document::eval("await new Promise((resolve) => setTimeout(resolve, 0));").await;
+            }
+        });
     }
 }

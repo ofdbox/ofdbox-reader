@@ -1,6 +1,6 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
-use ofdbox_reader_ui::{PageStage, ReaderHandle, ReaderStyles, use_reader};
+use ofdbox_reader_ui::{PageStage, ReaderHandle, ReaderStyles, use_reader_with_thumbnails};
 
 /// 绕过 Dioxus 的 Android 文件输入实现，直接让 WebView 弹出系统文件选择器。
 fn pick_file(mut reader: ReaderHandle) {
@@ -94,7 +94,7 @@ fn pick_file(mut reader: ReaderHandle) {
 /// 手机版布局：顶部标题/打开按钮，中间全屏页面，底部翻页栏。
 #[component]
 pub fn App() -> Element {
-    let mut reader = use_reader();
+    let mut reader = use_reader_with_thumbnails(false);
 
     let count = (reader.page_count)();
     let current = (reader.current_page)();

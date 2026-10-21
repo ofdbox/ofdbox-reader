@@ -1,6 +1,9 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
-use ofdbox_reader_ui::{OpenFileButton, PageStage, ReaderHandle, ReaderStyles, use_reader};
+use ofdbox_reader_ui::{
+    OpenFileButton, PageStage, ReaderHandle, ReaderStyles, ThumbnailList, ThumbnailOptions,
+    use_reader,
+};
 
 /// 通过 Local Font Access API 读取本机字体，匹配文档声明的字体名后注入渲染器。
 fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>) {
@@ -146,10 +149,52 @@ fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>
     });
 }
 
+fn parse_thumbnail_options(search: &str) -> Option<ThumbnailOptions> {
+    let mut options = ThumbnailOptions::default();
+    let mut found = false;
+
+    for pair in search.trim_start_matches('?').split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+
+        match key {
+            "thumb_max" | "max_dimension" => {
+                if let Ok(value) = value.parse::<u32>() {
+                    options.max_dimension = value.clamp(16, 2048);
+                    found = true;
+                }
+            }
+            "thumb_dpi" | "max_dpi" => {
+                if let Ok(value) = value.parse::<f64>()
+                    && value.is_finite()
+                {
+                    options.max_dpi = value.clamp(1.0, 300.0);
+                    found = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    found.then_some(options)
+}
+
 /// Web 版布局：与桌面版一致，左侧页列表，右侧工具栏 + 页面。
 #[component]
 pub fn App() -> Element {
     let mut reader = use_reader();
+
+    use_future(move || async move {
+        let mut eval = document::eval("dioxus.send(window.location.search);");
+        if let Ok(search) = eval.recv::<String>().await
+            && let Some(options) = parse_thumbnail_options(&search)
+        {
+            let mut reader = reader;
+            reader.set_thumbnail_options(options);
+        }
+    });
+
     let font_status = use_signal(|| None::<String>);
 
     let count = (reader.page_count)();
@@ -171,14 +216,11 @@ pub fn App() -> Element {
                 if let Some(name) = file_name {
                     div { class: "file-name", title: "{name}", "{name}" }
                 }
-                div { class: "page-list",
-                    for index in 0..count {
-                        button {
-                            class: if index == current { "page-item active" } else { "page-item" },
-                            onclick: move |_| reader.go_to(index),
-                            "第 {index + 1} 页"
-                        }
-                    }
+                ThumbnailList {
+                    page_count: reader.page_count,
+                    current: reader.current_page,
+                    thumbnails: reader.thumbnails,
+                    on_select: move |index| reader.go_to(index),
                 }
             }
             main { class: "main",

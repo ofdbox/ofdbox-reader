@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use ofdbox_core::{OfdPackage, PageView};
 use ofdbox_reader_render::{PageError, RenderedPage, render_scene};
-use ofdbox_render::{FontRequest, OfdFrontend, PoolBudget, RenderOptions, ResourcePool};
+use ofdbox_render::{
+    FontRequest, OfdFrontend, PoolBudget, RenderOptions, ResourcePool, Scene, Size,
+};
 use thiserror::Error;
 
 /// 阅读器错误。
@@ -31,6 +33,24 @@ pub enum ReaderError {
     /// 尚未打开文档。
     #[error("尚未打开文档")]
     NoDocument,
+}
+
+/// 缩略图渲染参数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThumbnailOptions {
+    /// 缩略图长边最大像素数。
+    pub max_dimension: u32,
+    /// 最大 DPI；小页面不会超过这个值。
+    pub max_dpi: f64,
+}
+
+impl Default for ThumbnailOptions {
+    fn default() -> Self {
+        Self {
+            max_dimension: 200,
+            max_dpi: 30.0,
+        }
+    }
 }
 
 /// 已打开的 OFD 文档。
@@ -119,23 +139,55 @@ impl ReaderDocument {
 
     /// 渲染指定页。
     pub fn render_page(&mut self, index: usize, dpi: f64) -> Result<RenderedPage, ReaderError> {
+        let (scene, mut options) = self.build_scene(index)?;
+        options.dpi = dpi;
+        Ok(render_scene(&scene, &options)?)
+    }
+
+    /// 渲染指定页为缩略图，按页面尺寸计算 DPI，使长边不超过 `max_dimension`。
+    pub fn render_thumbnail(
+        &mut self,
+        index: usize,
+        thumbnail: ThumbnailOptions,
+    ) -> Result<RenderedPage, ReaderError> {
+        let (scene, mut options) = self.build_scene(index)?;
+        options.dpi = thumbnail_dpi(scene.size, thumbnail);
+        Ok(render_scene(&scene, &options)?)
+    }
+
+    fn build_scene(&mut self, index: usize) -> Result<(Scene, RenderOptions), ReaderError> {
         let page = self
             .pages
             .get(index)
             .cloned()
             .ok_or(ReaderError::PageOutOfRange(index))?;
 
-        let mut options = self.options.clone();
-        options.dpi = dpi;
-
+        let options = self.options.clone();
         let local_fonts = Arc::clone(&self.local_fonts);
         let mut frontend = OfdFrontend::new(&mut self.package, &self.pool, options.clone())
             .with_font_resolver(move |request| Ok(lookup_local_font(&local_fonts, request)));
         let scene = frontend.build_page(&page)?;
         drop(frontend);
 
-        Ok(render_scene(&scene, &options)?)
+        Ok((scene, options))
     }
+}
+
+fn thumbnail_dpi(size: Size, options: ThumbnailOptions) -> f64 {
+    let max_dpi = if options.max_dpi.is_finite() {
+        options.max_dpi.clamp(1.0, 600.0)
+    } else {
+        30.0
+    };
+
+    let max_mm = size.width.max(size.height);
+    if !(max_mm.is_finite() && max_mm > 0.0) {
+        return max_dpi;
+    }
+
+    let max_dimension = options.max_dimension.clamp(16, 2048);
+    let dpi_by_size = f64::from(max_dimension) * 25.4 / max_mm;
+    dpi_by_size.min(max_dpi).max(1.0)
 }
 
 fn normalize_font_key(name: &str) -> String {
@@ -195,6 +247,7 @@ pub struct ReaderSession {
     document: Option<ReaderDocument>,
     current: usize,
     dpi: f64,
+    thumbnail_options: ThumbnailOptions,
 }
 
 impl Default for ReaderSession {
@@ -203,6 +256,7 @@ impl Default for ReaderSession {
             document: None,
             current: 0,
             dpi: 144.0,
+            thumbnail_options: ThumbnailOptions::default(),
         }
     }
 }
@@ -272,6 +326,12 @@ impl ReaderSession {
         document.render_page(self.current, self.dpi)
     }
 
+    /// 渲染指定页为缩略图（固定 30 DPI）。
+    pub fn render_thumbnail(&mut self, index: usize) -> Result<RenderedPage, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.render_thumbnail(index, self.thumbnail_options)
+    }
+
     /// 当前文档声明的字体名称。
     pub fn font_names(&mut self) -> Result<Vec<String>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
@@ -286,6 +346,14 @@ impl ReaderSession {
     }
 
     /// 设置渲染 DPI。
+    pub fn set_thumbnail_options(&mut self, options: ThumbnailOptions) {
+        self.thumbnail_options = options;
+    }
+
+    pub fn thumbnail_options(&self) -> ThumbnailOptions {
+        self.thumbnail_options
+    }
+
     pub fn set_dpi(&mut self, dpi: f64) {
         self.dpi = dpi;
     }
