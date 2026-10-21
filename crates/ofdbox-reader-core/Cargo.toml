@@ -1,0 +1,15 @@
+[package]
+name = "ofdbox-reader-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "OFDBox Reader 的文档会话与渲染调度"
+
+[dependencies]
+ofdbox-core.workspace = true
+ofdbox-reader-render.workspace = true
+ofdbox-render.workspace = true
+thiserror.workspace = true

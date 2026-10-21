@@ -1,0 +1,14 @@
+//! OFDBox Reader 的共享 UI 层。
+//!
+//! 这里只放桌面端和移动端都复用的组件、主题和状态 hook；
+//! 具体页面布局由 `desktop` / `mobile` 两个入口 crate 各自实现。
+
+mod open_file;
+mod page_stage;
+mod theme;
+mod use_reader;
+
+pub use open_file::{OpenFileButton, OpenFileButtonProps};
+pub use page_stage::{PageStage, PageStageProps};
+pub use theme::{READER_CSS, ReaderStyles};
+pub use use_reader::{ReaderHandle, use_reader};

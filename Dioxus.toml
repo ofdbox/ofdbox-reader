@@ -1,0 +1,15 @@
+[application]
+name = "OFDBox Reader"
+sub_package = "ofdbox-reader-mobile"
+
+[bundle]
+identifier = "com.ofdbox.reader"
+publisher = "OFDBox"
+
+[android]
+compile_sdk = 35
+target_sdk = 35
+min_sdk = 24
+
+[web.app]
+title = "OFDBox Reader"

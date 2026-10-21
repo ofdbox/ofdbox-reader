@@ -1,0 +1,18 @@
+[package]
+name = "ofdbox-reader-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "OFDBox Reader 手机版入口"
+
+[[bin]]
+name = "ofdbox-reader-mobile"
+path = "src/main.rs"
+
+[dependencies]
+dioxus = { workspace = true, features = ["lib", "mobile", "launch", "logger"] }
+ofdbox-reader-ui.workspace = true
+base64.workspace = true

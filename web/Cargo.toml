@@ -1,0 +1,18 @@
+[package]
+name = "ofdbox-reader-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "OFDBox Reader Web 入口"
+
+[[bin]]
+name = "ofdbox-reader-web"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+dioxus = { workspace = true, features = ["lib", "web", "launch", "logger", "devtools"] }
+ofdbox-reader-ui.workspace = true

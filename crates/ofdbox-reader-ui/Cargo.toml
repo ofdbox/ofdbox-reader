@@ -1,0 +1,13 @@
+[package]
+name = "ofdbox-reader-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "OFDBox Reader 的共享 Dioxus 组件与状态"
+
+[dependencies]
+dioxus = { workspace = true, features = ["lib"] }
+ofdbox-reader-core.workspace = true
