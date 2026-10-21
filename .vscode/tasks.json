@@ -1,0 +1,167 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "desktop: run (release)",
+            "detail": "dx serve --release --desktop",
+            "type": "shell",
+            "command": "dx",
+            "args": [
+                "serve",
+                "--release",
+                "--locked",
+                "--desktop",
+                "--package",
+                "ofdbox-reader-desktop"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "web: run (release)",
+            "detail": "dx serve --release --web",
+            "type": "shell",
+            "command": "dx",
+            "args": [
+                "serve",
+                "--release",
+                "--locked",
+                "--web",
+                "--package",
+                "ofdbox-reader-web",
+                "--debug-symbols",
+                "false"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "android: run (release)",
+            "detail": "dx serve --release --android",
+            "type": "shell",
+            "command": "dx",
+            "args": [
+                "serve",
+                "--release",
+                "--locked",
+                "--android",
+                "--package",
+                "ofdbox-reader-mobile"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "desktop: bundle (release)",
+            "detail": "dx bundle --release --desktop",
+            "type": "shell",
+            "command": "dx",
+            "args": [
+                "bundle",
+                "--release",
+                "--locked",
+                "--desktop",
+                "--package",
+                "ofdbox-reader-desktop"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "web: bundle (release)",
+            "detail": "dx bundle --release --web",
+            "type": "shell",
+            "command": "dx",
+            "args": [
+                "bundle",
+                "--release",
+                "--locked",
+                "--web",
+                "--package",
+                "ofdbox-reader-web",
+                "--debug-symbols",
+                "false"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            }
+        },
+        {
+            "label": "android: bundle (release)",
+            "detail": "dx bundle --release --android",
+            "type": "shell",
+            "command": "dx",
+            "args": [
+                "bundle",
+                "--release",
+                "--locked",
+                "--android",
+                "--package",
+                "ofdbox-reader-mobile",
+                "--package-types",
+                "apk"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "presentation": {
+                "reveal": "always",
+                "panel": "dedicated",
+                "clear": true
+            }
+        }
+    ]
+}
