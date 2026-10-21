@@ -44,7 +44,8 @@ pub fn ThumbnailList(props: ThumbnailListProps) -> Element {
                     id: "ofd-thumb-{index}",
                     class: if index == active { "thumb-item active" } else { "thumb-item" },
                     onclick: move |_| on_select.call(index),
-                    div { class: "thumb-frame",
+                    div {
+                        class: if thumbs.get(index).and_then(|slot| slot.as_ref()).is_some() { "thumb-frame loaded" } else { "thumb-frame" },
                         if let Some(url) = thumbs.get(index).and_then(|slot| slot.as_ref()) {
                             img { src: "{url}", alt: "第 {index + 1} 页" }
                         } else {

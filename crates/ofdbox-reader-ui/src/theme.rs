@@ -270,10 +270,16 @@ button:disabled {
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
 }
 
+.thumb-frame.loaded {
+    aspect-ratio: auto;
+    display: block;
+    background: transparent;
+}
+
 .thumb-frame img {
     display: block;
     width: 100%;
-    height: 100%;
+    height: auto;
     object-fit: contain;
     background: #fff;
 }
