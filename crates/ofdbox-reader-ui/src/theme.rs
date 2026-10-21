@@ -66,6 +66,136 @@ button:disabled {
     background: var(--panel);
     border-right: 1px solid var(--line);
     min-height: 0;
+    transition: width 160ms ease, flex-basis 160ms ease;
+}
+
+.sidebar-header {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.sidebar-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 8px;
+}
+
+.tool-rail {
+    flex: 0 0 40px;
+    width: 40px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding-top: 2px;
+}
+
+.rail-button {
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+}
+
+.rail-button:hover {
+    color: var(--text);
+    border-color: var(--line);
+}
+
+.rail-button.active {
+    color: var(--text);
+    background: var(--panel-2);
+    border-color: var(--accent);
+}
+
+.function-panel {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 2px 0;
+    font-weight: 600;
+}
+
+.panel-close {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border-color: transparent;
+    color: var(--muted);
+    font-size: 18px;
+}
+
+.panel-close:hover {
+    color: var(--text);
+    border-color: var(--line);
+}
+
+.sidebar.collapsed {
+    width: 88px;
+    flex: 0 0 88px;
+    padding: 12px 8px;
+}
+
+.sidebar.collapsed .sidebar-header {
+    width: 100%;
+    align-items: center;
+}
+
+.sidebar.collapsed .sidebar-body {
+    flex: 1;
+    width: 100%;
+    justify-content: center;
+}
+
+.sidebar.collapsed .tool-rail {
+    flex: 0 0 40px;
+    width: 40px;
+}
+
+.sidebar.collapsed .brand {
+    font-size: 16px;
+    letter-spacing: 0;
+}
+
+.sidebar.collapsed .open-file {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    font-size: 20px;
+}
+
+.open-plus {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent);
+    border-color: transparent;
+    color: #0d1117;
+    font-size: 20px;
+    font-weight: 700;
 }
 
 .brand {

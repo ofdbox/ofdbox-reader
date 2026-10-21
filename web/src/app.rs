@@ -180,10 +180,11 @@ fn parse_thumbnail_options(search: &str) -> Option<ThumbnailOptions> {
     found.then_some(options)
 }
 
-/// Web 版布局：与桌面版一致，左侧页列表，右侧工具栏 + 页面。
+/// Web 版布局：与桌面版一致，左侧栏 + 右侧工具栏/页面。
 #[component]
 pub fn App() -> Element {
     let mut reader = use_reader();
+    let mut panel_open = use_signal(|| true);
 
     use_future(move || async move {
         let mut eval = document::eval("dioxus.send(window.location.search);");
@@ -207,20 +208,68 @@ pub fn App() -> Element {
     rsx! {
         ReaderStyles {}
         div { class: "reader desktop",
-            aside { class: "sidebar",
-                div { class: "brand", "OFDBox" }
-                OpenFileButton {
-                    label: "打开 OFD",
-                    on_load: move |(name, bytes)| reader.open_bytes(name, bytes),
+            aside { class: if panel_open() { "sidebar" } else { "sidebar collapsed" },
+                div { class: "sidebar-header",
+                    div { class: "brand", "OFDBox" }
+                    if panel_open() {
+                        OpenFileButton {
+                            label: "打开 OFD",
+                            on_load: move |(name, bytes)| {
+                                reader.open_bytes(name, bytes);
+                                panel_open.set(true);
+                            },
+                        }
+                        if let Some(name) = file_name {
+                            div { class: "file-name", title: "{name}", "{name}" }
+                        }
+                    } else {
+                        OpenFileButton {
+                            label: "+",
+                            on_load: move |(name, bytes)| {
+                                reader.open_bytes(name, bytes);
+                                panel_open.set(true);
+                            },
+                        }
+                    }
                 }
-                if let Some(name) = file_name {
-                    div { class: "file-name", title: "{name}", "{name}" }
-                }
-                ThumbnailList {
-                    page_count: reader.page_count,
-                    current: reader.current_page,
-                    thumbnails: reader.thumbnails,
-                    on_select: move |index| reader.go_to(index),
+                div { class: "sidebar-body",
+                    div { class: "tool-rail",
+                        button {
+                            class: if panel_open() { "rail-button active" } else { "rail-button" },
+                            title: "缩略图",
+                            onclick: move |_| panel_open.set(!panel_open()),
+                            svg {
+                                width: "20",
+                                height: "20",
+                                view_box: "0 0 24 24",
+                                fill: "none",
+                                stroke: "currentColor",
+                                stroke_width: "1.7",
+                                rect { x: "4", y: "4", width: "16", height: "16", rx: "2" }
+                                line { x1: "4", y1: "10", x2: "20", y2: "10" }
+                                line { x1: "10", y1: "10", x2: "10", y2: "20" }
+                            }
+                        }
+                    }
+                    if panel_open() {
+                        section { class: "function-panel",
+                            div { class: "panel-header",
+                                span { "缩略图" }
+                                button {
+                                    class: "panel-close",
+                                    title: "关闭",
+                                    onclick: move |_| panel_open.set(false),
+                                    "×"
+                                }
+                            }
+                            ThumbnailList {
+                                page_count: reader.page_count,
+                                current: reader.current_page,
+                                thumbnails: reader.thumbnails,
+                                on_select: move |index| reader.go_to(index),
+                            }
+                        }
+                    }
                 }
             }
             main { class: "main",
