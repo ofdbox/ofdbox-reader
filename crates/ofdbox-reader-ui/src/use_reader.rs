@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use ofdbox_reader_core::{ReaderSession, ThumbnailOptions};
+use ofdbox_reader_core::{FontMatchPolicy, ReaderSession, ThumbnailOptions};
 
 /// 阅读器状态与操作入口。
 #[derive(Clone, Copy)]
@@ -22,6 +22,7 @@ pub struct ReaderHandle {
     thumbnail_epoch: Signal<u64>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
+    font_policy: Signal<FontMatchPolicy>,
 }
 
 /// 在组件中创建阅读器状态（桌面/Web 默认生成缩略图）。
@@ -43,6 +44,7 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         thumbnail_epoch: use_signal(|| 0u64),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
+        font_policy: use_signal(FontMatchPolicy::default),
     }
 }
 
@@ -54,6 +56,7 @@ impl ReaderHandle {
 
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
+        session.set_font_policy((self.font_policy)());
         let result = session.open_bytes(bytes);
 
         if result.is_ok() {
@@ -171,11 +174,22 @@ impl ReaderHandle {
 
     /// 注入本机字体并重新渲染当前页。
     pub fn load_local_fonts(&mut self, fonts: Vec<(String, Vec<u8>)>) {
+        self.load_local_fonts_with_fallback(fonts, None);
+    }
+
+    pub fn load_local_fonts_with_fallback(
+        &mut self,
+        fonts: Vec<(String, Vec<u8>)>,
+        fallback: Option<Vec<u8>>,
+    ) {
         let applied = {
             let mut session = self.session.write();
-            session
-                .as_mut()
-                .is_some_and(|session| session.set_local_fonts(fonts).is_ok())
+            session.as_mut().is_some_and(|session| {
+                if let Some(fallback) = fallback {
+                    let _ = session.set_fallback_font(fallback);
+                }
+                session.set_local_fonts(fonts).is_ok()
+            })
         };
 
         if applied {
@@ -184,6 +198,27 @@ impl ReaderHandle {
         } else {
             self.error.set(Some("请先打开 OFD 文档".to_owned()));
         }
+    }
+
+    pub fn set_font_policy(&mut self, policy: FontMatchPolicy) {
+        self.font_policy.set(policy.clone());
+
+        let applied = {
+            let mut session = self.session.write();
+            session.as_mut().is_some_and(|session| {
+                session.set_font_policy(policy);
+                true
+            })
+        };
+
+        if applied {
+            self.refresh();
+            self.restart_thumbnails();
+        }
+    }
+
+    pub fn font_policy(&self) -> FontMatchPolicy {
+        (self.font_policy)()
     }
 
     /// 当前错误文本。

@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    PageStage, ReaderHandle, ReaderStyles, ThumbnailList, ThumbnailOptions, use_reader,
+    FontMatchPolicy, PageStage, ReaderHandle, ReaderStyles, ThumbnailList, ThumbnailOptions,
+    use_reader,
 };
 
 const DESKTOP_THUMBNAIL_OPTIONS: ThumbnailOptions = ThumbnailOptions {
@@ -10,49 +11,13 @@ const DESKTOP_THUMBNAIL_OPTIONS: ThumbnailOptions = ThumbnailOptions {
     max_dpi: 30.0,
 };
 
-const FONT_ALIASES: &[&[&str]] = &[
-    &["simsun", "宋体", "新宋体", "nsimsun"],
-    &["microsoftyahei", "微软雅黑", "msyh"],
-    &["simhei", "黑体"],
-    &["kaiti", "楷体", "楷体gb2312"],
-    &["fangsong", "仿宋", "仿宋gb2312"],
-    &["dengxian", "等线"],
-    &["courier", "couriernew", "couriernewpsmt"],
-];
-
-fn normalize_font_name(name: &str) -> String {
-    name.chars()
-        .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '_')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn wanted_fonts(names: &[String]) -> HashSet<String> {
-    let mut wanted = HashSet::new();
-
-    for name in names {
-        let key = normalize_font_name(name);
-        wanted.insert(key.clone());
-
-        for group in FONT_ALIASES {
-            let normalized: Vec<String> =
-                group.iter().map(|item| normalize_font_name(item)).collect();
-            if normalized
-                .iter()
-                .any(|item| item == &key || item.contains(&key) || key.contains(item))
-            {
-                wanted.extend(normalized);
-            }
-        }
-    }
-
-    wanted
-}
-
-fn system_fonts_for(names: &[String]) -> Vec<(String, Vec<u8>)> {
-    let wanted = wanted_fonts(names);
+fn system_fonts_for(
+    names: &[String],
+    policy: &FontMatchPolicy,
+) -> (Vec<(String, Vec<u8>)>, Option<Vec<u8>>) {
+    let wanted = policy.wanted_keys(names);
     if wanted.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
 
     let mut database = fontdb::Database::new();
@@ -63,8 +28,8 @@ fn system_fonts_for(names: &[String]) -> Vec<(String, Vec<u8>)> {
         .filter(|face| {
             face.families
                 .iter()
-                .any(|(family, _)| wanted.contains(&normalize_font_name(family)))
-                || wanted.contains(&normalize_font_name(&face.post_script_name))
+                .any(|(family, _)| wanted.contains(&FontMatchPolicy::normalize(family)))
+                || wanted.contains(&FontMatchPolicy::normalize(&face.post_script_name))
         })
         .collect();
 
@@ -85,8 +50,8 @@ fn system_fonts_for(names: &[String]) -> Vec<(String, Vec<u8>)> {
         let family_key = face
             .families
             .first()
-            .map(|(family, _)| normalize_font_name(family))
-            .unwrap_or_else(|| normalize_font_name(&face.post_script_name));
+            .map(|(family, _)| FontMatchPolicy::normalize(family))
+            .unwrap_or_else(|| FontMatchPolicy::normalize(&face.post_script_name));
 
         if family_key.is_empty() || !seen_families.insert(family_key) {
             continue;
@@ -115,18 +80,35 @@ fn system_fonts_for(names: &[String]) -> Vec<(String, Vec<u8>)> {
         }
     }
 
-    fonts
+    let fallback = select_fallback(&fonts, policy);
+    (fonts, fallback)
 }
 
-fn load_system_fonts(reader: &mut ReaderHandle) {
-    let names = reader.font_names();
-    if names.is_empty() {
-        return;
+fn select_fallback(fonts: &[(String, Vec<u8>)], policy: &FontMatchPolicy) -> Option<Vec<u8>> {
+    for candidate in &policy.final_fallback {
+        let key = FontMatchPolicy::normalize(candidate);
+
+        for (labels, bytes) in fonts {
+            let matched = labels.split('\n').any(|label| {
+                let label = FontMatchPolicy::normalize(label);
+                !label.is_empty() && (label == key || label.contains(&key) || key.contains(&label))
+            });
+
+            if matched {
+                return Some(bytes.clone());
+            }
+        }
     }
 
-    let fonts = system_fonts_for(&names);
-    if !fonts.is_empty() {
-        reader.load_local_fonts(fonts);
+    None
+}
+fn load_system_fonts(reader: &mut ReaderHandle) {
+    let names = reader.font_names();
+    let policy = reader.font_policy();
+    let (fonts, fallback) = system_fonts_for(&names, &policy);
+
+    if !fonts.is_empty() || fallback.is_some() {
+        reader.load_local_fonts_with_fallback(fonts, fallback);
     }
 }
 

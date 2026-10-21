@@ -1,8 +1,8 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    OpenFileButton, PageStage, ReaderHandle, ReaderStyles, ThumbnailList, ThumbnailOptions,
-    use_reader,
+    FontMatchPolicy, OpenFileButton, PageStage, ReaderHandle, ReaderStyles, ThumbnailList,
+    ThumbnailOptions, use_reader,
 };
 
 /// 通过 Local Font Access API 读取本机字体，匹配文档声明的字体名后注入渲染器。
@@ -19,14 +19,13 @@ fn load_local_fonts(
         return;
     }
 
-    let names = reader.font_names();
+    let policy = reader.font_policy();
+    let mut names = reader.font_names();
     log::debug!("local fonts: document declares {names:?}");
 
-    if names.is_empty() {
-        log::debug!("local fonts: document declares no font names");
-        status.set(Some("文档没有声明可匹配的字体".to_owned()));
-        return;
-    }
+    names.extend(policy.final_fallback.iter().cloned());
+    names.sort();
+    names.dedup();
 
     spawn(async move {
         status.set(Some("正在读取本机字体…".to_owned()));
@@ -178,10 +177,31 @@ fn load_local_fonts(
         }
 
         let count = fonts.len();
-        reader.load_local_fonts(fonts);
+        let fallback = select_fallback(&fonts, &policy);
+        reader.load_local_fonts_with_fallback(fonts, fallback);
         prompt.set(false);
         status.set(Some(format!("已加载 {count} 个本机字体")));
     });
+}
+
+fn select_fallback(fonts: &[(String, Vec<u8>)], policy: &FontMatchPolicy) -> Option<Vec<u8>> {
+    for candidate in &policy.final_fallback {
+        let key = FontMatchPolicy::normalize(candidate);
+
+        for (labels, bytes) in fonts {
+            let matched = labels.split('\n').any(|label| {
+                let label = FontMatchPolicy::normalize(label);
+                !label.is_empty() && (label == key || label.contains(&key) || key.contains(&label))
+            });
+
+            if matched {
+                log::debug!("local fonts: fallback candidate {candidate}");
+                return Some(bytes.clone());
+            }
+        }
+    }
+
+    None
 }
 
 fn parse_thumbnail_options(search: &str) -> Option<ThumbnailOptions> {

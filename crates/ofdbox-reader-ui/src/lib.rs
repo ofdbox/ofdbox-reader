@@ -9,7 +9,7 @@ mod theme;
 mod thumbnail_list;
 mod use_reader;
 
-pub use ofdbox_reader_core::ThumbnailOptions;
+pub use ofdbox_reader_core::{FontMatchPolicy, ThumbnailOptions};
 pub use open_file::{OpenFileButton, OpenFileButtonProps};
 pub use page_stage::{PageStage, PageStageProps};
 pub use theme::{READER_CSS, ReaderStyles};

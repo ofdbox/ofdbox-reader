@@ -2,7 +2,7 @@
 //!
 //! 本 crate 不依赖任何 UI 框架，桌面端、移动端和以后的 Web 端共用。
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use ofdbox_core::{OfdPackage, PageView};
@@ -53,6 +53,116 @@ impl Default for ThumbnailOptions {
     }
 }
 
+/// 字体匹配与最终兜底策略。
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontMatchPolicy {
+    /// 精确别名组，例如 SimSun / 宋体 / 新宋体。
+    pub alias_groups: Vec<Vec<String>>,
+    /// 名称包含关系回退，例如“小标宋体”包含“宋”。
+    pub substring_fallbacks: Vec<(String, Vec<String>)>,
+    /// 最终兜底字体，按优先级排列。
+    pub final_fallback: Vec<String>,
+}
+
+impl Default for FontMatchPolicy {
+    fn default() -> Self {
+        Self {
+            alias_groups: vec![
+                vec![
+                    "simsun".into(),
+                    "宋体".into(),
+                    "新宋体".into(),
+                    "nsimsun".into(),
+                ],
+                vec!["microsoftyahei".into(), "微软雅黑".into(), "msyh".into()],
+                vec!["simhei".into(), "黑体".into()],
+                vec!["kaiti".into(), "楷体".into(), "楷体gb2312".into()],
+                vec!["fangsong".into(), "仿宋".into(), "仿宋gb2312".into()],
+                vec!["dengxian".into(), "等线".into()],
+                vec![
+                    "courier".into(),
+                    "couriernew".into(),
+                    "couriernewpsmt".into(),
+                ],
+            ],
+            substring_fallbacks: vec![
+                (
+                    "宋".into(),
+                    vec![
+                        "simsun".into(),
+                        "宋体".into(),
+                        "nsimsun".into(),
+                        "新宋体".into(),
+                    ],
+                ),
+                ("黑".into(), vec!["simhei".into(), "黑体".into()]),
+                (
+                    "楷".into(),
+                    vec!["kaiti".into(), "楷体".into(), "楷体gb2312".into()],
+                ),
+                (
+                    "仿".into(),
+                    vec!["fangsong".into(), "仿宋".into(), "仿宋gb2312".into()],
+                ),
+            ],
+            final_fallback: vec![
+                "Microsoft YaHei".into(),
+                "微软雅黑".into(),
+                "SimSun".into(),
+                "宋体".into(),
+                "Noto Sans CJK SC".into(),
+                "PingFang SC".into(),
+            ],
+        }
+    }
+}
+
+impl FontMatchPolicy {
+    /// 归一化字体名：忽略大小写、空格、连字符和下划线。
+    pub fn normalize(name: &str) -> String {
+        name.chars()
+            .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    }
+
+    /// 仅返回安全的精确别名，不包含“包含关系”回退。
+    pub fn alias_keys(&self, key: &str) -> Vec<String> {
+        let mut keys = vec![key.to_owned()];
+
+        for group in &self.alias_groups {
+            let normalized: Vec<String> = group.iter().map(|item| Self::normalize(item)).collect();
+            if normalized.iter().any(|item| item == key) {
+                keys.extend(normalized);
+            }
+        }
+
+        keys
+    }
+
+    /// 平台加载字体时需要的候选名称，包括最终兜底。
+    pub fn wanted_keys(&self, names: &[String]) -> HashSet<String> {
+        let mut wanted = HashSet::new();
+
+        for name in names {
+            let key = Self::normalize(name);
+            wanted.extend(self.alias_keys(&key));
+
+            for (needle, aliases) in &self.substring_fallbacks {
+                if key.contains(needle) {
+                    wanted.extend(aliases.iter().map(|alias| Self::normalize(alias)));
+                }
+            }
+        }
+
+        for fallback in &self.final_fallback {
+            wanted.insert(Self::normalize(fallback));
+        }
+
+        wanted
+    }
+}
+
 /// 已打开的 OFD 文档。
 pub struct ReaderDocument {
     package: OfdPackage,
@@ -60,6 +170,8 @@ pub struct ReaderDocument {
     pool: ResourcePool,
     options: RenderOptions,
     local_fonts: Arc<HashMap<String, Arc<[u8]>>>,
+    font_policy: FontMatchPolicy,
+    fallback_font: Option<Arc<[u8]>>,
     missing_fonts: bool,
 }
 
@@ -83,6 +195,8 @@ impl ReaderDocument {
             pool: ResourcePool::new(PoolBudget::default()),
             options,
             local_fonts: Arc::new(HashMap::new()),
+            font_policy: FontMatchPolicy::default(),
+            fallback_font: None,
             missing_fonts: false,
         })
     }
@@ -124,7 +238,7 @@ impl ReaderDocument {
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
             {
-                let key = normalize_font_key(name);
+                let key = FontMatchPolicy::normalize(name);
                 if !key.is_empty() {
                     map.insert(key, Arc::clone(&bytes));
                 }
@@ -132,6 +246,26 @@ impl ReaderDocument {
         }
 
         self.local_fonts = Arc::new(map);
+    }
+
+    /// 设置字体匹配策略。
+    pub fn set_font_policy(&mut self, policy: FontMatchPolicy) {
+        self.font_policy = policy;
+    }
+
+    /// 当前字体匹配策略。
+    pub fn font_policy(&self) -> &FontMatchPolicy {
+        &self.font_policy
+    }
+
+    /// 设置最终兜底字体。仅在文字带有 Unicode 信息时使用。
+    pub fn set_fallback_font(&mut self, bytes: Vec<u8>) {
+        self.fallback_font = Some(Arc::from(bytes));
+    }
+
+    /// 清除最终兜底字体。
+    pub fn clear_fallback_font(&mut self) {
+        self.fallback_font = None;
     }
 
     /// 页面数量。
@@ -166,8 +300,16 @@ impl ReaderDocument {
 
         let options = self.options.clone();
         let local_fonts = Arc::clone(&self.local_fonts);
+        let policy = self.font_policy.clone();
         let mut frontend = OfdFrontend::new(&mut self.package, &self.pool, options.clone())
-            .with_font_resolver(move |request| Ok(lookup_local_font(&local_fonts, request)));
+            .with_font_resolver(move |request| {
+                Ok(lookup_local_font(&local_fonts, request, &policy))
+            });
+
+        if let Some(fallback) = &self.fallback_font {
+            frontend = frontend.with_fallback_font(Arc::clone(fallback));
+        }
+
         let scene = frontend.build_page(&page)?;
         drop(frontend);
 
@@ -202,28 +344,10 @@ fn thumbnail_dpi(size: Size, options: ThumbnailOptions) -> f64 {
     dpi_by_size.min(max_dpi).max(1.0)
 }
 
-fn normalize_font_key(name: &str) -> String {
-    name.chars()
-        .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '_')
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn font_aliases(key: &str) -> &'static [&'static str] {
-    match key {
-        "simsun" | "宋体" | "新宋体" | "nsimsun" => &["simsun", "宋体", "新宋体", "nsimsun"],
-        "microsoftyahei" | "微软雅黑" | "msyh" => &["microsoftyahei", "微软雅黑", "msyh"],
-        "simhei" | "黑体" => &["simhei", "黑体"],
-        "kaiti" | "楷体" | "楷体gb2312" => &["kaiti", "楷体", "楷体gb2312"],
-        "fangsong" | "仿宋" | "仿宋gb2312" => &["fangsong", "仿宋", "仿宋gb2312"],
-        "dengxian" | "等线" => &["dengxian", "等线"],
-        _ => &[],
-    }
-}
-
 fn lookup_local_font(
     fonts: &HashMap<String, Arc<[u8]>>,
     request: &FontRequest<'_>,
+    policy: &FontMatchPolicy,
 ) -> Option<Arc<[u8]>> {
     let mut candidates = Vec::new();
 
@@ -231,21 +355,17 @@ fn lookup_local_font(
         .into_iter()
         .flatten()
     {
-        candidates.push(normalize_font_key(name));
+        candidates.push(FontMatchPolicy::normalize(name));
     }
 
     if let Some(file) = request.font_file {
         let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-        candidates.push(normalize_font_key(stem));
+        candidates.push(FontMatchPolicy::normalize(stem));
     }
 
     for key in candidates.into_iter().filter(|key| !key.is_empty()) {
-        if let Some(bytes) = fonts.get(&key) {
-            return Some(Arc::clone(bytes));
-        }
-
-        for alias in font_aliases(&key) {
-            if let Some(bytes) = fonts.get(*alias) {
+        for alias in policy.alias_keys(&key) {
+            if let Some(bytes) = fonts.get(&alias) {
                 return Some(Arc::clone(bytes));
             }
         }
@@ -253,13 +373,13 @@ fn lookup_local_font(
 
     None
 }
-
 /// 一次阅读会话。
 pub struct ReaderSession {
     document: Option<ReaderDocument>,
     current: usize,
     dpi: f64,
     thumbnail_options: ThumbnailOptions,
+    font_policy: FontMatchPolicy,
 }
 
 impl Default for ReaderSession {
@@ -269,6 +389,7 @@ impl Default for ReaderSession {
             current: 0,
             dpi: 144.0,
             thumbnail_options: ThumbnailOptions::default(),
+            font_policy: FontMatchPolicy::default(),
         }
     }
 }
@@ -282,6 +403,8 @@ impl ReaderSession {
         };
         let document = ReaderDocument::open_bytes(bytes, options)?;
         let count = document.page_count();
+        let mut document = document;
+        document.set_font_policy(self.font_policy.clone());
         self.document = Some(document);
         self.current = 0;
         Ok(count)
@@ -361,6 +484,29 @@ impl ReaderSession {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.set_local_fonts(fonts);
         Ok(())
+    }
+
+    pub fn set_font_policy(&mut self, policy: FontMatchPolicy) {
+        self.font_policy = policy.clone();
+        if let Some(document) = self.document.as_mut() {
+            document.set_font_policy(policy);
+        }
+    }
+
+    pub fn font_policy(&self) -> &FontMatchPolicy {
+        &self.font_policy
+    }
+
+    pub fn set_fallback_font(&mut self, bytes: Vec<u8>) -> Result<(), ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.set_fallback_font(bytes);
+        Ok(())
+    }
+
+    pub fn clear_fallback_font(&mut self) {
+        if let Some(document) = self.document.as_mut() {
+            document.clear_fallback_font();
+        }
     }
 
     /// 设置渲染 DPI。
