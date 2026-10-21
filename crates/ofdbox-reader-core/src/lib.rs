@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ofdbox_core::{OfdPackage, PageView};
 use ofdbox_reader_render::{PageError, RenderedPage, render_scene};
 use ofdbox_render::{
-    FontRequest, OfdFrontend, PoolBudget, RenderOptions, ResourcePool, Scene, Size,
+    DiagnosticCode, FontRequest, OfdFrontend, PoolBudget, RenderOptions, ResourcePool, Scene, Size,
 };
 use thiserror::Error;
 
@@ -60,6 +60,7 @@ pub struct ReaderDocument {
     pool: ResourcePool,
     options: RenderOptions,
     local_fonts: Arc<HashMap<String, Arc<[u8]>>>,
+    missing_fonts: bool,
 }
 
 impl ReaderDocument {
@@ -82,6 +83,7 @@ impl ReaderDocument {
             pool: ResourcePool::new(PoolBudget::default()),
             options,
             local_fonts: Arc::new(HashMap::new()),
+            missing_fonts: false,
         })
     }
 
@@ -169,7 +171,17 @@ impl ReaderDocument {
         let scene = frontend.build_page(&page)?;
         drop(frontend);
 
+        self.missing_fonts = scene
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::Font);
+
         Ok((scene, options))
+    }
+
+    /// 最近一次构建页面时是否缺少字体。
+    pub fn has_missing_fonts(&self) -> bool {
+        self.missing_fonts
     }
 }
 
@@ -333,6 +345,12 @@ impl ReaderSession {
     }
 
     /// 当前文档声明的字体名称。
+    pub fn has_missing_fonts(&self) -> bool {
+        self.document
+            .as_ref()
+            .is_some_and(ReaderDocument::has_missing_fonts)
+    }
+
     pub fn font_names(&mut self) -> Result<Vec<String>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.font_names()

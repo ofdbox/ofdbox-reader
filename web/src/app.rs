@@ -6,14 +6,24 @@ use ofdbox_reader_ui::{
 };
 
 /// 通过 Local Font Access API 读取本机字体，匹配文档声明的字体名后注入渲染器。
-fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>) {
+fn load_local_fonts(
+    mut reader: ReaderHandle,
+    mut status: Signal<Option<String>>,
+    mut prompt: Signal<bool>,
+) {
+    prompt.set(false);
+
     if !reader.has_document() {
+        log::debug!("local fonts: no document open");
         status.set(Some("请先打开 OFD 文档".to_owned()));
         return;
     }
 
     let names = reader.font_names();
+    log::debug!("local fonts: document declares {names:?}");
+
     if names.is_empty() {
+        log::debug!("local fonts: document declares no font names");
         status.set(Some("文档没有声明可匹配的字体".to_owned()));
         return;
     }
@@ -57,6 +67,7 @@ fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>
                 fonts = await window.queryLocalFonts();
             } catch (error) {
                 dioxus.send(-2);
+                dioxus.send(error && error.name ? error.name : 'Error');
                 return;
             }
 
@@ -92,6 +103,7 @@ fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>
         );
 
         if eval.send(names).is_err() {
+            log::debug!("local fonts: failed to send font names to JS");
             status.set(Some("字体参数发送失败".to_owned()));
             return;
         }
@@ -104,17 +116,27 @@ fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>
             }
         };
 
-        match count {
-            -1 => {
-                status.set(Some("当前浏览器不支持 queryLocalFonts".to_owned()));
-                return;
-            }
-            -2 => {
-                status.set(Some("未获得本机字体访问权限".to_owned()));
-                return;
-            }
-            _ => {}
+        if count == -1 {
+            log::debug!("local fonts: queryLocalFonts is not supported");
+            status.set(Some("当前浏览器不支持 queryLocalFonts".to_owned()));
+            return;
         }
+
+        if count == -2 {
+            let error_name = eval.recv::<String>().await.unwrap_or_default();
+            let needs_permission =
+                matches!(error_name.as_str(), "NotAllowedError" | "SecurityError");
+            log::debug!("local fonts: queryLocalFonts failed: {error_name}");
+            prompt.set(needs_permission);
+            status.set(Some(if needs_permission {
+                "需要授权访问本机字体".to_owned()
+            } else {
+                format!("读取本机字体失败: {error_name}")
+            }));
+            return;
+        }
+
+        log::debug!("local fonts: matched {count} local fonts");
 
         let mut fonts = Vec::new();
         for _ in 0..count {
@@ -129,9 +151,11 @@ fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>
             let data_url = parts.next().unwrap_or_default();
 
             let Some((_, encoded)) = data_url.split_once(',') else {
+                log::debug!("local fonts: invalid data URL for {family}");
                 continue;
             };
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+                log::debug!("local fonts: failed to decode font data for {family}");
                 continue;
             };
 
@@ -139,12 +163,23 @@ fn load_local_fonts(mut reader: ReaderHandle, mut status: Signal<Option<String>>
         }
 
         if fonts.is_empty() {
+            log::debug!("local fonts: no matching local font found");
+            prompt.set(false);
             status.set(Some("没有匹配到可用的本机字体".to_owned()));
             return;
         }
 
+        for (names, bytes) in &fonts {
+            log::debug!(
+                "local font loaded: {} ({} bytes)",
+                names.replace('\n', " / "),
+                bytes.len()
+            );
+        }
+
         let count = fonts.len();
         reader.load_local_fonts(fonts);
+        prompt.set(false);
         status.set(Some(format!("已加载 {count} 个本机字体")));
     });
 }
@@ -197,6 +232,7 @@ pub fn App() -> Element {
     });
 
     let font_status = use_signal(|| None::<String>);
+    let mut font_prompt = use_signal(|| false);
 
     let count = (reader.page_count)();
     let current = (reader.current_page)();
@@ -217,6 +253,9 @@ pub fn App() -> Element {
                             on_load: move |(name, bytes)| {
                                 reader.open_bytes(name, bytes);
                                 panel_open.set(true);
+                                if reader.has_missing_fonts() {
+                                    load_local_fonts(reader, font_status, font_prompt);
+                                }
                             },
                         }
                         if let Some(name) = file_name {
@@ -228,6 +267,9 @@ pub fn App() -> Element {
                             on_load: move |(name, bytes)| {
                                 reader.open_bytes(name, bytes);
                                 panel_open.set(true);
+                                if reader.has_missing_fonts() {
+                                    load_local_fonts(reader, font_status, font_prompt);
+                                }
                             },
                         }
                     }
@@ -285,13 +327,22 @@ pub fn App() -> Element {
                         onclick: move |_| reader.step(1),
                         "下一页"
                     }
-                    button {
-                        disabled: count == 0,
-                        onclick: move |_| load_local_fonts(reader, font_status),
-                        "本机字体"
-                    }
                     if let Some(status) = font_status() {
                         span { class: "font-status", "{status}" }
+                    }
+                }
+                if font_prompt() {
+                    div { class: "font-prompt",
+                        span { "文档缺少字体，需要访问本机字体" }
+                        button {
+                            onclick: move |_| load_local_fonts(reader, font_status, font_prompt),
+                            "加载系统字体"
+                        }
+                        button {
+                            class: "prompt-close",
+                            onclick: move |_| font_prompt.set(false),
+                            "忽略"
+                        }
                     }
                 }
                 PageStage { url, loading, error, empty: count == 0 }

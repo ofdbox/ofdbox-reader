@@ -232,6 +232,7 @@ button:disabled {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 12px;
     padding: 2px 4px 8px 2px;
     scrollbar-width: thin;
@@ -240,7 +241,8 @@ button:disabled {
 .thumb-item {
     flex: 0 0 auto;
     box-sizing: border-box;
-    width: 100%;
+    width: 140px;
+    max-width: 100%;
     padding: 0;
     border: 2px solid transparent;
     border-radius: 8px;
@@ -324,6 +326,25 @@ button:disabled {
     font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.font-prompt {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    background: rgba(91, 157, 255, 0.12);
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+}
+
+.font-prompt button {
+    padding: 6px 10px;
+}
+
+.font-prompt .prompt-close {
+    background: transparent;
+    color: var(--muted);
 }
 
 .stage {

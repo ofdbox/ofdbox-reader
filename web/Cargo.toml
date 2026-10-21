@@ -14,5 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
-dioxus = { workspace = true, features = ["lib", "web", "launch", "logger", "devtools"] }
+console_log = "1"
+dioxus = { workspace = true, features = ["lib", "web", "launch", "devtools"] }
+log = "0.4"
 ofdbox-reader-ui.workspace = true
+web-sys = { version = "0.3", features = ["Location", "Window"] }

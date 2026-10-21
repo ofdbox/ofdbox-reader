@@ -152,6 +152,14 @@ impl ReaderHandle {
         self.thumbnail_options
     }
 
+    /// 当前文档/页面是否缺少字体。
+    pub fn has_missing_fonts(&self) -> bool {
+        let session = self.session.read();
+        session
+            .as_ref()
+            .is_some_and(|session| session.has_missing_fonts())
+    }
+
     /// 当前文档声明的字体名称。
     pub fn font_names(&mut self) -> Vec<String> {
         let mut session = self.session.write();
