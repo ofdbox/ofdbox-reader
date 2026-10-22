@@ -9,12 +9,15 @@ use crate::ReaderHandle;
 pub struct VerifyPanelProps {
     /// 阅读器状态。
     pub reader: ReaderHandle,
+    /// 打开文件后的统一处理流程（含缺失字体加载）。
+    pub on_open: EventHandler<(String, Vec<u8>)>,
 }
 
 /// 在侧栏中提供搜索和跨页选择操作。
 #[component]
 pub fn VerifyPanel(props: VerifyPanelProps) -> Element {
     let reader = props.reader;
+    let on_open = props.on_open;
     let query = (reader.search_query)();
     let results = (reader.search_results)();
     let search_error = (reader.search_error)();
@@ -41,8 +44,7 @@ pub fn VerifyPanel(props: VerifyPanelProps) -> Element {
                     if let Some(file) = event.files().into_iter().next() {
                         let name = file.name();
                         if let Ok(bytes) = file.read_bytes().await {
-                            let mut reader = reader;
-                            reader.open_bytes(name, bytes.to_vec());
+                            on_open.call((name, bytes.to_vec()));
                         }
                     }
                 },

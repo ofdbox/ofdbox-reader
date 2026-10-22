@@ -1,8 +1,8 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    DebugVerifyPanel, FontMatchPolicy, OpenFileButton, PageStage, ReaderHandle, ReaderStyles,
-    ThumbnailList, ThumbnailOptions, use_reader,
+    DebugVerifyPanel, FontDialog, FontMatchPolicy, OpenFileButton, PageStage, ReaderHandle,
+    ReaderStyles, ThumbnailList, ThumbnailOptions, use_reader,
 };
 use std::sync::Mutex;
 
@@ -241,6 +241,26 @@ fn apply_cached_fallback(reader: &mut ReaderHandle) {
     }
 }
 
+fn open_loaded_document(
+    mut reader: ReaderHandle,
+    font_status: Signal<Option<String>>,
+    font_prompt: Signal<bool>,
+    name: String,
+    bytes: Vec<u8>,
+) {
+    let mut prompt = font_prompt;
+    prompt.set(false);
+    let mut status = font_status;
+    status.set(None);
+
+    reader.open_bytes(name, bytes);
+    let needs_local_fonts = reader.has_missing_fonts();
+    apply_cached_fallback(&mut reader);
+    if needs_local_fonts {
+        load_local_fonts(reader, font_status, font_prompt);
+    }
+}
+
 async fn read_cached_fallback() -> Option<Vec<u8>> {
     let mut eval = document::eval(
         r#"
@@ -363,13 +383,8 @@ pub fn App() -> Element {
                         OpenFileButton {
                             label: "打开 OFD",
                             on_load: move |(name, bytes)| {
-                                reader.open_bytes(name, bytes);
-                                let needs_local_fonts = reader.has_missing_fonts();
-                                apply_cached_fallback(&mut reader);
+                                open_loaded_document(reader, font_status, font_prompt, name, bytes);
                                 panel_open.set(true);
-                                if needs_local_fonts {
-                                    load_local_fonts(reader, font_status, font_prompt);
-                                }
                             },
                         }
                         if let Some(name) = file_name {
@@ -379,13 +394,8 @@ pub fn App() -> Element {
                         OpenFileButton {
                             label: "+",
                             on_load: move |(name, bytes)| {
-                                reader.open_bytes(name, bytes);
-                                let needs_local_fonts = reader.has_missing_fonts();
-                                apply_cached_fallback(&mut reader);
+                                open_loaded_document(reader, font_status, font_prompt, name, bytes);
                                 panel_open.set(true);
-                                if needs_local_fonts {
-                                    load_local_fonts(reader, font_status, font_prompt);
-                                }
                             },
                         }
                     }
@@ -426,7 +436,19 @@ pub fn App() -> Element {
                                 thumbnails: reader.thumbnails,
                                 on_select: move |index| reader.go_to(index),
                             }
-                            DebugVerifyPanel { reader }
+                            DebugVerifyPanel {
+                                reader,
+                                on_open: move |(name, bytes)| {
+                                    open_loaded_document(
+                                        reader,
+                                        font_status,
+                                        font_prompt,
+                                        name,
+                                        bytes,
+                                    );
+                                    panel_open.set(true);
+                                },
+                            }
                         }
                     }
                 }
@@ -444,25 +466,18 @@ pub fn App() -> Element {
                         onclick: move |_| reader.step(1),
                         "下一页"
                     }
-                    if let Some(status) = font_status() {
-                        span { class: "font-status", "{status}" }
-                    }
-                }
-                if font_prompt() {
-                    div { class: "font-prompt",
-                        span { "文档缺少字体，需要访问本机字体" }
-                        button {
-                            onclick: move |_| load_local_fonts(reader, font_status, font_prompt),
-                            "加载系统字体"
-                        }
-                        button {
-                            class: "prompt-close",
-                            onclick: move |_| font_prompt.set(false),
-                            "忽略"
-                        }
-                    }
                 }
                 PageStage { url, loading, error, empty: count == 0 }
+                FontDialog {
+                    prompt: font_prompt(),
+                    status: font_status(),
+                    on_load: move |_| load_local_fonts(reader, font_status, font_prompt),
+                    on_close: move |_| {
+                        let mut status = font_status;
+                        status.set(None);
+                        font_prompt.set(false);
+                    },
+                }
             }
         }
     }

@@ -112,6 +112,13 @@ fn load_system_fonts(reader: &mut ReaderHandle) {
     }
 }
 
+fn open_loaded_document(mut reader: ReaderHandle, name: String, bytes: Vec<u8>) {
+    reader.open_bytes(name, bytes);
+    if reader.has_missing_fonts() {
+        load_system_fonts(&mut reader);
+    }
+}
+
 fn pick_and_open(mut reader: ReaderHandle, mut panel_open: Signal<bool>) {
     let desktop = dioxus::desktop::window();
     let parent = desktop.window.clone();
@@ -134,10 +141,7 @@ fn pick_and_open(mut reader: ReaderHandle, mut panel_open: Signal<bool>) {
 
     match std::fs::read(&path) {
         Ok(bytes) => {
-            reader.open_bytes(name, bytes);
-            if reader.has_missing_fonts() {
-                load_system_fonts(&mut reader);
-            }
+            open_loaded_document(reader, name, bytes);
             panel_open.set(true);
         }
         Err(error) => reader.error.set(Some(format!("读取文件失败: {error}"))),
@@ -222,7 +226,13 @@ pub fn App() -> Element {
                                 thumbnails: reader.thumbnails,
                                 on_select: move |index| reader.go_to(index),
                             }
-                            DebugVerifyPanel { reader }
+                            DebugVerifyPanel {
+                                reader,
+                                on_open: move |(name, bytes)| {
+                                    open_loaded_document(reader, name, bytes);
+                                    panel_open.set(true);
+                                },
+                            }
                         }
                     }
                 }

@@ -5,6 +5,7 @@
 
 use dioxus::prelude::*;
 
+mod font_dialog;
 mod open_file;
 mod page_stage;
 mod theme;
@@ -13,6 +14,7 @@ mod use_reader;
 #[cfg(debug_assertions)]
 mod verify_panel;
 
+pub use font_dialog::{FontDialog, FontDialogProps};
 pub use ofdbox_reader_core::{FontMatchPolicy, SearchHitInfo, ThumbnailOptions};
 pub use open_file::{OpenFileButton, OpenFileButtonProps};
 pub use page_stage::{PageStage, PageStageProps};
@@ -25,16 +27,16 @@ pub use verify_panel::{VerifyPanel, VerifyPanelProps};
 /// 仅在调试构建中显示跨页验证面板。
 #[cfg(debug_assertions)]
 #[component]
-pub fn DebugVerifyPanel(reader: ReaderHandle) -> Element {
+pub fn DebugVerifyPanel(reader: ReaderHandle, on_open: EventHandler<(String, Vec<u8>)>) -> Element {
     rsx! {
-        VerifyPanel { reader }
+        VerifyPanel { reader, on_open }
     }
 }
 
 /// release 构建中不渲染验证面板。
 #[cfg(not(debug_assertions))]
 #[component]
-pub fn DebugVerifyPanel(reader: ReaderHandle) -> Element {
-    let _ = reader;
+pub fn DebugVerifyPanel(reader: ReaderHandle, on_open: EventHandler<(String, Vec<u8>)>) -> Element {
+    let _ = (reader, on_open);
     rsx! {}
 }

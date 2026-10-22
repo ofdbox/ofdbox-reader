@@ -325,32 +325,64 @@ button:disabled {
     font-variant-numeric: tabular-nums;
 }
 
-.font-status {
-    max-width: 360px;
-    overflow: hidden;
-    color: var(--muted);
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.font-prompt {
+.font-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 10px 16px;
-    background: rgba(91, 157, 255, 0.12);
-    border-bottom: 1px solid var(--line);
-    font-size: 13px;
+    justify-content: center;
+    background: rgba(8, 10, 14, 0.62);
 }
 
-.font-prompt button {
-    padding: 6px 10px;
+.font-modal {
+    width: min(420px, calc(100vw - 32px));
+    padding: 18px 20px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
 }
 
-.font-prompt .prompt-close {
-    background: transparent;
+.font-modal h3 {
+    margin: 0 0 10px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.font-modal p {
+    margin: 0;
     color: var(--muted);
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.font-modal-status {
+    margin-top: 8px;
+    color: var(--text);
+}
+
+.font-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 18px;
+}
+
+.font-modal-actions button {
+    padding: 7px 14px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel-2);
+    color: var(--text);
+    cursor: pointer;
+}
+
+.font-modal-actions .font-modal-primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #08111f;
+    font-weight: 600;
 }
 
 .stage {
