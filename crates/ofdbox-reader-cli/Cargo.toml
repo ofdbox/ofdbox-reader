@@ -17,6 +17,6 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-ofdbox-folio.workspace = true
+ofdbox-folio = { workspace = true, features = ["pdf"] }
 png.workspace = true
 
