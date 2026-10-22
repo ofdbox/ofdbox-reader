@@ -49,3 +49,6 @@ opt-level = 1
 [profile.android-dev.package."*"]
 opt-level = 3
 
+
+[patch.crates-io]
+ofdbox-core = { path = "../ofdbox/crates/ofdbox-core" }

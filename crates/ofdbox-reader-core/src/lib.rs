@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use ofdbox_folio::ir::{DiagnosticCode, FontError, FontProvider, FontRequest, Size};
+use ofdbox_folio::ir::{DiagnosticCode, FontError, FontProvider, FontRequest, Size, SourceFormat};
 use ofdbox_folio::render::{CpuRenderer, RasterTarget};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery, Selection};
 use thiserror::Error;
@@ -23,6 +23,9 @@ pub enum ReaderError {
     /// PNG 编码失败。
     #[error("PNG 编码失败: {0}")]
     Png(String),
+    /// 文件内容与 Reader 支持的格式不匹配。
+    #[error("文件格式不匹配: {0}")]
+    FormatMismatch(String),
     /// 文档里没有页面。
     #[error("文档没有页面")]
     EmptyDocument,
@@ -289,10 +292,16 @@ impl FontProvider for SharedFontProvider {
 impl ReaderDocument {
     /// 从内存中的 OFD 字节打开文档。
     pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
+        if bytes.starts_with(b"%PDF") {
+            return Err(ReaderError::FormatMismatch(
+                "文件内容是 PDF，但 Reader 当前只支持 OFD".to_owned(),
+            ));
+        }
         let fonts = SharedFontProvider::new();
         let text = TextDocument::open_bytes(
             bytes,
             OpenOptions {
+                format: Some(SourceFormat::Ofd),
                 font_provider: Some(Box::new(fonts.clone())),
                 ..OpenOptions::default()
             },
@@ -728,5 +737,14 @@ mod tests {
             provider.load(&request).expect("fallback").as_deref(),
             Some(&b"fallback"[..])
         );
+    }
+
+    #[test]
+    fn rejects_pdf_content_instead_of_parsing_as_ofd() {
+        let error = match super::ReaderDocument::open_bytes(b"%PDF-1.4\n".to_vec()) {
+            Ok(_) => panic!("PDF should be rejected"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, super::ReaderError::FormatMismatch(_)));
     }
 }
