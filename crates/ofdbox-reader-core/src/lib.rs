@@ -2,28 +2,27 @@
 //!
 //! 本 crate 不依赖任何 UI 框架，桌面端、移动端和以后的 Web 端共用。
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
-use ofdbox_core::{OfdPackage, PageView};
-use ofdbox_reader_render::{PageError, RenderedPage, render_scene};
-use ofdbox_render::{
-    DiagnosticCode, FontRequest, OfdFrontend, PoolBudget, RenderOptions, ResourcePool, Scene, Size,
-};
+use base64::Engine as _;
+use ofdbox_folio::ir::{DiagnosticCode, FontError, FontProvider, FontRequest, Size};
+use ofdbox_folio::render::{CpuRenderer, RasterTarget};
+use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery, Selection};
 use thiserror::Error;
 
 /// 阅读器错误。
 #[derive(Debug, Error)]
 pub enum ReaderError {
-    /// OFD 包解析失败。
-    #[error("OFD 解析失败: {0}")]
-    Ofd(#[from] ofdbox_core::OfdError),
-    /// 场景构建失败。
-    #[error("场景构建失败: {0}")]
-    Render(#[from] ofdbox_render::RenderError),
-    /// 页面光栅化失败。
+    /// 文档或文本层错误。
+    #[error("文档错误: {0}")]
+    Text(#[from] ofdbox_folio::Error),
+    /// 页面渲染失败。
     #[error("页面渲染失败: {0}")]
-    Page(#[from] PageError),
+    Render(#[from] ofdbox_folio::render::RenderError),
+    /// PNG 编码失败。
+    #[error("PNG 编码失败: {0}")]
+    Png(String),
     /// 文档里没有页面。
     #[error("文档没有页面")]
     EmptyDocument,
@@ -33,6 +32,42 @@ pub enum ReaderError {
     /// 尚未打开文档。
     #[error("尚未打开文档")]
     NoDocument,
+}
+
+/// 一页的 PNG 渲染结果。
+#[derive(Clone, Debug)]
+pub struct RenderedPage {
+    /// 像素宽度。
+    pub width: u32,
+    /// 像素高度。
+    pub height: u32,
+    /// PNG 编码后的数据。
+    pub png: Vec<u8>,
+}
+
+impl RenderedPage {
+    /// 转成可直接用于 `<img src>` 的 data URL。
+    pub fn data_url(&self) -> String {
+        let mut url = String::with_capacity(32 + self.png.len() * 4 / 3);
+        url.push_str("data:image/png;base64,");
+        base64::engine::general_purpose::STANDARD.encode_string(&self.png, &mut url);
+        url
+    }
+}
+
+/// 一条跨页搜索结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHitInfo {
+    /// 页面索引，从 0 开始。
+    pub page: usize,
+    /// 起始文本项。
+    pub start_item: u32,
+    /// 起始字符偏移。
+    pub start_char: u32,
+    /// 结束文本项。
+    pub end_item: u32,
+    /// 结束字符偏移。
+    pub end_char: u32,
 }
 
 /// 缩略图渲染参数。
@@ -190,65 +225,93 @@ impl FontMatchPolicy {
 
 /// 已打开的 OFD 文档。
 pub struct ReaderDocument {
-    package: OfdPackage,
-    pages: Vec<PageView>,
-    pool: ResourcePool,
-    options: RenderOptions,
-    local_fonts: Arc<HashMap<String, Arc<[u8]>>>,
+    text: TextDocument,
+    renderer: CpuRenderer,
+    fonts: SharedFontProvider,
     font_policy: FontMatchPolicy,
-    fallback_font: Option<Arc<[u8]>>,
     missing_fonts: bool,
+}
+
+#[derive(Clone)]
+struct SharedFontProvider {
+    state: Arc<Mutex<FontState>>,
+}
+
+struct FontState {
+    fonts: HashMap<String, Arc<[u8]>>,
+    policy: FontMatchPolicy,
+    fallback: Option<Arc<[u8]>>,
+}
+
+impl SharedFontProvider {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(FontState {
+                fonts: HashMap::new(),
+                policy: FontMatchPolicy::default(),
+                fallback: None,
+            })),
+        }
+    }
+
+    fn set_fonts(&self, fonts: HashMap<String, Arc<[u8]>>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.fonts = fonts;
+        }
+    }
+
+    fn set_policy(&self, policy: FontMatchPolicy) {
+        if let Ok(mut state) = self.state.lock() {
+            state.policy = policy;
+        }
+    }
+
+    fn set_fallback(&self, fallback: Option<Arc<[u8]>>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.fallback = fallback;
+        }
+    }
+}
+
+impl FontProvider for SharedFontProvider {
+    fn load(&mut self, request: &FontRequest<'_>) -> Result<Option<Arc<[u8]>>, FontError> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| FontError::new("字体状态锁失效"))?;
+        if let Some(bytes) = lookup_local_font(&state.fonts, request, &state.policy) {
+            return Ok(Some(bytes));
+        }
+        Ok(state.fallback.clone())
+    }
 }
 
 impl ReaderDocument {
     /// 从内存中的 OFD 字节打开文档。
-    pub fn open_bytes(bytes: Vec<u8>, options: RenderOptions) -> Result<Self, ReaderError> {
-        let mut package = OfdPackage::from_bytes(bytes)?;
-        let document = package.parse_document()?;
-        let pages: Vec<PageView> = document
-            .pages()
-            .map(|pages| pages.pages().collect())
-            .unwrap_or_default();
-
-        if pages.is_empty() {
+    pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
+        let fonts = SharedFontProvider::new();
+        let text = TextDocument::open_bytes(
+            bytes,
+            OpenOptions {
+                font_provider: Some(Box::new(fonts.clone())),
+                ..OpenOptions::default()
+            },
+        )?;
+        if text.page_count() == 0 {
             return Err(ReaderError::EmptyDocument);
         }
-
         Ok(Self {
-            package,
-            pages,
-            pool: ResourcePool::new(PoolBudget::default()),
-            options,
-            local_fonts: Arc::new(HashMap::new()),
+            text,
+            renderer: CpuRenderer::with_defaults(),
+            fonts,
             font_policy: FontMatchPolicy::default(),
-            fallback_font: None,
             missing_fonts: false,
         })
     }
 
     /// 收集文档声明的字体名称，供 Web 端查询本机字体。
     pub fn font_names(&mut self) -> Result<Vec<String>, ReaderError> {
-        let document = self.package.parse_document()?;
-        let mut locations = Vec::new();
-        if let Some(common) = document.common_data() {
-            locations.extend(common.public_res().map(str::to_owned));
-            locations.extend(common.document_res().map(str::to_owned));
-        }
-
-        let mut names = BTreeSet::new();
-        for location in locations {
-            let resources = self.package.parse_res_from_document(&location)?;
-            for font in resources.fonts() {
-                for name in [font.font_name(), font.family_name()].into_iter().flatten() {
-                    let name = name.trim();
-                    if !name.is_empty() {
-                        names.insert(name.to_owned());
-                    }
-                }
-            }
-        }
-
-        Ok(names.into_iter().collect())
+        Ok(self.text.font_names()?)
     }
 
     /// 注入本机字体。`names` 用换行分隔 family/fullName/postscriptName。
@@ -270,12 +333,16 @@ impl ReaderDocument {
             }
         }
 
-        self.local_fonts = Arc::new(map);
+        self.fonts.set_fonts(map);
+        self.text.clear_cache();
+        self.missing_fonts = false;
     }
 
     /// 设置字体匹配策略。
     pub fn set_font_policy(&mut self, policy: FontMatchPolicy) {
-        self.font_policy = policy;
+        self.font_policy = policy.clone();
+        self.fonts.set_policy(policy);
+        self.text.clear_cache();
     }
 
     /// 当前字体匹配策略。
@@ -285,24 +352,69 @@ impl ReaderDocument {
 
     /// 设置最终兜底字体。仅在文字带有 Unicode 信息时使用。
     pub fn set_fallback_font(&mut self, bytes: Vec<u8>) {
-        self.fallback_font = Some(Arc::from(bytes));
+        self.fonts.set_fallback(Some(Arc::from(bytes)));
+        self.text.clear_cache();
+        self.missing_fonts = false;
     }
 
     /// 清除最终兜底字体。
     pub fn clear_fallback_font(&mut self) {
-        self.fallback_font = None;
+        self.fonts.set_fallback(None);
+        self.text.clear_cache();
+        self.missing_fonts = false;
     }
 
     /// 页面数量。
     pub fn page_count(&self) -> usize {
-        self.pages.len()
+        self.text.page_count()
+    }
+
+    /// 读取一页的纯文本。
+    pub fn page_text(&mut self, index: usize) -> Result<String, ReaderError> {
+        Ok(self.text.page_text(index)?)
+    }
+
+    /// 跨页搜索。
+    pub fn search(&mut self, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
+        let query = SearchQuery {
+            text: query.to_owned(),
+            case_sensitive: false,
+            whole_word: false,
+        };
+        let hits = self.text.search_all(&query)?;
+        Ok(hits
+            .into_iter()
+            .map(|hit| SearchHitInfo {
+                page: hit.range.start.page,
+                start_item: hit.range.start.item,
+                start_char: hit.range.start.char_offset,
+                end_item: hit.range.end.item,
+                end_char: hit.range.end.char_offset,
+            })
+            .collect())
+    }
+
+    /// 按页面字符偏移执行跨页选择。
+    pub fn selection_text(
+        &mut self,
+        start_page: usize,
+        start_char: u32,
+        end_page: usize,
+        end_char: u32,
+    ) -> Result<String, ReaderError> {
+        let start = self.text.text_position(start_page, start_char)?;
+        let end = self.text.text_position(end_page, end_char)?;
+        let selection = Selection {
+            anchor: start,
+            focus: end,
+        };
+        Ok(self.text.selection_text(&selection)?)
     }
 
     /// 渲染指定页。
     pub fn render_page(&mut self, index: usize, dpi: f64) -> Result<RenderedPage, ReaderError> {
-        let (scene, mut options) = self.build_scene(index)?;
-        options.dpi = dpi;
-        Ok(render_scene(&scene, &options)?)
+        let page = self.load_page(index)?;
+        self.render_loaded(&page, dpi)
     }
 
     /// 渲染指定页为缩略图，按页面尺寸计算 DPI，使长边不超过 `max_dimension`。
@@ -311,45 +423,56 @@ impl ReaderDocument {
         index: usize,
         thumbnail: ThumbnailOptions,
     ) -> Result<RenderedPage, ReaderError> {
-        let (scene, mut options) = self.build_scene(index)?;
-        options.dpi = thumbnail_dpi(scene.size, thumbnail);
-        Ok(render_scene(&scene, &options)?)
+        let page = self.load_page(index)?;
+        let dpi = thumbnail_dpi(page.display_size(), thumbnail);
+        self.render_loaded(&page, dpi)
     }
 
-    fn build_scene(&mut self, index: usize) -> Result<(Scene, RenderOptions), ReaderError> {
-        let page = self
-            .pages
-            .get(index)
-            .cloned()
-            .ok_or(ReaderError::PageOutOfRange(index))?;
-
-        let options = self.options.clone();
-        let local_fonts = Arc::clone(&self.local_fonts);
-        let policy = self.font_policy.clone();
-        let mut frontend = OfdFrontend::new(&mut self.package, &self.pool, options.clone())
-            .with_font_resolver(move |request| {
-                Ok(lookup_local_font(&local_fonts, request, &policy))
-            });
-
-        if let Some(fallback) = &self.fallback_font {
-            frontend = frontend.with_fallback_font(Arc::clone(fallback));
+    fn load_page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
+        if index >= self.page_count() {
+            return Err(ReaderError::PageOutOfRange(index));
         }
+        Ok(self.text.page(index)?)
+    }
 
-        let scene = frontend.build_page(&page)?;
-        drop(frontend);
-
-        self.missing_fonts = scene
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == DiagnosticCode::Font);
-
-        Ok((scene, options))
+    fn render_loaded(
+        &mut self,
+        page: &ofdbox_folio::ir::Page,
+        dpi: f64,
+    ) -> Result<RenderedPage, ReaderError> {
+        let mut target = RasterTarget::from_size(page.display_size(), dpi)?;
+        self.renderer.render_page(page, &mut target)?;
+        self.missing_fonts = page.content.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.code,
+                DiagnosticCode::Font | DiagnosticCode::MissingFont
+            )
+        });
+        encode_png(&target)
     }
 
     /// 最近一次构建页面时是否缺少字体。
     pub fn has_missing_fonts(&self) -> bool {
         self.missing_fonts
     }
+}
+
+fn encode_png(target: &RasterTarget) -> Result<RenderedPage, ReaderError> {
+    let width = u32::from(target.width());
+    let height = u32::from(target.height());
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|error| ReaderError::Png(error.to_string()))?;
+        writer
+            .write_image_data(target.data())
+            .map_err(|error| ReaderError::Png(error.to_string()))?;
+    }
+    Ok(RenderedPage { width, height, png })
 }
 
 fn thumbnail_dpi(size: Size, options: ThumbnailOptions) -> f64 {
@@ -422,13 +545,8 @@ impl Default for ReaderSession {
 impl ReaderSession {
     /// 打开文档，返回页数。
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, ReaderError> {
-        let options = RenderOptions {
-            dpi: self.dpi,
-            ..RenderOptions::default()
-        };
-        let document = ReaderDocument::open_bytes(bytes, options)?;
+        let mut document = ReaderDocument::open_bytes(bytes)?;
         let count = document.page_count();
-        let mut document = document;
         document.set_font_policy(self.font_policy.clone());
         self.document = Some(document);
         self.current = 0;
@@ -499,6 +617,30 @@ impl ReaderSession {
             .is_some_and(ReaderDocument::has_missing_fonts)
     }
 
+    /// 跨页搜索。
+    pub fn search(&mut self, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.search(query)
+    }
+
+    /// 按页面字符偏移执行跨页选择。
+    pub fn selection_text(
+        &mut self,
+        start_page: usize,
+        start_char: u32,
+        end_page: usize,
+        end_char: u32,
+    ) -> Result<String, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.selection_text(start_page, start_char, end_page, end_char)
+    }
+
+    /// 读取一页纯文本。
+    pub fn page_text(&mut self, index: usize) -> Result<String, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.page_text(index)
+    }
+
     pub fn font_names(&mut self) -> Result<Vec<String>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.font_names()
@@ -550,5 +692,41 @@ impl ReaderSession {
     /// 当前渲染 DPI。
     pub fn dpi(&self) -> f64 {
         self.dpi
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FontMatchPolicy, SharedFontProvider};
+    use ofdbox_folio::ir::{FontProvider, FontRequest};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn provider_matches_alias_and_falls_back() {
+        let provider = SharedFontProvider::new();
+        let mut fonts = HashMap::new();
+        fonts.insert(
+            FontMatchPolicy::normalize("SimSun"),
+            Arc::<[u8]>::from(&b"font"[..]),
+        );
+        provider.set_fonts(fonts);
+        let mut provider = provider;
+
+        let request = FontRequest {
+            family_name: Some("宋体"),
+            ..FontRequest::default()
+        };
+        assert!(provider.load(&request).expect("alias").is_some());
+
+        provider.set_fallback(Some(Arc::from(&b"fallback"[..])));
+        let request = FontRequest {
+            family_name: Some("UnknownFont"),
+            ..FontRequest::default()
+        };
+        assert_eq!(
+            provider.load(&request).expect("fallback").as_deref(),
+            Some(&b"fallback"[..])
+        );
     }
 }

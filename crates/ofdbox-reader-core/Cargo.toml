@@ -9,7 +9,7 @@ homepage.workspace = true
 description = "OFDBox Reader 的文档会话与渲染调度"
 
 [dependencies]
-ofdbox-core.workspace = true
-ofdbox-reader-render.workspace = true
-ofdbox-render.workspace = true
+base64.workspace = true
+ofdbox-folio.workspace = true
+png.workspace = true
 thiserror.workspace = true
