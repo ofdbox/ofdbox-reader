@@ -1,0 +1,609 @@
+mod font;
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use font::SystemFonts;
+use ofdbox_folio::ir::{
+    Destination, FixedDocument, Group, ImageAsset, ImageElement, ImageFormat, Matrix, OutlineItem,
+    Page, Point, Rect, ResourceStore, Scene, SourceFormat,
+};
+use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions};
+use ofdbox_folio::{Document, OpenOptions};
+
+#[derive(Parser)]
+#[command(name = "ofdbox", version, about = "OFD / PDF / PNG 批量转换工具")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 批量转换文件或目录。
+    Convert(ConvertArgs),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum InputFormat {
+    Ofd,
+    Pdf,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Ofd,
+    Pdf,
+    Png,
+}
+
+#[derive(Parser)]
+struct ConvertArgs {
+    /// 输入文件或目录，可重复。
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+
+    /// 目标格式。
+    #[arg(short = 't', long, value_enum)]
+    to: OutputFormat,
+
+    /// 输入格式；不填时按扩展名识别。
+    #[arg(short = 'f', long, value_enum)]
+    from: Option<InputFormat>,
+
+    /// 输出目录。
+    #[arg(short = 'o', long, default_value = "converted")]
+    output: PathBuf,
+
+    /// 页码，例如 1-3,5；默认全部。
+    #[arg(long, default_value = "1-")]
+    pages: String,
+
+    /// PNG 渲染 DPI。
+    #[arg(long, default_value_t = 144.0)]
+    dpi: f64,
+
+    /// PDF 转 OFD 时保留矢量内容；默认按 144 DPI 栅格化。
+    #[arg(long)]
+    vector: bool,
+
+    /// 已存在文件直接覆盖；默认自动改名。
+    #[arg(long)]
+    force: bool,
+
+    /// 不递归子目录。
+    #[arg(long)]
+    no_recursive: bool,
+
+    /// 只输出错误和汇总。
+    #[arg(long)]
+    quiet: bool,
+
+    /// 将汇总和失败明细写入文件。
+    #[arg(long)]
+    report: Option<PathBuf>,
+}
+
+struct Stats {
+    docs: usize,
+    pages: usize,
+    failed: usize,
+    skipped: Vec<String>,
+    diagnostics: BTreeMap<String, usize>,
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("错误: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let Cli {
+        command: Command::Convert(args),
+    } = Cli::parse();
+    if !(args.dpi.is_finite() && args.dpi > 0.0) {
+        anyhow::bail!("--dpi 必须是正数");
+    }
+    let pages = PageSpec::parse(&args.pages)?;
+    fs::create_dir_all(&args.output)
+        .with_context(|| format!("无法创建输出目录 {}", args.output.display()))?;
+    let mut files = Vec::new();
+    for input in &args.inputs {
+        if input.is_file() {
+            files.push((input.clone(), PathBuf::new()));
+        } else if input.is_dir() {
+            collect_files(input, input, args.from, args.no_recursive, &mut files);
+        } else {
+            anyhow::bail!("输入不存在: {}", input.display());
+        }
+    }
+    files.sort();
+    files.dedup();
+    if files.is_empty() {
+        anyhow::bail!("没有找到可转换的输入文件");
+    }
+
+    let mut stats = Stats {
+        docs: 0,
+        pages: 0,
+        failed: 0,
+        skipped: Vec::new(),
+        diagnostics: BTreeMap::new(),
+    };
+    let mut used = HashSet::new();
+    let started = std::time::Instant::now();
+    for (file, relative) in &files {
+        let file_started = std::time::Instant::now();
+        let format = match args.from {
+            Some(format) => format,
+            None => match extension(file).as_str() {
+                "ofd" => InputFormat::Ofd,
+                "pdf" => InputFormat::Pdf,
+                _ => {
+                    stats
+                        .skipped
+                        .push(format!("{}: 无法识别格式", file.display()));
+                    continue;
+                }
+            },
+        };
+        let stem = unique_stem(file, &mut used);
+        let label = file.display().to_string();
+        let result = convert(
+            file,
+            format,
+            args.to,
+            &args.output,
+            relative,
+            &stem,
+            &pages,
+            args.dpi,
+            args.vector,
+            args.force,
+            &mut stats,
+        );
+        match result {
+            Ok(page_count) => {
+                stats.docs += 1;
+                stats.pages += page_count;
+                if !args.quiet {
+                    println!(
+                        "{label}: {page_count} 页 -> {}/{} ({:.2}s)",
+                        relative.display(),
+                        stem,
+                        file_started.elapsed().as_secs_f64()
+                    );
+                }
+            }
+            Err(error) => {
+                stats.failed += 1;
+                stats.skipped.push(format!("{label}: {error:#}"));
+                if !args.quiet {
+                    eprintln!("{label}: {error:#}");
+                }
+            }
+        }
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    let summary = format!(
+        "完成: 文档={} 页={} 失败={} 跳过={} 耗时={elapsed:.2}s 文档/s={:.2} 页/s={:.2}",
+        stats.docs,
+        stats.pages,
+        stats.failed,
+        stats.skipped.len(),
+        stats.docs as f64 / elapsed.max(0.001),
+        stats.pages as f64 / elapsed.max(0.001)
+    );
+    eprintln!("{summary}");
+    if !stats.diagnostics.is_empty() {
+        eprintln!(
+            "诊断: {}",
+            stats
+                .diagnostics
+                .iter()
+                .map(|(code, count)| format!("{code}={count}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    if let Some(report) = args.report {
+        let mut text = format!("{summary}\n");
+        for (code, count) in &stats.diagnostics {
+            text.push_str(&format!("{code}: {count}\n"));
+        }
+        for item in &stats.skipped {
+            text.push_str(&format!("FAILED {item}\n"));
+        }
+        fs::write(&report, text).with_context(|| format!("无法写报告 {}", report.display()))?;
+    }
+    if stats.failed > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert(
+    file: &Path,
+    from: InputFormat,
+    to: OutputFormat,
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    pages: &PageSpec,
+    dpi: f64,
+    vector: bool,
+    force: bool,
+    stats: &mut Stats,
+) -> Result<usize> {
+    match (from, to) {
+        (InputFormat::Ofd, OutputFormat::Pdf) => {
+            convert_to_pdf(file, output, relative, stem, pages, force, stats)
+        }
+        (InputFormat::Ofd, OutputFormat::Png) | (InputFormat::Pdf, OutputFormat::Png) => {
+            convert_to_png(file, from, output, relative, stem, pages, dpi, force, stats)
+        }
+        (InputFormat::Pdf, OutputFormat::Ofd) => {
+            convert_pdf_to_ofd(file, output, relative, stem, pages, vector, force, stats)
+        }
+        (InputFormat::Ofd, OutputFormat::Ofd) | (InputFormat::Pdf, OutputFormat::Pdf) => {
+            anyhow::bail!("输入和输出格式相同")
+        }
+    }
+}
+
+fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
+    Ok(Document::open_path(
+        file,
+        OpenOptions {
+            format: Some(match format {
+                InputFormat::Ofd => SourceFormat::Ofd,
+                InputFormat::Pdf => SourceFormat::Pdf,
+            }),
+            font_provider: Some(Box::new(SystemFonts::new())),
+            ..OpenOptions::default()
+        },
+    )?)
+}
+
+fn select_pages(document: &Document, pages: &PageSpec) -> Result<Vec<usize>> {
+    let selected = pages.select(document.info().page_count);
+    if selected.is_empty() {
+        anyhow::bail!("页码超出范围");
+    }
+    Ok(selected)
+}
+
+fn convert_to_pdf(
+    file: &Path,
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    pages: &PageSpec,
+    force: bool,
+    stats: &mut Stats,
+) -> Result<usize> {
+    let mut reader = open_document(file, InputFormat::Ofd)?;
+    let selected = select_pages(&reader, pages)?;
+    let mut fixed = FixedDocument::default();
+    fixed.metadata = reader.metadata().clone();
+    fixed.metadata.title = Some(stem.to_owned());
+    fixed.metadata.creator = Some("OFDBox".to_owned());
+    for (output_index, index) in selected.iter().enumerate() {
+        let page = reader.page(*index)?;
+        record_diagnostics(stats, &page);
+        fixed.pages.push((*page).clone());
+        fixed.outline.push(OutlineItem {
+            title: format!("第 {} 页", index + 1),
+            destination: Destination {
+                page: output_index,
+                point: Point::new(0.0, 0.0),
+            },
+            children: Vec::new(),
+        });
+    }
+    let bytes = ofdbox_folio::pdf::write_fixed(&fixed, &ofdbox_folio::pdf::PdfOptions::default())?;
+    let path = target_path(output, relative, stem, "pdf", force);
+    fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+    Ok(selected.len())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_to_png(
+    file: &Path,
+    from: InputFormat,
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    pages: &PageSpec,
+    dpi: f64,
+    force: bool,
+    stats: &mut Stats,
+) -> Result<usize> {
+    let mut reader = open_document(file, from)?;
+    let selected = select_pages(&reader, pages)?;
+    let mut renderer = CpuRenderer::new(RenderOptions::default());
+    for index in &selected {
+        let page = reader.page(*index)?;
+        record_diagnostics(stats, &page);
+        let target = png_path(output, relative, stem, index + 1, selected.len() > 1, force);
+        render_png(&mut renderer, &page, &target, dpi)?;
+    }
+    Ok(selected.len())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_pdf_to_ofd(
+    file: &Path,
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    pages: &PageSpec,
+    vector: bool,
+    force: bool,
+    stats: &mut Stats,
+) -> Result<usize> {
+    let mut reader = open_document(file, InputFormat::Pdf)?;
+    let selected = select_pages(&reader, pages)?;
+    let mut fixed = FixedDocument::default();
+    fixed.metadata = reader.metadata().clone();
+    fixed.metadata.title = Some(stem.to_owned());
+    fixed.metadata.creator = Some("OFDBox".to_owned());
+    let mut renderer = CpuRenderer::new(RenderOptions::default());
+    for index in &selected {
+        let page = reader.page(*index)?;
+        record_diagnostics(stats, &page);
+        if vector {
+            fixed.pages.push((*page).clone());
+        } else {
+            fixed.pages.push(rasterize_page(&mut renderer, &page)?);
+        }
+    }
+    let bytes =
+        ofdbox_folio::ofd::write_fixed(&fixed, &ofdbox_folio::ofd::OfdWriteOptions::default())?;
+    let path = target_path(output, relative, stem, "ofd", force);
+    fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+    Ok(selected.len())
+}
+
+fn rasterize_page(renderer: &mut CpuRenderer, page: &Page) -> Result<Page> {
+    let size = page.display_size();
+    let mut target = RasterTarget::from_size(size, 144.0)?;
+    renderer.render_page(page, &mut target)?;
+    let png = encode_png(&target)?;
+    let mut store = ResourceStore::new();
+    let id = store.add_image(ImageAsset::new(
+        ImageFormat::Png,
+        Arc::from(png),
+        u32::from(target.width()),
+        u32::from(target.height()),
+    ));
+    let image = store
+        .image(id)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("无法创建页面图像"))?;
+    let element = ImageElement {
+        image,
+        rect: Rect::default(),
+        transform: Matrix::scale(
+            size.width / f64::from(target.width()),
+            size.height / f64::from(target.height()),
+        ),
+        alpha: 1.0,
+    };
+    let scene = Scene {
+        size,
+        root: Group {
+            children: vec![ofdbox_folio::ir::Element::Image(element)],
+            ..Group::default()
+        },
+        diagnostics: Vec::new(),
+    };
+    Ok(Page::new(page.info.clone(), scene))
+}
+
+fn render_png(renderer: &mut CpuRenderer, page: &Page, path: &Path, dpi: f64) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut target = RasterTarget::from_size(page.display_size(), dpi)?;
+    renderer.render_page(page, &mut target)?;
+    let png = encode_png(&target)?;
+    fs::write(path, png).with_context(|| format!("无法写 {}", path.display()))?;
+    Ok(())
+}
+
+fn encode_png(target: &RasterTarget) -> Result<Vec<u8>> {
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(
+            &mut png,
+            u32::from(target.width()),
+            u32::from(target.height()),
+        );
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(target.data())?;
+    }
+    Ok(png)
+}
+
+fn record_diagnostics(stats: &mut Stats, page: &Page) {
+    for diagnostic in &page.content.diagnostics {
+        let name = format!("{:?}", diagnostic.code);
+        *stats.diagnostics.entry(name).or_insert(0) += 1;
+    }
+}
+
+fn png_path(
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    page: usize,
+    multi: bool,
+    force: bool,
+) -> PathBuf {
+    let name = if multi {
+        format!("page_{page:04}.png")
+    } else {
+        "page.png".to_owned()
+    };
+    let dir = output.join(relative).join(stem);
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(name);
+    if force || !path.exists() {
+        path
+    } else {
+        dir.join(format!("page_{page:04}_{}.png", suffix()))
+    }
+}
+
+fn target_path(
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    extension: &str,
+    force: bool,
+) -> PathBuf {
+    let path = output.join(relative).join(format!("{stem}.{extension}"));
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if force || !path.exists() {
+        return path;
+    }
+    output.join(format!("{stem}_{}.{extension}", suffix()))
+}
+
+fn suffix() -> String {
+    format!("{}", std::process::id() % 10000)
+}
+
+fn unique_stem(path: &Path, used: &mut HashSet<String>) -> String {
+    let base = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("document");
+    let base = base
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .to_owned();
+    let mut candidate = if base.is_empty() {
+        "document".to_owned()
+    } else {
+        base
+    };
+    let mut index = 1;
+    while !used.insert(candidate.to_lowercase()) {
+        index += 1;
+        candidate = format!("{}_{index}", candidate);
+    }
+    candidate
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    from: Option<InputFormat>,
+    no_recursive: bool,
+    output: &mut Vec<(PathBuf, PathBuf)>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !no_recursive {
+                collect_files(root, &path, from, no_recursive, output);
+            }
+            continue;
+        }
+        let matches = match from {
+            Some(InputFormat::Ofd) => extension(&path) == "ofd",
+            Some(InputFormat::Pdf) => extension(&path) == "pdf",
+            None => matches!(extension(&path).as_str(), "ofd" | "pdf"),
+        };
+        if matches {
+            let relative = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(|value| value.parent())
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
+            output.push((path, relative));
+        }
+    }
+}
+
+struct PageSpec {
+    ranges: Vec<(usize, Option<usize>)>,
+}
+
+impl PageSpec {
+    fn parse(value: &str) -> Result<Self> {
+        let mut ranges = Vec::new();
+        for part in value.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let (start, end) = match part.split_once('-') {
+                Some((start, end)) => {
+                    let start = start.trim().parse::<usize>()?;
+                    let end = if end.trim().is_empty() {
+                        None
+                    } else {
+                        Some(end.trim().parse::<usize>()?)
+                    };
+                    (start, end)
+                }
+                None => (part.parse::<usize>()?, Some(part.parse::<usize>()?)),
+            };
+            if start == 0 || end.is_some_and(|end| end < start) {
+                anyhow::bail!("页码无效: {part}");
+            }
+            ranges.push((start, end));
+        }
+        if ranges.is_empty() {
+            anyhow::bail!("页码不能为空");
+        }
+        Ok(Self { ranges })
+    }
+
+    fn select(&self, total: usize) -> Vec<usize> {
+        let mut selected = Vec::new();
+        for index in 1..=total {
+            if self
+                .ranges
+                .iter()
+                .any(|(start, end)| index >= *start && end.is_none_or(|end| index <= end))
+            {
+                selected.push(index - 1);
+            }
+        }
+        selected
+    }
+}

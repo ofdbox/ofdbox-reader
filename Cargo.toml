@@ -14,7 +14,7 @@ homepage = "https://github.com/ofdbox/ofdbox-reader"
 [workspace.dependencies]
 base64 = "0.23"
 dioxus = { version = "0.7.10", default-features = false }
-ofdbox-folio = { path = "../ofdbox-folio/crates/ofdbox-folio", default-features = false, features = ["ofd", "cpu"] }
+ofdbox-folio = { path = "../ofdbox-folio/crates/ofdbox-folio", default-features = false, features = ["ofd", "pdf", "cpu"] }
 ofdbox-reader-core = { path = "crates/ofdbox-reader-core" }
 ofdbox-reader-ui = { path = "crates/ofdbox-reader-ui" }
 png = "0.18"
