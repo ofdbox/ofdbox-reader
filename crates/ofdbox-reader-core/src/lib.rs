@@ -286,14 +286,45 @@ impl FontProvider for SharedFontProvider {
     }
 }
 
+impl ReaderError {
+    /// 文档需要密码才能打开。
+    pub fn is_password_required(&self) -> bool {
+        matches!(
+            self,
+            Self::Text(ofdbox_folio::Error::Pdf(
+                ofdbox_folio::pdf::PdfError::PasswordRequired
+            ))
+        )
+    }
+
+    /// 提供的密码不正确。
+    pub fn is_password_incorrect(&self) -> bool {
+        matches!(
+            self,
+            Self::Text(ofdbox_folio::Error::Pdf(
+                ofdbox_folio::pdf::PdfError::PasswordIncorrect
+            ))
+        )
+    }
+}
+
 impl ReaderDocument {
     /// 从内存字节打开 OFD 或 PDF 文档，格式按内容探测。
     pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
+        Self::open_bytes_with_password(bytes, None)
+    }
+
+    /// 打开加密文档时提供密码。
+    pub fn open_bytes_with_password(
+        bytes: Vec<u8>,
+        password: Option<&str>,
+    ) -> Result<Self, ReaderError> {
         let fonts = SharedFontProvider::new();
         let text = TextDocument::open_bytes(
             bytes,
             OpenOptions {
                 font_provider: Some(Box::new(fonts.clone())),
+                password: password.map(str::to_owned),
                 ..OpenOptions::default()
             },
         )?;
@@ -545,7 +576,16 @@ impl Default for ReaderSession {
 impl ReaderSession {
     /// 打开文档，返回页数。
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, ReaderError> {
-        let mut document = ReaderDocument::open_bytes(bytes)?;
+        self.open_bytes_with_password(bytes, None)
+    }
+
+    /// 打开加密文档，返回页数。
+    pub fn open_bytes_with_password(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+    ) -> Result<usize, ReaderError> {
+        let mut document = ReaderDocument::open_bytes_with_password(bytes, password)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
         self.document = Some(document);

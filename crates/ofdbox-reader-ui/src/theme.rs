@@ -357,6 +357,16 @@ button:disabled {
     line-height: 1.6;
 }
 
+.font-modal .password-input {
+    width: 100%;
+    box-sizing: border-box;
+    margin: 8px 0 4px;
+    padding: 8px 10px;
+    border: 1px solid #c8c8c8;
+    border-radius: 6px;
+    font-size: 14px;
+}
+
 .font-modal-status {
     margin-top: 8px;
     color: var(--text);

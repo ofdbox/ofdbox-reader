@@ -1,6 +1,8 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
-use ofdbox_reader_ui::{PageStage, ReaderHandle, ReaderStyles, use_reader_with_thumbnails};
+use ofdbox_reader_ui::{
+    PageStage, PasswordDialog, ReaderHandle, ReaderStyles, use_reader_with_thumbnails,
+};
 
 /// 绕过 Dioxus 的 Android 文件输入实现，直接让 WebView 弹出系统文件选择器。
 fn pick_file(mut reader: ReaderHandle) {
@@ -103,6 +105,8 @@ pub fn App() -> Element {
     let error = (reader.error)();
     let loading = (reader.loading)();
     let url = (reader.page_url)();
+    let password_required = (reader.password_pending)().is_some();
+    let password_error = (reader.password_error)();
 
     rsx! {
         ReaderStyles {}
@@ -130,6 +134,13 @@ pub fn App() -> Element {
                     disabled: count == 0 || current + 1 >= count,
                     onclick: move |_| reader.step(1),
                     "下一页"
+                }
+            }
+            if password_required {
+                PasswordDialog {
+                    message: password_error,
+                    on_submit: move |password| reader.submit_password(password),
+                    on_cancel: move |_| reader.cancel_password(),
                 }
             }
         }

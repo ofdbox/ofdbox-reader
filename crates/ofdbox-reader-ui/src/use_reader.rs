@@ -17,6 +17,10 @@ pub struct ReaderHandle {
     pub current_page: Signal<usize>,
     /// 当前文件名。
     pub file_name: Signal<Option<String>>,
+    /// 等待密码的文档（文件名、字节）。
+    pub password_pending: Signal<Option<(String, Vec<u8>)>>,
+    /// 密码错误提示。
+    pub password_error: Signal<Option<String>>,
     /// 每页缩略图（PNG data URL）。
     pub thumbnails: Signal<Vec<Option<String>>>,
     /// 搜索输入。
@@ -58,6 +62,8 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         page_count: use_signal(|| 0usize),
         current_page: use_signal(|| 0usize),
         file_name: use_signal(|| None::<String>),
+        password_pending: use_signal(|| None::<(String, Vec<u8>)>),
+        password_error: use_signal(|| None::<String>),
         thumbnails: use_signal(Vec::new),
         search_query: use_signal(String::new),
         search_results: use_signal(Vec::new),
@@ -78,6 +84,11 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
 impl ReaderHandle {
     /// 打开内存中的文档。
     pub fn open_bytes(&mut self, name: String, bytes: Vec<u8>) {
+        self.open_with_password(name, bytes, None);
+    }
+
+    /// 用密码打开内存中的文档；密码错误时保留待打开的字节。
+    pub fn open_with_password(&mut self, name: String, bytes: Vec<u8>, password: Option<String>) {
         self.loading.set(true);
         self.error.set(None);
         self.search_results.set(Vec::new());
@@ -88,25 +99,45 @@ impl ReaderHandle {
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
         session.set_font_policy((self.font_policy)());
-        let result = session.open_bytes(bytes);
-
-        if result.is_ok() {
-            *self.session.write() = Some(session);
-        }
+        let result = session.open_bytes_with_password(bytes.clone(), password.as_deref());
 
         match result {
             Ok(count) => {
+                *self.session.write() = Some(session);
                 self.page_count.set(count);
                 self.current_page.set(0);
                 self.file_name.set(Some(name));
+                self.password_pending.set(None);
+                self.password_error.set(None);
                 self.refresh();
                 self.restart_thumbnails();
+            }
+            Err(error) if error.is_password_required() || error.is_password_incorrect() => {
+                let message = error
+                    .is_password_incorrect()
+                    .then(|| "密码不正确，请重试".to_owned());
+                self.password_pending.set(Some((name, bytes)));
+                self.password_error.set(message);
+                self.loading.set(false);
             }
             Err(error) => {
                 self.error.set(Some(error.to_string()));
                 self.loading.set(false);
             }
         }
+    }
+
+    /// 提交密码继续打开。
+    pub fn submit_password(&mut self, password: String) {
+        if let Some((name, bytes)) = (self.password_pending)().clone() {
+            self.open_with_password(name, bytes, Some(password));
+        }
+    }
+
+    /// 取消密码输入。
+    pub fn cancel_password(&mut self) {
+        self.password_pending.set(None);
+        self.password_error.set(None);
     }
 
     /// 重新渲染当前页。
