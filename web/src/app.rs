@@ -1,8 +1,8 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    FontMatchPolicy, OpenFileButton, PageStage, ReaderHandle, ReaderStyles, ThumbnailList,
-    ThumbnailOptions, use_reader,
+    DebugVerifyPanel, FontMatchPolicy, OpenFileButton, PageStage, ReaderHandle, ReaderStyles,
+    ThumbnailList, ThumbnailOptions, use_reader,
 };
 use std::sync::Mutex;
 
@@ -426,6 +426,7 @@ pub fn App() -> Element {
                                 thumbnails: reader.thumbnails,
                                 on_select: move |index| reader.go_to(index),
                             }
+                            DebugVerifyPanel { reader }
                         }
                     }
                 }

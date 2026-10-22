@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    FontMatchPolicy, PageStage, ReaderHandle, ReaderStyles, ThumbnailList, ThumbnailOptions,
-    use_reader,
+    DebugVerifyPanel, FontMatchPolicy, PageStage, ReaderHandle, ReaderStyles, ThumbnailList,
+    ThumbnailOptions, use_reader,
 };
 
 const DESKTOP_THUMBNAIL_OPTIONS: ThumbnailOptions = ThumbnailOptions {
@@ -222,6 +222,7 @@ pub fn App() -> Element {
                                 thumbnails: reader.thumbnails,
                                 on_select: move |index| reader.go_to(index),
                             }
+                            DebugVerifyPanel { reader }
                         }
                     }
                 }

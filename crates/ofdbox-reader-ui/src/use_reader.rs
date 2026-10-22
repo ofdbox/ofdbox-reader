@@ -1,8 +1,8 @@
 use dioxus::prelude::*;
-use ofdbox_reader_core::{FontMatchPolicy, ReaderSession, ThumbnailOptions};
+use ofdbox_reader_core::{FontMatchPolicy, ReaderSession, SearchHitInfo, ThumbnailOptions};
 
 /// 阅读器状态与操作入口。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ReaderHandle {
     session: Signal<Option<ReaderSession>>,
     /// 当前页的 PNG data URL。
@@ -19,6 +19,24 @@ pub struct ReaderHandle {
     pub file_name: Signal<Option<String>>,
     /// 每页缩略图（PNG data URL）。
     pub thumbnails: Signal<Vec<Option<String>>>,
+    /// 搜索输入。
+    pub search_query: Signal<String>,
+    /// 跨页搜索结果。
+    pub search_results: Signal<Vec<SearchHitInfo>>,
+    /// 搜索错误。
+    pub search_error: Signal<Option<String>>,
+    /// 选择起始页（UI 为 1 基）。
+    pub selection_start_page: Signal<String>,
+    /// 选择起始字符偏移。
+    pub selection_start_char: Signal<String>,
+    /// 选择结束页（UI 为 1 基）。
+    pub selection_end_page: Signal<String>,
+    /// 选择结束字符偏移。
+    pub selection_end_char: Signal<String>,
+    /// 跨页选择结果。
+    pub selection_result: Signal<Option<String>>,
+    /// 选择错误。
+    pub selection_error: Signal<Option<String>>,
     thumbnail_epoch: Signal<u64>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
@@ -41,6 +59,15 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         current_page: use_signal(|| 0usize),
         file_name: use_signal(|| None::<String>),
         thumbnails: use_signal(Vec::new),
+        search_query: use_signal(String::new),
+        search_results: use_signal(Vec::new),
+        search_error: use_signal(|| None::<String>),
+        selection_start_page: use_signal(|| "1".to_owned()),
+        selection_start_char: use_signal(|| "0".to_owned()),
+        selection_end_page: use_signal(|| "2".to_owned()),
+        selection_end_char: use_signal(|| "5".to_owned()),
+        selection_result: use_signal(|| None::<String>),
+        selection_error: use_signal(|| None::<String>),
         thumbnail_epoch: use_signal(|| 0u64),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
@@ -53,6 +80,10 @@ impl ReaderHandle {
     pub fn open_bytes(&mut self, name: String, bytes: Vec<u8>) {
         self.loading.set(true);
         self.error.set(None);
+        self.search_results.set(Vec::new());
+        self.search_error.set(None);
+        self.selection_result.set(None);
+        self.selection_error.set(None);
 
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
@@ -136,6 +167,63 @@ impl ReaderHandle {
 
         if let Some(index) = target {
             self.go_to(index);
+        }
+    }
+
+    /// 执行跨页搜索。
+    pub fn run_search(&mut self) {
+        let query = (self.search_query)().trim().to_owned();
+        self.search_error.set(None);
+        if query.is_empty() {
+            self.search_results.set(Vec::new());
+            return;
+        }
+        let result = {
+            let mut session = self.session.write();
+            session.as_mut().map(|session| session.search(&query))
+        };
+        match result {
+            Some(Ok(hits)) => self.search_results.set(hits),
+            Some(Err(error)) => {
+                self.search_results.set(Vec::new());
+                self.search_error.set(Some(error.to_string()));
+            }
+            None => self.search_error.set(Some("尚未打开文档".to_owned())),
+        }
+    }
+
+    /// 跳到搜索结果所在页。
+    pub fn jump_to_page(&mut self, page: usize) {
+        self.go_to(page);
+    }
+
+    /// 执行跨页选择。
+    pub fn run_selection(&mut self) {
+        self.selection_error.set(None);
+        self.selection_result.set(None);
+
+        let start_page = parse_page(&(self.selection_start_page)());
+        let start_char = parse_char(&(self.selection_start_char)());
+        let end_page = parse_page(&(self.selection_end_page)());
+        let end_char = parse_char(&(self.selection_end_char)());
+        let (Some(start_page), Some(start_char), Some(end_page), Some(end_char)) =
+            (start_page, start_char, end_page, end_char)
+        else {
+            self.selection_error
+                .set(Some("页码或字符偏移无效".to_owned()));
+            return;
+        };
+
+        let result = {
+            let mut session = self.session.write();
+            session
+                .as_mut()
+                .map(|session| session.selection_text(start_page, start_char, end_page, end_char))
+        };
+        match result {
+            Some(Ok(text)) => self.selection_result.set(Some(text)),
+            Some(Err(error)) => self.selection_error.set(Some(error.to_string())),
+            None => self.selection_error.set(Some("尚未打开文档".to_owned())),
         }
     }
 
@@ -278,4 +366,16 @@ impl ReaderHandle {
             }
         });
     }
+}
+
+fn parse_page(value: &str) -> Option<usize> {
+    value
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|value| value.checked_sub(1))
+}
+
+fn parse_char(value: &str) -> Option<u32> {
+    value.trim().parse::<u32>().ok()
 }
