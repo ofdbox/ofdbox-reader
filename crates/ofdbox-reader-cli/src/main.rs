@@ -291,10 +291,13 @@ fn convert_to_pdf(
 ) -> Result<usize> {
     let mut reader = open_document(file, InputFormat::Ofd)?;
     let selected = select_pages(&reader, pages)?;
-    let mut fixed = FixedDocument::default();
-    fixed.metadata = reader.metadata().clone();
-    fixed.metadata.title = Some(stem.to_owned());
-    fixed.metadata.creator = Some("OFDBox".to_owned());
+    let mut metadata = reader.metadata().clone();
+    metadata.title = Some(stem.to_owned());
+    metadata.creator = Some("OFDBox".to_owned());
+    let mut fixed = FixedDocument {
+        metadata,
+        ..FixedDocument::default()
+    };
     for (output_index, index) in selected.iter().enumerate() {
         let page = reader.page(*index)?;
         record_diagnostics(stats, &page);
@@ -351,10 +354,13 @@ fn convert_pdf_to_ofd(
 ) -> Result<usize> {
     let mut reader = open_document(file, InputFormat::Pdf)?;
     let selected = select_pages(&reader, pages)?;
-    let mut fixed = FixedDocument::default();
-    fixed.metadata = reader.metadata().clone();
-    fixed.metadata.title = Some(stem.to_owned());
-    fixed.metadata.creator = Some("OFDBox".to_owned());
+    let mut metadata = reader.metadata().clone();
+    metadata.title = Some(stem.to_owned());
+    metadata.creator = Some("OFDBox".to_owned());
+    let mut fixed = FixedDocument {
+        metadata,
+        ..FixedDocument::default()
+    };
     let mut renderer = CpuRenderer::new(RenderOptions::default());
     for index in &selected {
         let page = reader.page(*index)?;
