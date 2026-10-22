@@ -16,7 +16,7 @@ fn load_local_fonts(
 
     if !reader.has_document() {
         log::debug!("local fonts: no document open");
-        status.set(Some("请先打开 OFD 文档".to_owned()));
+        status.set(Some("请先打开 OFD 或 PDF 文档".to_owned()));
         return;
     }
 
@@ -381,7 +381,7 @@ pub fn App() -> Element {
                     div { class: "brand", "OFDBox" }
                     if panel_open() {
                         OpenFileButton {
-                            label: "打开 OFD",
+                            label: "打开文档",
                             on_load: move |(name, bytes)| {
                                 open_loaded_document(reader, font_status, font_prompt, name, bytes);
                                 panel_open.set(true);

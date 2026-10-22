@@ -30,9 +30,9 @@ pub fn PageStage(props: PageStageProps) -> Element {
             } else if loading {
                 div { class: "stage-message", "正在渲染…" }
             } else if let Some(url) = url {
-                img { class: "page", src: "{url}", alt: "OFD page" }
+                img { class: "page", src: "{url}", alt: "document page" }
             } else if empty {
-                div { class: "stage-message", "打开一个 OFD 文件开始阅读" }
+                div { class: "stage-message", "打开一个 OFD 或 PDF 文件开始阅读" }
             }
         }
     }

@@ -124,8 +124,8 @@ fn pick_and_open(mut reader: ReaderHandle, mut panel_open: Signal<bool>) {
     let parent = desktop.window.clone();
 
     let path = rfd::FileDialog::new()
-        .set_title("打开 OFD")
-        .add_filter("OFD 文档", &["ofd"])
+        .set_title("打开文档")
+        .add_filter("OFD / PDF", &["ofd", "pdf"])
         .set_parent(&*parent)
         .pick_file();
 
@@ -136,7 +136,7 @@ fn pick_and_open(mut reader: ReaderHandle, mut panel_open: Signal<bool>) {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("未命名.ofd")
+        .unwrap_or("未命名文档")
         .to_owned();
 
     match std::fs::read(&path) {
@@ -176,7 +176,7 @@ pub fn App() -> Element {
                         button {
                             class: "open-file",
                             onclick: move |_| pick_and_open(reader, panel_open),
-                            "打开 OFD"
+                            "打开文档"
                         }
                         if let Some(name) = file_name {
                             div { class: "file-name", title: "{name}", "{name}" }
@@ -184,7 +184,7 @@ pub fn App() -> Element {
                     } else {
                         button {
                             class: "open-plus",
-                            title: "打开 OFD",
+                            title: "打开文档",
                             onclick: move |_| pick_and_open(reader, panel_open),
                             "+"
                         }

@@ -1,4 +1,4 @@
-//! 文档会话：打开 OFD、维护当前页，并按需渲染为位图。
+//! 文档会话：打开 OFD/PDF、维护当前页，并按需渲染为位图。
 //!
 //! 本 crate 不依赖任何 UI 框架，桌面端、移动端和以后的 Web 端共用。
 
@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use ofdbox_folio::ir::{DiagnosticCode, FontError, FontProvider, FontRequest, Size, SourceFormat};
+use ofdbox_folio::ir::{DiagnosticCode, FontError, FontProvider, FontRequest, Size};
 use ofdbox_folio::render::{CpuRenderer, RasterTarget};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery, Selection};
 use thiserror::Error;
@@ -23,9 +23,6 @@ pub enum ReaderError {
     /// PNG 编码失败。
     #[error("PNG 编码失败: {0}")]
     Png(String),
-    /// 文件内容与 Reader 支持的格式不匹配。
-    #[error("文件格式不匹配: {0}")]
-    FormatMismatch(String),
     /// 文档里没有页面。
     #[error("文档没有页面")]
     EmptyDocument,
@@ -226,7 +223,7 @@ impl FontMatchPolicy {
     }
 }
 
-/// 已打开的 OFD 文档。
+/// 已打开的文档。
 pub struct ReaderDocument {
     text: TextDocument,
     renderer: CpuRenderer,
@@ -290,18 +287,12 @@ impl FontProvider for SharedFontProvider {
 }
 
 impl ReaderDocument {
-    /// 从内存中的 OFD 字节打开文档。
+    /// 从内存字节打开 OFD 或 PDF 文档，格式按内容探测。
     pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
-        if bytes.starts_with(b"%PDF") {
-            return Err(ReaderError::FormatMismatch(
-                "文件内容是 PDF，但 Reader 当前只支持 OFD".to_owned(),
-            ));
-        }
         let fonts = SharedFontProvider::new();
         let text = TextDocument::open_bytes(
             bytes,
             OpenOptions {
-                format: Some(SourceFormat::Ofd),
                 font_provider: Some(Box::new(fonts.clone())),
                 ..OpenOptions::default()
             },
@@ -707,7 +698,7 @@ impl ReaderSession {
 #[cfg(test)]
 mod tests {
     use super::{FontMatchPolicy, SharedFontProvider};
-    use ofdbox_folio::ir::{FontProvider, FontRequest};
+    use ofdbox_folio::ir::{FontProvider, FontRequest, Size};
     use std::collections::HashMap;
     use std::sync::Arc;
 
@@ -740,11 +731,94 @@ mod tests {
     }
 
     #[test]
-    fn rejects_pdf_content_instead_of_parsing_as_ofd() {
-        let error = match super::ReaderDocument::open_bytes(b"%PDF-1.4\n".to_vec()) {
-            Ok(_) => panic!("PDF should be rejected"),
-            Err(error) => error,
+    fn opens_pdf_content() {
+        use ofdbox_folio::ir::{FixedDocument, Page, PageInfo, Rect, Rotation, Scene};
+        let mut document = FixedDocument::default();
+        document.pages.push(Page::new(
+            PageInfo {
+                media_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                crop_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                rotation: Rotation::None,
+                label: None,
+            },
+            Scene {
+                size: Size::new(100.0, 80.0),
+                ..Scene::default()
+            },
+        ));
+        let bytes =
+            ofdbox_folio::pdf::write_fixed(&document, &ofdbox_folio::pdf::PdfOptions::default())
+                .expect("pdf");
+        let mut reader = super::ReaderDocument::open_bytes(bytes).expect("open pdf");
+        assert_eq!(reader.page_count(), 1);
+        let rendered = reader.render_page(0, 96.0).expect("render");
+        assert!(rendered.png.starts_with(b"\x89PNG"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn searches_pdf_text() {
+        use ofdbox_folio::ir::{
+            Cluster, Element, FixedDocument, FontAsset, Glyph, GlyphRun, Group, Matrix, Page,
+            PageInfo, Paint, Rect, Rgba, Rotation, Scene, TextElement,
         };
-        assert!(matches!(error, super::ReaderError::FormatMismatch(_)));
+        use std::sync::Arc;
+
+        let Ok(bytes) = std::fs::read("C:/Windows/Fonts/arial.ttf") else {
+            return;
+        };
+        let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else {
+            return;
+        };
+        let Some(glyph) = face.glyph_index('A') else {
+            return;
+        };
+        let font = Arc::new(FontAsset::new(Arc::from(bytes), 0).with_family("Arial"));
+        let run = Arc::new(GlyphRun::new(
+            "A".to_owned(),
+            vec![Glyph {
+                id: u32::from(glyph.0),
+                x: 0.0,
+                y: 0.0,
+                advance: 8.0,
+            }],
+            vec![Cluster {
+                text_start: 0,
+                text_end: 1,
+                glyph_start: 0,
+                glyph_end: 1,
+            }],
+        ));
+        let mut scene = Scene {
+            size: Size::new(100.0, 80.0),
+            ..Scene::default()
+        };
+        scene.root = Group {
+            children: vec![Element::Text(TextElement {
+                font,
+                font_size: 10.0,
+                transform: Matrix::IDENTITY,
+                run,
+                fill: Some(Paint::Color(Rgba::BLACK)),
+                stroke: None,
+            })],
+            ..Group::default()
+        };
+        let mut document = FixedDocument::default();
+        document.pages.push(Page::new(
+            PageInfo {
+                media_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                crop_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                rotation: Rotation::None,
+                label: None,
+            },
+            scene,
+        ));
+        let pdf =
+            ofdbox_folio::pdf::write_fixed(&document, &ofdbox_folio::pdf::PdfOptions::default())
+                .expect("pdf");
+        let mut reader = super::ReaderDocument::open_bytes(pdf).expect("open pdf");
+        assert_eq!(reader.page_text(0).expect("text").trim(), "A");
+        assert_eq!(reader.search("A").expect("search").len(), 1);
     }
 }

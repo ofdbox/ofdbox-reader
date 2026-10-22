@@ -74,8 +74,9 @@ fn pick_file(mut reader: ReaderHandle) {
             return;
         };
 
-        if !name.to_ascii_lowercase().ends_with(".ofd") {
-            reader.error.set(Some("请选择 .ofd 文件".to_owned()));
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".ofd") || lower.ends_with(".pdf")) {
+            reader.error.set(Some("请选择 OFD 或 PDF 文件".to_owned()));
             return;
         }
 

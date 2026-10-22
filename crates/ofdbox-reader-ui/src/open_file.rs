@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 #[derive(Props, Clone, PartialEq)]
 pub struct OpenFileButtonProps {
     /// 按钮文案。
-    #[props(default = "打开 OFD")]
+    #[props(default = "打开文档")]
     pub label: &'static str,
     /// 读取到文件后回调 `(文件名, 字节)`。
     pub on_load: EventHandler<(String, Vec<u8>)>,
@@ -20,7 +20,7 @@ pub fn OpenFileButton(props: OpenFileButtonProps) -> Element {
             "{props.label}"
             input {
                 r#type: "file",
-                accept: ".ofd,application/ofd",
+                accept: ".ofd,.pdf,application/ofd,application/pdf",
                 style: "display: none",
                 onchange: move |event| async move {
                     if let Some(file) = event.files().into_iter().next() {

@@ -38,7 +38,7 @@ pub fn VerifyPanel(props: VerifyPanelProps) -> Element {
             }
             input {
                 r#type: "file",
-                accept: ".ofd,application/ofd",
+                accept: ".ofd,.pdf,application/ofd,application/pdf",
                 style: "width:100%;margin-bottom:8px;font-size:12px;",
                 onchange: move |event| async move {
                     if let Some(file) = event.files().into_iter().next() {

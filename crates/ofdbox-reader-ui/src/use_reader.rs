@@ -76,7 +76,7 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
 }
 
 impl ReaderHandle {
-    /// 打开内存中的 OFD 文件。
+    /// 打开内存中的文档。
     pub fn open_bytes(&mut self, name: String, bytes: Vec<u8>) {
         self.loading.set(true);
         self.error.set(None);
@@ -284,7 +284,7 @@ impl ReaderHandle {
             self.refresh();
             self.restart_thumbnails();
         } else {
-            self.error.set(Some("请先打开 OFD 文档".to_owned()));
+            self.error.set(Some("请先打开 OFD 或 PDF 文档".to_owned()));
         }
     }
 
