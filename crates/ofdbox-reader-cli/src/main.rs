@@ -1,6 +1,6 @@
-mod font;
+﻿mod font;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -297,6 +297,8 @@ fn convert_to_pdf(
 ) -> Result<usize> {
     let mut reader = open_document(file, InputFormat::Ofd)?;
     let selected = select_pages(&reader, pages)?;
+    let index_map = output_index_map(&selected);
+    let source_outline = reader.info().outline.clone();
     let mut metadata = reader.metadata().clone();
     metadata.title = Some(stem.to_owned());
     metadata.creator = Some("OFDBox".to_owned());
@@ -304,23 +306,60 @@ fn convert_to_pdf(
         metadata,
         ..FixedDocument::default()
     };
-    for (output_index, index) in selected.iter().enumerate() {
+    for index in &selected {
         let page = reader.page(*index)?;
         record_diagnostics(stats, &page);
         fixed.pages.push((*page).clone());
-        fixed.outline.push(OutlineItem {
-            title: format!("第 {} 页", index + 1),
-            destination: Destination {
-                page: output_index,
-                point: Point::new(0.0, 0.0),
-            },
-            children: Vec::new(),
-        });
+    }
+    // 优先沿用源文档大纲；源文档没有大纲（或一条都没落在导出范围内）时退回逐页书签。
+    fixed.outline = remap_outline(&source_outline, &index_map);
+    if fixed.outline.is_empty() {
+        fixed.outline = selected
+            .iter()
+            .enumerate()
+            .map(|(output_index, index)| OutlineItem {
+                title: format!("第 {} 页", index + 1),
+                destination: Destination {
+                    page: output_index,
+                    point: Point::new(0.0, 0.0),
+                },
+                children: Vec::new(),
+            })
+            .collect();
     }
     let bytes = ofdbox_folio::pdf::write_fixed(&fixed, &ofdbox_folio::pdf::PdfOptions::default())?;
     let path = target_path(output, relative, stem, "pdf", force);
     fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
     Ok(selected.len())
+}
+
+/// 源页索引 → 导出页索引。
+fn output_index_map(selected: &[usize]) -> HashMap<usize, usize> {
+    selected
+        .iter()
+        .enumerate()
+        .map(|(output, source)| (*source, output))
+        .collect()
+}
+
+/// 把大纲重映射到导出页码；页码不在导出范围内时保留其子节点。
+fn remap_outline(items: &[OutlineItem], map: &HashMap<usize, usize>) -> Vec<OutlineItem> {
+    let mut output = Vec::new();
+    for item in items {
+        let children = remap_outline(&item.children, map);
+        match map.get(&item.destination.page) {
+            Some(page) => output.push(OutlineItem {
+                title: item.title.clone(),
+                destination: Destination {
+                    page: *page,
+                    point: item.destination.point,
+                },
+                children,
+            }),
+            None => output.extend(children),
+        }
+    }
+    output
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -361,11 +400,14 @@ fn convert_pdf_to_ofd(
 ) -> Result<usize> {
     let mut reader = open_document(file, InputFormat::Pdf)?;
     let selected = select_pages(&reader, pages)?;
+    let index_map = output_index_map(&selected);
+    let source_outline = reader.info().outline.clone();
     let mut metadata = reader.metadata().clone();
     metadata.title = Some(stem.to_owned());
     metadata.creator = Some("OFDBox".to_owned());
     let mut fixed = FixedDocument {
         metadata,
+        outline: remap_outline(&source_outline, &index_map),
         ..FixedDocument::default()
     };
     let mut renderer = CpuRenderer::new(RenderOptions::default());
