@@ -124,6 +124,30 @@ button:disabled {
     gap: 8px;
 }
 
+.panel-empty {
+    padding: 12px 4px;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.function-panel .attach-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.function-panel .attach-list,
+.function-panel .outline-list {
+    max-height: none;
+    flex: 1;
+    min-height: 0;
+}
+
+.function-panel .outline-list.nested {
+    overflow: visible;
+}
 .panel-header {
     display: flex;
     align-items: center;

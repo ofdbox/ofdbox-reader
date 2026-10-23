@@ -1,11 +1,11 @@
-﻿//! 浮动面板：全文搜索、大纲、附件、渲染诊断与跨页选择验证。
+﻿//! 浮动面板：全文搜索、选中文本、渲染诊断与跨页选择验证。
+//!
+//! 大纲与附件改由侧栏图标进入，这里只保留与当前页强相关的信息。
 //!
 //! 面板以固定定位覆盖在阅读区之上，不参与主框架布局；关闭时只留右下角的
 //! 悬浮入口按钮，有渲染诊断时在入口上显示数量角标。
 
 use dioxus::prelude::*;
-
-use ofdbox_reader_core::OutlineItem;
 
 use crate::ReaderHandle;
 
@@ -14,15 +14,12 @@ use crate::ReaderHandle;
 pub struct FloatingPanelProps {
     /// 阅读器状态。
     pub reader: ReaderHandle,
-    /// 保存附件；由入口层决定落盘方式（桌面另存为、Web 触发下载）。
-    pub on_save_attachment: EventHandler<(String, Vec<u8>)>,
 }
 
 /// 右下角浮动入口与面板。
 #[component]
 pub fn FloatingPanel(props: FloatingPanelProps) -> Element {
     let reader = props.reader;
-    let on_save_attachment = props.on_save_attachment;
     let mut open = use_signal(|| false);
     let diagnostics = (reader.render_diagnostics)();
     let diagnostic_count = diagnostics.len();
@@ -63,78 +60,11 @@ pub fn FloatingPanel(props: FloatingPanelProps) -> Element {
                 div { class: "floating-body",
                     SearchSection { reader }
                     SelectionSection { reader }
-                    OutlineSection { reader }
-                    AttachmentSection { reader, on_save: on_save_attachment }
                     DiagnosticsSection { diagnostics }
                     SelectionDebugSection { reader }
                 }
             }
         }
-    }
-}
-
-/// 附件列表；没有附件时不显示这一节。
-#[component]
-fn AttachmentSection(reader: ReaderHandle, on_save: EventHandler<(String, Vec<u8>)>) -> Element {
-    let attachments = (reader.attachments)();
-    if attachments.is_empty() {
-        return rsx! {};
-    }
-    let mut error = use_signal(|| None::<String>);
-
-    rsx! {
-        section { class: "float-section",
-            div { class: "float-section-title",
-                "附件"
-                span { class: "float-badge neutral", "{attachments.len()}" }
-            }
-            if let Some(message) = error() {
-                div { class: "float-error", "{message}" }
-            }
-            ul { class: "attach-list",
-                for (index, attachment) in attachments.iter().enumerate() {
-                    {
-                        let id = attachment.id;
-                        let name = attachment.name.clone();
-                        let format = attachment.format.clone().unwrap_or_default();
-                        let size = format_size(attachment.size);
-                        rsx! {
-                            li { key: "{index}", class: "attach-item",
-                                span { class: "attach-name", title: "{name}", "{name}" }
-                                span { class: "attach-meta", "{format} {size}" }
-                                button {
-                                    class: "attach-save",
-                                    onclick: move |_| {
-                                        let mut reader = reader;
-                                        match reader.attachment_bytes(id) {
-                                            Ok(bytes) => {
-                                                on_save.call((name.clone(), bytes));
-                                                error.set(None);
-                                            }
-                                            Err(message) => error.set(Some(message)),
-                                        }
-                                    },
-                                    "保存"
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// 按字节数格式化附件大小。
-fn format_size(size: u64) -> String {
-    if size == 0 {
-        "大小未知".to_owned()
-    } else if size < 1024 {
-        format!("{size} B")
-    } else if size < 1024 * 1024 {
-        format!("{:.1} KB", size as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
     }
 }
 
@@ -200,59 +130,6 @@ fn js_literal(value: &str) -> String {
     }
     out.push('"');
     out
-}
-
-/// 文档大纲；没有大纲时不显示这一节。
-#[component]
-fn OutlineSection(reader: ReaderHandle) -> Element {
-    let outline = (reader.outline)();
-    if outline.is_empty() {
-        return rsx! {};
-    }
-    let current = (reader.current_page)();
-
-    rsx! {
-        section { class: "float-section",
-            div { class: "float-section-title", "大纲" }
-            { outline_nodes(&outline, reader, current, 0) }
-        }
-    }
-}
-
-/// 递归渲染大纲树。
-fn outline_nodes(
-    items: &[OutlineItem],
-    reader: ReaderHandle,
-    current: usize,
-    depth: usize,
-) -> Element {
-    rsx! {
-        ul { class: if depth == 0 { "outline-list" } else { "outline-list nested" },
-            for (index, item) in items.iter().enumerate() {
-                {
-                    let page = item.destination.page;
-                    let title = item.title.clone();
-                    let children = item.children.clone();
-                    rsx! {
-                        li { key: "{index}",
-                            button {
-                                class: if page == current { "outline-item active" } else { "outline-item" },
-                                onclick: move |_| {
-                                    let mut reader = reader;
-                                    reader.jump_to_page(page);
-                                },
-                                span { class: "outline-title", "{title}" }
-                                span { class: "outline-page", "{page + 1}" }
-                            }
-                            if !children.is_empty() {
-                                { outline_nodes(&children, reader, current, depth + 1) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// 跨页全文搜索。

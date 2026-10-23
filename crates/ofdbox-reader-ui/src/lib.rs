@@ -3,21 +3,27 @@
 //! 这里只放桌面端和移动端都复用的组件、主题和状态 hook；
 //! 具体页面布局由 `desktop` / `mobile` 两个入口 crate 各自实现。
 
+mod attachment_list;
 mod floating_panel;
 mod font_dialog;
 mod open_file;
+mod outline_tree;
 mod page_stage;
 mod password_dialog;
+mod side_panel;
 mod theme;
 mod thumbnail_list;
 mod use_reader;
 
+pub use attachment_list::AttachmentList;
 pub use floating_panel::{FloatingPanel, FloatingPanelProps};
 pub use font_dialog::{FontDialog, FontDialogProps};
 pub use ofdbox_reader_core::{FontMatchPolicy, SearchHitInfo, ThumbnailOptions};
 pub use open_file::{OpenFileButton, OpenFileButtonProps};
+pub use outline_tree::OutlineTree;
 pub use page_stage::{PageStage, PageStageProps};
 pub use password_dialog::{PasswordDialog, PasswordDialogProps};
+pub use side_panel::{SidePanelBody, SidePanelButton, SidePanelKind};
 pub use theme::{READER_CSS, ReaderStyles};
 pub use thumbnail_list::{ThumbnailList, ThumbnailListProps};
 pub use use_reader::{ReaderHandle, use_reader, use_reader_with_thumbnails};
