@@ -31,6 +31,9 @@ fn log_level_from_url() -> Option<Level> {
 }
 
 fn main() {
+    // wasm 崩溃只会在控制台留下 `unreachable`，先装钩子把 panic 位置与消息打出来。
+    console_error_panic_hook::set_once();
+
     if let Some(level) = log_level_from_url() {
         let _ = console_log::init_with_level(level);
     }
