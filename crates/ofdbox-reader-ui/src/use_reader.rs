@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use ofdbox_reader_core::{
-    FontMatchPolicy, OutlineItem, ReaderSession, SearchHitInfo, ThumbnailOptions,
+    AttachmentId, AttachmentInfo, FontMatchPolicy, OutlineItem, ReaderSession, Rect, SearchHitInfo,
+    TextPosition, ThumbnailOptions,
 };
 
 /// 阅读器状态与操作入口。
@@ -47,6 +48,14 @@ pub struct ReaderHandle {
     pub render_diagnostics: Signal<Vec<String>>,
     /// 文档大纲，打开文档后填充。
     pub outline: Signal<Vec<OutlineItem>>,
+    /// 文档附件，打开文档后填充。
+    pub attachments: Signal<Vec<AttachmentInfo>>,
+    /// 当前页尺寸（毫米）。
+    pub page_size: Signal<(f64, f64)>,
+    /// 当前页选择高亮矩形（毫米）。
+    pub selection_rects: Signal<Vec<Rect>>,
+    /// 最近一次拖拽选中的文本。
+    pub selected_text: Signal<Option<String>>,
     thumbnail_epoch: Signal<u64>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
@@ -82,6 +91,10 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         selection_error: use_signal(|| None::<String>),
         render_diagnostics: use_signal(Vec::new),
         outline: use_signal(Vec::new),
+        attachments: use_signal(Vec::new),
+        page_size: use_signal(|| (0.0, 0.0)),
+        selection_rects: use_signal(Vec::new),
+        selected_text: use_signal(|| None::<String>),
         thumbnail_epoch: use_signal(|| 0u64),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
@@ -105,6 +118,9 @@ impl ReaderHandle {
         self.selection_error.set(None);
         self.render_diagnostics.set(Vec::new());
         self.outline.set(Vec::new());
+        self.attachments.set(Vec::new());
+        self.selection_rects.set(Vec::new());
+        self.selected_text.set(None);
 
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
@@ -114,6 +130,7 @@ impl ReaderHandle {
         match result {
             Ok(count) => {
                 self.outline.set(session.outline().to_vec());
+                self.attachments.set(session.attachments().to_vec());
                 *self.session.write() = Some(session);
                 self.page_count.set(count);
                 self.current_page.set(0);
@@ -132,7 +149,7 @@ impl ReaderHandle {
                 self.loading.set(false);
             }
             Err(error) => {
-                self.error.set(Some(error.to_string()));
+                self.error.set(Some(format!("无法打开文档：{error}")));
                 self.loading.set(false);
             }
         }
@@ -154,6 +171,9 @@ impl ReaderHandle {
     /// 重新渲染当前页。
     pub fn refresh(&mut self) {
         self.loading.set(true);
+        // 换页或换文档后旧的选中状态失效。
+        self.selection_rects.set(Vec::new());
+        self.selected_text.set(None);
 
         let result = {
             let mut session = self.session.write();
@@ -174,7 +194,7 @@ impl ReaderHandle {
             Some(Err(error)) => {
                 self.render_diagnostics.set(Vec::new());
                 self.page_url.set(None);
-                self.error.set(Some(error.to_string()));
+                self.error.set(Some(format!("这一页渲染失败：{error}")));
             }
             None => {
                 self.render_diagnostics.set(Vec::new());
@@ -183,7 +203,62 @@ impl ReaderHandle {
             }
         }
 
+        let size = self.current_page_size();
+        self.page_size.set(size);
         self.loading.set(false);
+    }
+
+    /// 当前页尺寸（毫米）；取不到时返回 (0, 0)。
+    fn current_page_size(&mut self) -> (f64, f64) {
+        let index = (self.current_page)();
+        let mut session = self.session.write();
+        session
+            .as_mut()
+            .and_then(|session| session.page_size(index).ok())
+            .unwrap_or((0.0, 0.0))
+    }
+
+    /// 在当前页做命中测试；坐标单位毫米，原点左上。
+    pub fn hit_test(
+        &mut self,
+        page: usize,
+        x: f64,
+        y: f64,
+    ) -> Result<Option<TextPosition>, String> {
+        let mut session = self.session.write();
+        session
+            .as_mut()
+            .ok_or_else(|| "尚未打开文档".to_owned())?
+            .hit_test(page, x, y)
+            .map_err(|error| error.to_string())
+    }
+
+    /// 按锚点与焦点取选择文本。
+    pub fn selection_text_between(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<String, String> {
+        let mut session = self.session.write();
+        session
+            .as_mut()
+            .ok_or_else(|| "尚未打开文档".to_owned())?
+            .selection_text_between(anchor, focus)
+            .map_err(|error| error.to_string())
+    }
+
+    /// 按锚点与焦点取页面矩形。
+    pub fn selection_rects_between(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<Vec<(usize, Vec<Rect>)>, String> {
+        let mut session = self.session.write();
+        session
+            .as_mut()
+            .ok_or_else(|| "尚未打开文档".to_owned())?
+            .selection_rects_between(anchor, focus)
+            .map_err(|error| error.to_string())
     }
 
     /// 跳到指定页。
@@ -362,6 +437,17 @@ impl ReaderHandle {
     /// 当前错误文本。
     pub fn error_text(&self) -> Option<String> {
         (self.error)()
+    }
+
+    /// 读取附件内容；失败时返回可展示的错误文案。
+    pub fn attachment_bytes(&mut self, id: AttachmentId) -> Result<Vec<u8>, String> {
+        let mut session = self.session.write();
+        match session.as_mut() {
+            Some(session) => session
+                .attachment_bytes(id)
+                .map_err(|error| error.to_string()),
+            None => Err("尚未打开文档".to_owned()),
+        }
     }
 
     /// 是否已打开文档。

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+﻿use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
@@ -246,9 +246,31 @@ pub fn App() -> Element {
                         "下一页"
                     }
                 }
-                PageStage { url, loading, error, empty: count == 0 }
+                PageStage {
+                    reader,
+                    url,
+                    loading,
+                    error,
+                    empty: count == 0,
+                    on_retry: move |_| {
+                        let mut reader = reader;
+                        reader.refresh();
+                    },
+                }
             }
-            FloatingPanel { reader }
+            FloatingPanel {
+                reader,
+                on_save_attachment: move |(name, bytes): (String, Vec<u8>)| {
+                    let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file()
+                    else {
+                        return;
+                    };
+                    if let Err(error) = std::fs::write(&path, &bytes) {
+                        let mut reader = reader;
+                        reader.error.set(Some(format!("保存附件失败: {error}")));
+                    }
+                },
+            }
             if password_required {
                 PasswordDialog {
                     message: password_error,

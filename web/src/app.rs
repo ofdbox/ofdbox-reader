@@ -1,4 +1,4 @@
-use base64::Engine as _;
+﻿use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
     FloatingPanel, FontDialog, FontMatchPolicy, OpenFileButton, PageStage, PasswordDialog,
@@ -6,6 +6,21 @@ use ofdbox_reader_ui::{
 };
 use std::sync::Mutex;
 
+/// 把字符串转成可嵌入 JS 的单引号字面量。
+fn js_string(value: &str) -> String {
+    let mut out = String::from("'");
+    for ch in value.chars() {
+        match ch {
+            '\'' => out.push_str("\\'"),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
+}
 /// 通过 Local Font Access API 读取本机字体，匹配文档声明的字体名后注入渲染器。
 fn load_local_fonts(
     mut reader: ReaderHandle,
@@ -456,8 +471,30 @@ pub fn App() -> Element {
                         "下一页"
                     }
                 }
-                PageStage { url, loading, error, empty: count == 0 }
-                FloatingPanel { reader }
+                PageStage {
+                    reader,
+                    url,
+                    loading,
+                    error,
+                    empty: count == 0,
+                    on_retry: move |_| {
+                        let mut reader = reader;
+                        reader.refresh();
+                    },
+                }
+                FloatingPanel {
+                    reader,
+                    on_save_attachment: move |(name, bytes): (String, Vec<u8>)| {
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        let js = format!(
+                            "const a = document.createElement('a'); a.href = 'data:application/octet-stream;base64,{encoded}'; a.download = {}; document.body.appendChild(a); a.click(); a.remove();",
+                            js_string(&name)
+                        );
+                        spawn(async move {
+                            let _ = document::eval(&js).await;
+                        });
+                    },
+                }
                 if password_required {
                     PasswordDialog {
                         message: password_error,

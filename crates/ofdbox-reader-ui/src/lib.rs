@@ -1,4 +1,4 @@
-//! OFDBox Reader 的共享 UI 层。
+﻿//! OFDBox Reader 的共享 UI 层。
 //!
 //! 这里只放桌面端和移动端都复用的组件、主题和状态 hook；
 //! 具体页面布局由 `desktop` / `mobile` 两个入口 crate 各自实现。
@@ -12,7 +12,7 @@ mod theme;
 mod thumbnail_list;
 mod use_reader;
 
-pub use floating_panel::FloatingPanel;
+pub use floating_panel::{FloatingPanel, FloatingPanelProps};
 pub use font_dialog::{FontDialog, FontDialogProps};
 pub use ofdbox_reader_core::{FontMatchPolicy, SearchHitInfo, ThumbnailOptions};
 pub use open_file::{OpenFileButton, OpenFileButtonProps};

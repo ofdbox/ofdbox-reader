@@ -6,12 +6,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use ofdbox_folio::ir::{Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Size};
+use ofdbox_folio::ir::{
+    Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Point, Selection, Size,
+};
+
+/// 页面矩形与文本位置，供 UI 做选择高亮。
+pub use ofdbox_folio::ir::{Rect, TextPosition};
 
 /// 文档大纲条目；沿用 Fixed IR 的定义，便于 UI 直接渲染树。
 pub use ofdbox_folio::ir::OutlineItem;
+/// 附件标识与元数据。
+pub use ofdbox_folio::ir::{AttachmentId, AttachmentInfo};
 use ofdbox_folio::render::{CpuRenderer, RasterTarget};
-use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery, Selection};
+use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery};
 use thiserror::Error;
 
 /// 阅读器错误。
@@ -412,6 +419,54 @@ impl ReaderDocument {
         &self.text.info().outline
     }
 
+    /// 文档附件。
+    pub fn attachments(&self) -> &[AttachmentInfo] {
+        self.text.attachments()
+    }
+
+    /// 读取附件内容。
+    pub fn attachment_bytes(&mut self, id: AttachmentId) -> Result<Vec<u8>, ReaderError> {
+        Ok(self.text.attachment_bytes(id)?.to_vec())
+    }
+
+    /// 页面尺寸（毫米）。
+    pub fn page_size(&mut self, index: usize) -> Result<(f64, f64), ReaderError> {
+        let size = self.text.page(index)?.display_size();
+        Ok((size.width, size.height))
+    }
+
+    /// 命中测试：页面坐标（毫米，左上角原点）落在哪个字符上。
+    pub fn hit_test(
+        &mut self,
+        page: usize,
+        x: f64,
+        y: f64,
+    ) -> Result<Option<TextPosition>, ReaderError> {
+        Ok(self.text.hit_test(page, Point::new(x, y))?)
+    }
+
+    /// 按锚点与焦点取选择文本。
+    pub fn selection_text_between(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<String, ReaderError> {
+        Ok(self.text.selection_text(&Selection { anchor, focus })?)
+    }
+
+    /// 选择覆盖的页面矩形（毫米）。
+    pub fn selection_rects_between(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<Vec<(usize, Vec<Rect>)>, ReaderError> {
+        let pages = self.text.selection_rects(&Selection { anchor, focus })?;
+        Ok(pages
+            .into_iter()
+            .map(|page| (page.page, page.rects))
+            .collect())
+    }
+
     /// 读取一页的纯文本。
     pub fn page_text(&mut self, index: usize) -> Result<String, ReaderError> {
         Ok(self.text.page_text(index)?)
@@ -631,6 +686,56 @@ impl ReaderSession {
         self.document
             .as_ref()
             .map_or(&[], |document| document.outline())
+    }
+
+    /// 文档附件；未打开文档时为空。
+    pub fn attachments(&self) -> &[AttachmentInfo] {
+        self.document
+            .as_ref()
+            .map_or(&[], |document| document.attachments())
+    }
+
+    /// 读取附件内容。
+    pub fn attachment_bytes(&mut self, id: AttachmentId) -> Result<Vec<u8>, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.attachment_bytes(id)
+    }
+
+    /// 页面尺寸（毫米）。
+    pub fn page_size(&mut self, index: usize) -> Result<(f64, f64), ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.page_size(index)
+    }
+
+    /// 命中测试：页面坐标（毫米，左上角原点）落在哪个字符上。
+    pub fn hit_test(
+        &mut self,
+        page: usize,
+        x: f64,
+        y: f64,
+    ) -> Result<Option<TextPosition>, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.hit_test(page, x, y)
+    }
+
+    /// 按锚点与焦点取选择文本。
+    pub fn selection_text_between(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<String, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.selection_text_between(anchor, focus)
+    }
+
+    /// 选择覆盖的页面矩形（毫米）。
+    pub fn selection_rects_between(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<Vec<(usize, Vec<Rect>)>, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.selection_rects_between(anchor, focus)
     }
 
     /// 当前页索引（从 0 开始）。
@@ -939,6 +1044,106 @@ mod tests {
         assert_eq!(reader.page_count(), 1);
         let rendered = reader.render_page(0, 96.0).expect("render");
         assert!(rendered.png.starts_with(b"\x89PNG"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selects_text_by_drag() {
+        use ofdbox_folio::ir::{
+            Cluster, Element, FixedDocument, FontAsset, Glyph, GlyphRun, Group, Matrix, Page,
+            PageInfo, Paint, Rect, Rgba, Rotation, Scene, TextElement,
+        };
+        use std::sync::Arc;
+
+        let Ok(bytes) = std::fs::read("C:/Windows/Fonts/arial.ttf") else {
+            return;
+        };
+        let Ok(face) = ttf_parser::Face::parse(&bytes, 0) else {
+            return;
+        };
+        let Some(id) = face.glyph_index('A') else {
+            return;
+        };
+        let font = Arc::new(FontAsset::new(Arc::from(bytes), 0).with_family("Arial"));
+        let run = Arc::new(GlyphRun::new(
+            "AA".to_owned(),
+            vec![
+                Glyph {
+                    id: u32::from(id.0),
+                    x: 0.0,
+                    y: 0.0,
+                    advance: 8.0,
+                },
+                Glyph {
+                    id: u32::from(id.0),
+                    x: 8.0,
+                    y: 0.0,
+                    advance: 8.0,
+                },
+            ],
+            vec![
+                Cluster {
+                    text_start: 0,
+                    text_end: 1,
+                    glyph_start: 0,
+                    glyph_end: 1,
+                },
+                Cluster {
+                    text_start: 1,
+                    text_end: 2,
+                    glyph_start: 1,
+                    glyph_end: 2,
+                },
+            ],
+        ));
+        let mut scene = Scene {
+            size: Size::new(100.0, 80.0),
+            ..Scene::default()
+        };
+        scene.root = Group {
+            children: vec![Element::Text(TextElement {
+                font,
+                font_size: 10.0,
+                transform: Matrix::IDENTITY,
+                run,
+                fill: Some(Paint::Color(Rgba::BLACK)),
+                stroke: None,
+            })],
+            ..Group::default()
+        };
+        let mut document = FixedDocument::default();
+        document.pages.push(Page::new(
+            PageInfo {
+                media_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                crop_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                rotation: Rotation::None,
+                label: None,
+            },
+            scene,
+        ));
+        let bytes =
+            ofdbox_folio::pdf::write_fixed(&document, &ofdbox_folio::pdf::PdfOptions::default())
+                .expect("pdf");
+        let mut reader = super::ReaderDocument::open_bytes(bytes).expect("open pdf");
+
+        // 两个字形都从页面左上角开始，10 号字高约 2.5 毫米。
+        let start = reader
+            .hit_test(0, 1.0, 1.5)
+            .expect("hit")
+            .expect("第一个字形");
+        assert_eq!(start.char_offset, 0);
+        let end = reader
+            .hit_test(0, 10.0, 1.5)
+            .expect("hit")
+            .expect("第二个字形");
+        assert!(end.item >= 1, "end = {end:?}");
+
+        let text = reader.selection_text_between(start, end).expect("text");
+        assert!(text.contains('A'), "text = {text:?}");
+        let rects = reader.selection_rects_between(start, end).expect("rects");
+        assert!(!rects.is_empty());
+        assert_eq!(rects[0].0, 0);
+        assert!(!rects[0].1.is_empty());
     }
 
     #[cfg(windows)]

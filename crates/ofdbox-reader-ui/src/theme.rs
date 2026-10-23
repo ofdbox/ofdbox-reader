@@ -1,4 +1,4 @@
-use dioxus::prelude::*;
+﻿use dioxus::prelude::*;
 
 /// 阅读器全局样式。
 pub const READER_CSS: &str = r#"
@@ -413,6 +413,62 @@ button:disabled {
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
 }
 
+.page-wrap {
+    position: relative;
+    display: inline-flex;
+    max-width: 100%;
+}
+
+.page-highlights {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.page-highlight {
+    position: absolute;
+    border-radius: 2px;
+    background: rgba(91, 157, 255, 0.32);
+}
+
+.stage-card {
+    margin: auto;
+    max-width: 520px;
+    padding: 18px 20px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+    box-shadow: 0 14px 40px rgba(0, 0, 0, 0.4);
+    text-align: left;
+}
+
+.stage-card-title {
+    font-size: 14px;
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.stage-card-message {
+    color: var(--danger);
+    font-size: 13px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.stage-card-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.stage-card-primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #08111f;
+    font-weight: 600;
+}
 .stage-message {
     margin: auto;
     color: var(--muted);
@@ -668,6 +724,54 @@ button:disabled {
     word-break: break-word;
 }
 
+.attach-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 200px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.attach-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: var(--panel-2);
+    font-size: 12px;
+}
+
+.attach-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.attach-meta {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 11px;
+}
+
+.attach-save {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 11px;
+}
+
+.float-badge.neutral {
+    background: var(--panel-2);
+    color: var(--muted);
+    border: 1px solid var(--line);
+}
 .outline-list {
     list-style: none;
     margin: 0;

@@ -1,4 +1,4 @@
-use base64::Engine as _;
+﻿use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
     PageStage, PasswordDialog, ReaderHandle, ReaderStyles, use_reader_with_thumbnails,
@@ -122,7 +122,17 @@ pub fn App() -> Element {
             if let Some(name) = file_name {
                 div { class: "mobile-file", "{name}" }
             }
-            PageStage { url, loading, error, empty: count == 0 }
+            PageStage {
+                    reader,
+                    url,
+                    loading,
+                    error,
+                    empty: count == 0,
+                    on_retry: move |_| {
+                        let mut reader = reader;
+                        reader.refresh();
+                    },
+                }
             footer { class: "mobile-bottom",
                 button {
                     disabled: current == 0,
