@@ -466,6 +466,207 @@ button:disabled {
     padding: 8px;
     align-items: center;
 }
+
+.float-launcher {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 60;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 14px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: 13px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+}
+
+.float-launcher:hover {
+    border-color: var(--accent);
+}
+
+.float-launcher.has-diagnostics {
+    border-color: rgba(255, 122, 122, 0.55);
+}
+
+.float-badge {
+    min-width: 17px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--danger);
+    color: #1b1e24;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 17px;
+    text-align: center;
+}
+
+.floating-panel {
+    position: fixed;
+    top: 64px;
+    right: 20px;
+    z-index: 60;
+    width: min(340px, calc(100vw - 32px));
+    max-height: calc(100vh - 96px);
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+}
+
+.floating-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px 8px 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.floating-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 12px 14px 16px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.float-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.float-section-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.float-row {
+    display: flex;
+    gap: 6px;
+}
+
+.float-input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    font-size: 12px;
+}
+
+.float-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.float-grid label,
+.float-grid .float-input {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--muted);
+}
+
+.float-grid .float-input {
+    flex: none;
+    color: var(--text);
+}
+
+.float-hint {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.float-error {
+    color: var(--danger);
+    font-size: 12px;
+    white-space: pre-wrap;
+}
+
+.float-pre {
+    margin: 0;
+    padding: 8px;
+    max-height: 160px;
+    overflow: auto;
+    border-radius: 6px;
+    background: var(--panel-2);
+    color: var(--text);
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.hit-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 170px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    scrollbar-width: thin;
+}
+
+.hit-item {
+    width: 100%;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    text-align: left;
+}
+
+.hit-item:hover {
+    background: var(--panel-2);
+    border-color: transparent;
+}
+
+.diag-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 190px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.diag-item {
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 122, 122, 0.3);
+    background: rgba(255, 122, 122, 0.08);
+    color: #ffb9b9;
+    font-size: 12px;
+    line-height: 1.5;
+    word-break: break-word;
+}
 "#;
 
 /// 注入阅读器样式。

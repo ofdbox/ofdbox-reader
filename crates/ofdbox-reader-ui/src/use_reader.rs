@@ -41,6 +41,8 @@ pub struct ReaderHandle {
     pub selection_result: Signal<Option<String>>,
     /// 选择错误。
     pub selection_error: Signal<Option<String>>,
+    /// 当前页渲染诊断（图片跳过、蒙版降级等），不影响页面显示。
+    pub render_diagnostics: Signal<Vec<String>>,
     thumbnail_epoch: Signal<u64>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
@@ -74,6 +76,7 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         selection_end_char: use_signal(|| "5".to_owned()),
         selection_result: use_signal(|| None::<String>),
         selection_error: use_signal(|| None::<String>),
+        render_diagnostics: use_signal(Vec::new),
         thumbnail_epoch: use_signal(|| 0u64),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
@@ -95,6 +98,7 @@ impl ReaderHandle {
         self.search_error.set(None);
         self.selection_result.set(None);
         self.selection_error.set(None);
+        self.render_diagnostics.set(Vec::new());
 
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
@@ -151,14 +155,22 @@ impl ReaderHandle {
 
         match result {
             Some(Ok(page)) => {
+                self.render_diagnostics.set(
+                    page.diagnostics
+                        .iter()
+                        .map(|diagnostic| diagnostic.message.clone())
+                        .collect(),
+                );
                 self.page_url.set(Some(page.data_url()));
                 self.error.set(None);
             }
             Some(Err(error)) => {
+                self.render_diagnostics.set(Vec::new());
                 self.page_url.set(None);
                 self.error.set(Some(error.to_string()));
             }
             None => {
+                self.render_diagnostics.set(Vec::new());
                 self.page_url.set(None);
                 self.error.set(Some("尚未打开文档".to_owned()));
             }

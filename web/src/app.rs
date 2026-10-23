@@ -1,7 +1,7 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    DebugVerifyPanel, FontDialog, FontMatchPolicy, OpenFileButton, PageStage, PasswordDialog,
+    FloatingPanel, FontDialog, FontMatchPolicy, OpenFileButton, PageStage, PasswordDialog,
     ReaderHandle, ReaderStyles, ThumbnailList, ThumbnailOptions, use_reader,
 };
 use std::sync::Mutex;
@@ -438,19 +438,6 @@ pub fn App() -> Element {
                                 thumbnails: reader.thumbnails,
                                 on_select: move |index| reader.go_to(index),
                             }
-                            DebugVerifyPanel {
-                                reader,
-                                on_open: move |(name, bytes)| {
-                                    open_loaded_document(
-                                        reader,
-                                        font_status,
-                                        font_prompt,
-                                        name,
-                                        bytes,
-                                    );
-                                    panel_open.set(true);
-                                },
-                            }
                         }
                     }
                 }
@@ -470,6 +457,7 @@ pub fn App() -> Element {
                     }
                 }
                 PageStage { url, loading, error, empty: count == 0 }
+                FloatingPanel { reader }
                 if password_required {
                     PasswordDialog {
                         message: password_error,
