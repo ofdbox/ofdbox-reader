@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use ofdbox_folio::ir::{DiagnosticCode, FontError, FontProvider, FontRequest, Size};
+use ofdbox_folio::ir::{Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Size};
 use ofdbox_folio::render::{CpuRenderer, RasterTarget};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery, Selection};
 use thiserror::Error;
@@ -43,6 +43,10 @@ pub struct RenderedPage {
     pub height: u32,
     /// PNG 编码后的数据。
     pub png: Vec<u8>,
+    /// 渲染期间产生的诊断，例如单张图片无法解码、蒙版被降级。
+    ///
+    /// 这些诊断不影响整页输出；同一张图片只在首次解码失败时报告一次。
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl RenderedPage {
@@ -472,14 +476,17 @@ impl ReaderDocument {
         dpi: f64,
     ) -> Result<RenderedPage, ReaderError> {
         let mut target = RasterTarget::from_size(page.display_size(), dpi)?;
-        self.renderer.render_page(page, &mut target)?;
+        let result = self.renderer.render_page(page, &mut target);
+        // 无论成功与否都取走诊断，避免残留到下一页。
+        let diagnostics = self.renderer.take_report().diagnostics;
+        result?;
         self.missing_fonts = page.content.diagnostics.iter().any(|diagnostic| {
             matches!(
                 diagnostic.code,
                 DiagnosticCode::Font | DiagnosticCode::MissingFont
             )
         });
-        encode_png(&target)
+        encode_png(&target, diagnostics)
     }
 
     /// 最近一次构建页面时是否缺少字体。
@@ -488,7 +495,10 @@ impl ReaderDocument {
     }
 }
 
-fn encode_png(target: &RasterTarget) -> Result<RenderedPage, ReaderError> {
+fn encode_png(
+    target: &RasterTarget,
+    diagnostics: Vec<Diagnostic>,
+) -> Result<RenderedPage, ReaderError> {
     let width = u32::from(target.width());
     let height = u32::from(target.height());
     let mut png = Vec::new();
@@ -503,7 +513,12 @@ fn encode_png(target: &RasterTarget) -> Result<RenderedPage, ReaderError> {
             .write_image_data(target.data())
             .map_err(|error| ReaderError::Png(error.to_string()))?;
     }
-    Ok(RenderedPage { width, height, png })
+    Ok(RenderedPage {
+        width,
+        height,
+        png,
+        diagnostics,
+    })
 }
 
 fn thumbnail_dpi(size: Size, options: ThumbnailOptions) -> f64 {
@@ -768,6 +783,78 @@ mod tests {
             provider.load(&request).expect("fallback").as_deref(),
             Some(&b"fallback"[..])
         );
+    }
+
+    #[test]
+    fn reports_broken_mask_as_render_diagnostic() {
+        use ofdbox_folio::ir::{
+            DiagnosticCode, Element, FixedDocument, Group, ImageAsset, ImageElement, ImageFormat,
+            Matrix, Page, PageInfo, Rect, ResourceStore, Rotation, Scene,
+        };
+
+        // 1×1 的 PNG 图片，配一份无法解码的 JBIG2 蒙版。
+        let mut png_bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_bytes, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            writer
+                .write_image_data(&[200, 30, 30, 255])
+                .expect("png data");
+        }
+
+        let mut store = ResourceStore::new();
+        let mask_id = store.add_image(ImageAsset::new(
+            ImageFormat::Jbig2,
+            Arc::from(&b"not-a-jbig2"[..]),
+            1,
+            1,
+        ));
+        let mask = store.image(mask_id).cloned().expect("mask");
+        let image_id = store.add_image(
+            ImageAsset::new(ImageFormat::Png, Arc::from(png_bytes), 1, 1).with_mask(mask),
+        );
+        let image = store.image(image_id).cloned().expect("image");
+
+        let mut document = FixedDocument::default();
+        document.pages.push(Page::new(
+            PageInfo {
+                media_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                crop_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                rotation: Rotation::None,
+                label: None,
+            },
+            Scene {
+                size: Size::new(100.0, 80.0),
+                root: Group {
+                    children: vec![Element::Image(ImageElement {
+                        image,
+                        rect: Rect::new(10.0, 10.0, 20.0, 20.0),
+                        transform: Matrix::IDENTITY,
+                        alpha: 1.0,
+                    })],
+                    ..Group::default()
+                },
+                diagnostics: Vec::new(),
+            },
+        ));
+        let bytes = ofdbox_folio::ofd::write_fixed(
+            &document,
+            &ofdbox_folio::ofd::OfdWriteOptions::default(),
+        )
+        .expect("ofd");
+
+        let mut reader = super::ReaderDocument::open_bytes(bytes).expect("open ofd");
+        let rendered = reader.render_page(0, 96.0).expect("render");
+        assert_eq!(
+            rendered.diagnostics.len(),
+            1,
+            "诊断: {:?}",
+            rendered.diagnostics
+        );
+        assert_eq!(rendered.diagnostics[0].code, DiagnosticCode::Image);
+        assert!(rendered.png.starts_with(b"\x89PNG"));
     }
 
     #[test]

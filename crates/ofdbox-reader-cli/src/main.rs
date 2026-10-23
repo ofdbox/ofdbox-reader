@@ -10,7 +10,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use font::SystemFonts;
 use ofdbox_folio::ir::{
     Destination, FixedDocument, Group, ImageAsset, ImageElement, ImageFormat, Matrix, OutlineItem,
-    Page, Point, Rect, ResourceStore, Scene, SourceFormat,
+    Page, Point, Rect, Report, ResourceStore, Scene, SourceFormat,
 };
 use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions};
 use ofdbox_folio::{Document, OpenOptions};
@@ -94,6 +94,8 @@ struct Stats {
     failed: usize,
     skipped: Vec<String>,
     diagnostics: BTreeMap<String, usize>,
+    /// 渲染期诊断明细，写进 `--report`，例如跳过的图片与降级的蒙版。
+    render_notes: Vec<String>,
 }
 
 fn main() {
@@ -135,6 +137,7 @@ fn run() -> Result<()> {
         failed: 0,
         skipped: Vec::new(),
         diagnostics: BTreeMap::new(),
+        render_notes: Vec::new(),
     };
     let mut used = HashSet::new();
     let started = std::time::Instant::now();
@@ -216,6 +219,9 @@ fn run() -> Result<()> {
         let mut text = format!("{summary}\n");
         for (code, count) in &stats.diagnostics {
             text.push_str(&format!("{code}: {count}\n"));
+        }
+        for note in &stats.render_notes {
+            text.push_str(&format!("RENDER {note}\n"));
         }
         for item in &stats.skipped {
             text.push_str(&format!("FAILED {item}\n"));
@@ -337,6 +343,7 @@ fn convert_to_png(
         record_diagnostics(stats, &page);
         let target = png_path(output, relative, stem, index + 1, selected.len() > 1, force);
         render_png(&mut renderer, &page, &target, dpi)?;
+        record_render_diagnostics(stats, file, *index, renderer.take_report());
     }
     Ok(selected.len())
 }
@@ -369,6 +376,7 @@ fn convert_pdf_to_ofd(
             fixed.pages.push((*page).clone());
         } else {
             fixed.pages.push(rasterize_page(&mut renderer, &page)?);
+            record_render_diagnostics(stats, file, *index, renderer.take_report());
         }
     }
     let bytes =
@@ -445,6 +453,20 @@ fn record_diagnostics(stats: &mut Stats, page: &Page) {
     for diagnostic in &page.content.diagnostics {
         let name = format!("{:?}", diagnostic.code);
         *stats.diagnostics.entry(name).or_insert(0) += 1;
+    }
+}
+
+/// 记录渲染器返回的诊断：计入汇总分类，并保留一条带文件与页码的明细。
+fn record_render_diagnostics(stats: &mut Stats, file: &Path, page: usize, report: Report) {
+    for diagnostic in report.diagnostics {
+        let name = format!("{:?}", diagnostic.code);
+        *stats.diagnostics.entry(name).or_insert(0) += 1;
+        stats.render_notes.push(format!(
+            "{} 第{}页: {}",
+            file.display(),
+            page + 1,
+            diagnostic.message
+        ));
     }
 }
 
