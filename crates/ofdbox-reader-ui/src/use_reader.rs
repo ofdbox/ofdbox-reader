@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
-use ofdbox_reader_core::{FontMatchPolicy, ReaderSession, SearchHitInfo, ThumbnailOptions};
+use ofdbox_reader_core::{
+    FontMatchPolicy, OutlineItem, ReaderSession, SearchHitInfo, ThumbnailOptions,
+};
 
 /// 阅读器状态与操作入口。
 #[derive(Clone, Copy, PartialEq)]
@@ -43,6 +45,8 @@ pub struct ReaderHandle {
     pub selection_error: Signal<Option<String>>,
     /// 当前页渲染诊断（图片跳过、蒙版降级等），不影响页面显示。
     pub render_diagnostics: Signal<Vec<String>>,
+    /// 文档大纲，打开文档后填充。
+    pub outline: Signal<Vec<OutlineItem>>,
     thumbnail_epoch: Signal<u64>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
@@ -77,6 +81,7 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         selection_result: use_signal(|| None::<String>),
         selection_error: use_signal(|| None::<String>),
         render_diagnostics: use_signal(Vec::new),
+        outline: use_signal(Vec::new),
         thumbnail_epoch: use_signal(|| 0u64),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
@@ -99,6 +104,7 @@ impl ReaderHandle {
         self.selection_result.set(None);
         self.selection_error.set(None);
         self.render_diagnostics.set(Vec::new());
+        self.outline.set(Vec::new());
 
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
@@ -107,6 +113,7 @@ impl ReaderHandle {
 
         match result {
             Ok(count) => {
+                self.outline.set(session.outline().to_vec());
                 *self.session.write() = Some(session);
                 self.page_count.set(count);
                 self.current_page.set(0);

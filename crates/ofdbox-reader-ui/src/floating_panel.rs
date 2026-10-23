@@ -1,9 +1,11 @@
-//! 浮动面板：全文搜索、渲染诊断与跨页选择验证。
+﻿//! 浮动面板：全文搜索、渲染诊断与跨页选择验证。
 //!
 //! 面板以固定定位覆盖在阅读区之上，不参与主框架布局；关闭时只留右下角的
 //! 悬浮入口按钮，有渲染诊断时在入口上显示数量角标。
 
 use dioxus::prelude::*;
+
+use ofdbox_reader_core::OutlineItem;
 
 use crate::ReaderHandle;
 
@@ -49,8 +51,62 @@ pub fn FloatingPanel(reader: ReaderHandle) -> Element {
                 }
                 div { class: "floating-body",
                     SearchSection { reader }
+                    OutlineSection { reader }
                     DiagnosticsSection { diagnostics }
                     SelectionDebugSection { reader }
+                }
+            }
+        }
+    }
+}
+
+/// 文档大纲；没有大纲时不显示这一节。
+#[component]
+fn OutlineSection(reader: ReaderHandle) -> Element {
+    let outline = (reader.outline)();
+    if outline.is_empty() {
+        return rsx! {};
+    }
+    let current = (reader.current_page)();
+
+    rsx! {
+        section { class: "float-section",
+            div { class: "float-section-title", "大纲" }
+            { outline_nodes(&outline, reader, current, 0) }
+        }
+    }
+}
+
+/// 递归渲染大纲树。
+fn outline_nodes(
+    items: &[OutlineItem],
+    reader: ReaderHandle,
+    current: usize,
+    depth: usize,
+) -> Element {
+    rsx! {
+        ul { class: if depth == 0 { "outline-list" } else { "outline-list nested" },
+            for (index, item) in items.iter().enumerate() {
+                {
+                    let page = item.destination.page;
+                    let title = item.title.clone();
+                    let children = item.children.clone();
+                    rsx! {
+                        li { key: "{index}",
+                            button {
+                                class: if page == current { "outline-item active" } else { "outline-item" },
+                                onclick: move |_| {
+                                    let mut reader = reader;
+                                    reader.jump_to_page(page);
+                                },
+                                span { class: "outline-title", "{title}" }
+                                span { class: "outline-page", "{page + 1}" }
+                            }
+                            if !children.is_empty() {
+                                { outline_nodes(&children, reader, current, depth + 1) }
+                            }
+                        }
+                    }
                 }
             }
         }

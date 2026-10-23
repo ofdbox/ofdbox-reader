@@ -1,12 +1,12 @@
-//! 大纲在 OFD → PDF → OFD 转换链路中的贯通测试。
+﻿//! 大纲在 OFD → PDF → OFD 转换链路中的贯通测试。
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{
-    Destination, DocumentSource, FixedDocument, Group, OutlineItem, Page, PageInfo, Point, Rect,
-    Rotation, Scene, Size,
+    Destination, FixedDocument, Group, OutlineItem, Page, PageInfo, Point, Rect, Rotation, Scene,
+    Size,
 };
 use ofdbox_folio::ofd::{OfdWriteOptions, write_fixed};
 use ofdbox_folio::{Document, OpenOptions};

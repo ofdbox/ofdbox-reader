@@ -667,6 +667,65 @@ button:disabled {
     line-height: 1.5;
     word-break: break-word;
 }
+
+.outline-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 240px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.outline-list.nested {
+    max-height: none;
+    overflow: visible;
+    margin-left: 10px;
+    padding-left: 8px;
+    border-left: 1px solid var(--line);
+}
+
+.outline-item {
+    width: 100%;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    text-align: left;
+}
+
+.outline-item:hover {
+    background: var(--panel-2);
+    border-color: transparent;
+}
+
+.outline-item.active {
+    background: rgba(91, 157, 255, 0.14);
+    color: var(--accent);
+}
+
+.outline-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.outline-page {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
 "#;
 
 /// 注入阅读器样式。

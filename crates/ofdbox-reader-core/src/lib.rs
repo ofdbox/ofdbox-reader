@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use ofdbox_folio::ir::{Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Size};
+
+/// 文档大纲条目；沿用 Fixed IR 的定义，便于 UI 直接渲染树。
+pub use ofdbox_folio::ir::OutlineItem;
 use ofdbox_folio::render::{CpuRenderer, RasterTarget};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery, Selection};
 use thiserror::Error;
@@ -404,6 +407,11 @@ impl ReaderDocument {
         self.text.page_count()
     }
 
+    /// 文档大纲。
+    pub fn outline(&self) -> &[OutlineItem] {
+        &self.text.info().outline
+    }
+
     /// 读取一页的纯文本。
     pub fn page_text(&mut self, index: usize) -> Result<String, ReaderError> {
         Ok(self.text.page_text(index)?)
@@ -616,6 +624,13 @@ impl ReaderSession {
     /// 页数。
     pub fn page_count(&self) -> usize {
         self.document.as_ref().map_or(0, ReaderDocument::page_count)
+    }
+
+    /// 文档大纲；未打开文档时为空。
+    pub fn outline(&self) -> &[OutlineItem] {
+        self.document
+            .as_ref()
+            .map_or(&[], |document| document.outline())
     }
 
     /// 当前页索引（从 0 开始）。
@@ -855,6 +870,50 @@ mod tests {
         );
         assert_eq!(rendered.diagnostics[0].code, DiagnosticCode::Image);
         assert!(rendered.png.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn exposes_document_outline() {
+        use ofdbox_folio::ir::{
+            Destination, FixedDocument, Group, Page, PageInfo, Point, Rect, Rotation, Scene, Size,
+        };
+
+        let page = || {
+            Page::new(
+                PageInfo {
+                    media_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                    crop_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                    rotation: Rotation::None,
+                    label: None,
+                },
+                Scene {
+                    size: Size::new(100.0, 80.0),
+                    root: Group::default(),
+                    diagnostics: Vec::new(),
+                },
+            )
+        };
+        let mut document = FixedDocument::default();
+        document.pages.push(page());
+        document.pages.push(page());
+        document.outline.push(super::OutlineItem {
+            title: "第一节".to_owned(),
+            destination: Destination {
+                page: 1,
+                point: Point::new(0.0, 0.0),
+            },
+            children: Vec::new(),
+        });
+        let bytes = ofdbox_folio::ofd::write_fixed(
+            &document,
+            &ofdbox_folio::ofd::OfdWriteOptions::default(),
+        )
+        .expect("ofd");
+
+        let reader = super::ReaderDocument::open_bytes(bytes).expect("open ofd");
+        assert_eq!(reader.outline().len(), 1);
+        assert_eq!(reader.outline()[0].title, "第一节");
+        assert_eq!(reader.outline()[0].destination.page, 1);
     }
 
     #[test]
