@@ -81,9 +81,23 @@ fn select_font(request: &FontRequest<'_>) -> Option<PathBuf> {
     if request.fixed_width {
         candidates.extend(["consola.ttf", "cour.ttf"]);
     }
+    if candidates.is_empty() {
+        // 没有指定字体名（例如自动目录用的默认字符样式）：优先带 CJK 字形的字体，
+        // 否则纯拉丁字体排中文会整段变成豆腐块。
+        candidates.extend([
+            "simhei.ttf",
+            "simsun.ttc",
+            "msyh.ttc",
+            "HarmonyOS_Sans_SC_Regular.ttf",
+            "NotoSansCJK-Regular.ttc",
+            "NotoSansSC-Regular.otf",
+            "arial.ttf",
+            "DejaVuSans.ttf",
+        ]);
+    }
     candidates.extend([
+        "simhei.ttf",
         "HarmonyOS_Sans_SC_Regular.ttf",
-        "HarmonyOS_Sans_SC_Bold.ttf",
         "NotoSansCJK-Regular.ttc",
         "NotoSansSC-Regular.otf",
         "arial.ttf",

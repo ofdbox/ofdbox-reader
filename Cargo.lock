@@ -3979,10 +3979,22 @@ dependencies = [
 name = "ofdbox-folio"
 version = "0.0.1"
 dependencies = [
+ "ofdbox-folio-docx",
  "ofdbox-folio-ir",
+ "ofdbox-folio-layout",
  "ofdbox-folio-ofd",
  "ofdbox-folio-pdf",
  "ofdbox-folio-render",
+ "thiserror 2.0.21",
+ "zip",
+]
+
+[[package]]
+name = "ofdbox-folio-docx"
+version = "0.0.1"
+dependencies = [
+ "ofdbox-folio-ir",
+ "quick-xml 0.42.0",
  "thiserror 2.0.21",
  "zip",
 ]
@@ -3992,6 +4004,15 @@ name = "ofdbox-folio-ir"
 version = "0.0.1"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ofdbox-folio-layout"
+version = "0.0.1"
+dependencies = [
+ "ofdbox-folio-ir",
+ "thiserror 2.0.21",
+ "ttf-parser",
 ]
 
 [[package]]

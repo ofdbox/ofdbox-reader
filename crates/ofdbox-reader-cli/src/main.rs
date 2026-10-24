@@ -1,4 +1,4 @@
-﻿mod font;
+mod font;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -8,15 +8,21 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use font::SystemFonts;
+use ofdbox_folio::docx::{DocxReadOptions, read_flow_path};
 use ofdbox_folio::ir::{
     Destination, FixedDocument, Group, ImageAsset, ImageElement, ImageFormat, Matrix, OutlineItem,
     Page, Point, Rect, Report, ResourceStore, Scene, SourceFormat,
 };
+use ofdbox_folio::layout::{LayoutOptions, layout_with};
 use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions};
 use ofdbox_folio::{Document, OpenOptions};
 
 #[derive(Parser)]
-#[command(name = "ofdbox", version, about = "OFD / PDF / PNG 批量转换工具")]
+#[command(
+    name = "ofdbox",
+    version,
+    about = "OFD / PDF / DOCX / PNG 批量转换工具"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -32,6 +38,8 @@ enum Command {
 enum InputFormat {
     Ofd,
     Pdf,
+    /// Word 文档：先读成 Flow IR，再排版，最后写出目标格式。
+    Docx,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -67,7 +75,7 @@ struct ConvertArgs {
     #[arg(long, default_value_t = 144.0)]
     dpi: f64,
 
-    /// PDF 转 OFD 时保留矢量内容；默认按 144 DPI 栅格化。
+    /// PDF 转 OFD 时保留矢量内容；默认按 144 DPI 栅格化（DOCX 输入不适用）。
     #[arg(long)]
     vector: bool,
 
@@ -96,6 +104,8 @@ struct Stats {
     diagnostics: BTreeMap<String, usize>,
     /// 渲染期诊断明细，写进 `--report`，例如跳过的图片与降级的蒙版。
     render_notes: Vec<String>,
+    /// DOCX 读入与排版诊断明细，写进 `--report`。
+    layout_notes: Vec<String>,
 }
 
 fn main() {
@@ -138,6 +148,7 @@ fn run() -> Result<()> {
         skipped: Vec::new(),
         diagnostics: BTreeMap::new(),
         render_notes: Vec::new(),
+        layout_notes: Vec::new(),
     };
     let mut used = HashSet::new();
     let started = std::time::Instant::now();
@@ -148,6 +159,7 @@ fn run() -> Result<()> {
             None => match extension(file).as_str() {
                 "ofd" => InputFormat::Ofd,
                 "pdf" => InputFormat::Pdf,
+                "docx" => InputFormat::Docx,
                 _ => {
                     stats
                         .skipped
@@ -223,6 +235,9 @@ fn run() -> Result<()> {
         for note in &stats.render_notes {
             text.push_str(&format!("RENDER {note}\n"));
         }
+        for note in &stats.layout_notes {
+            text.push_str(&format!("LAYOUT {note}\n"));
+        }
         for item in &stats.skipped {
             text.push_str(&format!("FAILED {item}\n"));
         }
@@ -248,6 +263,9 @@ fn convert(
     force: bool,
     stats: &mut Stats,
 ) -> Result<usize> {
+    if matches!(from, InputFormat::Docx) {
+        return convert_docx(file, to, output, relative, stem, pages, dpi, force, stats);
+    }
     match (from, to) {
         (InputFormat::Ofd, OutputFormat::Pdf) => {
             convert_to_pdf(file, output, relative, stem, pages, force, stats)
@@ -261,7 +279,101 @@ fn convert(
         (InputFormat::Ofd, OutputFormat::Ofd) | (InputFormat::Pdf, OutputFormat::Pdf) => {
             anyhow::bail!("输入和输出格式相同")
         }
+        (InputFormat::Docx, _) => unreachable!("DOCX 在上一行提前返回"),
     }
+}
+
+/// DOCX 输入：读成 Flow IR → 排版 → 写出 OFD / PDF / PNG。
+///
+/// 与其它输入的区别在于版式是**算出来的**：这里先排版，再像普通文档一样导出。
+#[allow(clippy::too_many_arguments)]
+fn convert_docx(
+    file: &Path,
+    to: OutputFormat,
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    pages: &PageSpec,
+    dpi: f64,
+    force: bool,
+    stats: &mut Stats,
+) -> Result<usize> {
+    let fixed = create_fixed(file, stats)?;
+    let fixed = select_fixed_pages(fixed, pages)?;
+    let page_count = fixed.pages.len();
+    match to {
+        OutputFormat::Ofd => {
+            let bytes = ofdbox_folio::ofd::write_fixed(
+                &fixed,
+                &ofdbox_folio::ofd::OfdWriteOptions::default(),
+            )?;
+            let path = target_path(output, relative, stem, "ofd", force);
+            fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+        }
+        OutputFormat::Pdf => {
+            let bytes =
+                ofdbox_folio::pdf::write_fixed(&fixed, &ofdbox_folio::pdf::PdfOptions::default())?;
+            let path = target_path(output, relative, stem, "pdf", force);
+            fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+        }
+        OutputFormat::Png => {
+            let mut renderer = CpuRenderer::new(RenderOptions::default());
+            for (index, page) in fixed.pages.iter().enumerate() {
+                let target = png_path(output, relative, stem, index + 1, page_count > 1, force);
+                render_png(&mut renderer, page, &target, dpi)?;
+                record_render_diagnostics(stats, file, index, renderer.take_report());
+            }
+        }
+    }
+    Ok(page_count)
+}
+
+/// 读取 DOCX 并排版成 Fixed IR，同时把两级诊断记进统计。
+fn create_fixed(file: &Path, stats: &mut Stats) -> Result<FixedDocument> {
+    let flow = read_flow_path(file, &DocxReadOptions::default())
+        .with_context(|| format!("无法读取 DOCX {}", file.display()))?;
+    for diagnostic in &flow.report.diagnostics {
+        let name = format!("{:?}", diagnostic.code);
+        *stats.diagnostics.entry(name).or_insert(0) += 1;
+        stats
+            .layout_notes
+            .push(format!("{} 读入: {}", file.display(), diagnostic.message));
+    }
+    let mut fonts = SystemFonts::new();
+    let mut fixed = layout_with(&flow, &mut fonts, LayoutOptions::default())
+        .with_context(|| format!("排版失败 {}", file.display()))?;
+    for diagnostic in &fixed.report.diagnostics {
+        let name = format!("{:?}", diagnostic.code);
+        *stats.diagnostics.entry(name).or_insert(0) += 1;
+        stats
+            .layout_notes
+            .push(format!("{} 排版: {}", file.display(), diagnostic.message));
+    }
+    fixed.metadata.title = flow
+        .metadata
+        .title
+        .clone()
+        .or_else(|| fixed.metadata.title.clone());
+    Ok(fixed)
+}
+
+/// 按页码子集裁剪排版结果；大纲跟着重映射。
+fn select_fixed_pages(mut fixed: FixedDocument, pages: &PageSpec) -> Result<FixedDocument> {
+    let total = fixed.pages.len();
+    let selected = pages.select(total);
+    if selected.is_empty() {
+        anyhow::bail!("页码超出范围（共 {total} 页）");
+    }
+    if selected.len() == total {
+        return Ok(fixed);
+    }
+    let index_map = output_index_map(&selected);
+    fixed.pages = selected
+        .iter()
+        .map(|index| fixed.pages[*index].clone())
+        .collect();
+    fixed.outline = remap_outline(&fixed.outline, &index_map);
+    Ok(fixed)
 }
 
 fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
@@ -271,6 +383,7 @@ fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
             format: Some(match format {
                 InputFormat::Ofd => SourceFormat::Ofd,
                 InputFormat::Pdf => SourceFormat::Pdf,
+                InputFormat::Docx => anyhow::bail!("DOCX 不走 Document 打开路径"),
             }),
             font_provider: Some(Box::new(SystemFonts::new())),
             ..OpenOptions::default()
@@ -614,7 +727,8 @@ fn collect_files(
         let matches = match from {
             Some(InputFormat::Ofd) => extension(&path) == "ofd",
             Some(InputFormat::Pdf) => extension(&path) == "pdf",
-            None => matches!(extension(&path).as_str(), "ofd" | "pdf"),
+            Some(InputFormat::Docx) => extension(&path) == "docx",
+            None => matches!(extension(&path).as_str(), "ofd" | "pdf" | "docx"),
         };
         if matches {
             let relative = path
