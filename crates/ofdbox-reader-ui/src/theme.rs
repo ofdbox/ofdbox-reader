@@ -433,10 +433,10 @@ button:disabled {
 
 .page {
     display: block;
-    /* 尺寸由外层 .page-wrap 的像素宽高决定，图片始终铺满外框。 */
+    /* 尺寸由外层 .page-wrap 的像素宽高决定，图片铺满外框（height:auto 会多出 1px）。 */
     width: 100%;
     max-width: none;
-    height: auto;
+    height: 100%;
     background: #fff;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
 }

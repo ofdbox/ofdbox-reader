@@ -77,6 +77,13 @@ pub struct ReaderHandle {
 /// 1 毫米在 96 dpi 下的 CSS 像素数。
 pub const PX_PER_MM: f64 = 96.0 / 25.4;
 
+/// 自适应类模式预留的像素余量。
+///
+/// 浏览器的 `scrollHeight` 按整数向上取整、`clientHeight` 按整数四舍五入，页面
+/// 正好等于可用区域时会因为亚像素误差冒出一条滚动条；留 2px 余量避免「自适应
+/// 高度却出现滚动条」（视觉上不可见）。
+pub const FIT_SLACK: f64 = 2.0;
+
 /// 缩放倍率限制在 10%–800%。
 pub fn clamp_zoom(zoom: f64) -> f64 {
     if zoom.is_finite() {
@@ -140,6 +147,9 @@ pub fn zoom_for_mode(
     current_zoom: f64,
 ) -> f64 {
     let (stage_width, stage_height) = (stage.0.max(1.0), stage.1.max(1.0));
+    // 自适应类模式留出 FIT_SLACK，避免亚像素误差顶出滚动条。
+    let fit_width = (stage_width - FIT_SLACK).max(1.0);
+    let fit_height = (stage_height - FIT_SLACK).max(1.0);
     let pages: Vec<(f64, f64)> = pages
         .iter()
         .copied()
@@ -160,21 +170,27 @@ pub fn zoom_for_mode(
         .unwrap_or((210.0, 297.0));
     match mode {
         DisplayMode::ActualSize => 1.0,
-        DisplayMode::FitWidth if widest > 0.0 => stage_width / (widest * PX_PER_MM),
-        DisplayMode::FitHeight if tallest > 0.0 => stage_height / (tallest * PX_PER_MM),
+        DisplayMode::FitWidth if widest > 0.0 => fit_width / (widest * PX_PER_MM),
+        DisplayMode::FitHeight if tallest > 0.0 => fit_height / (tallest * PX_PER_MM),
         DisplayMode::FitPage => {
             let (width, height) = actual_size(current_page);
-            (stage_width / width).min(stage_height / height)
+            (fit_width / width).min(fit_height / height)
         }
         _ => current_zoom,
     }
 }
 
 /// 计算页面在屏幕上的显示尺寸（CSS px）。
+///
+/// 结果取整到整像素：亚像素尺寸会被浏览器按整数向上取整，正好贴边时顶出一条
+/// 多余的滚动条。
 pub fn page_display_size(zoom: f64, page_mm: (f64, f64)) -> (f64, f64) {
     let (width, height) = actual_size(page_mm);
     let zoom = clamp_zoom(zoom);
-    (width * zoom, height * zoom)
+    (
+        (width * zoom).floor().max(1.0),
+        (height * zoom).floor().max(1.0),
+    )
 }
 
 /// 在组件中创建阅读器状态（桌面/Web 默认生成缩略图）。
@@ -807,7 +823,8 @@ fn parse_char(value: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DisplayMode, PX_PER_MM, actual_size, clamp_zoom, page_display_size, zoom_for_mode,
+        DisplayMode, FIT_SLACK, PX_PER_MM, actual_size, clamp_zoom, page_display_size,
+        zoom_for_mode,
     };
 
     fn a4() -> (f64, f64) {
@@ -817,8 +834,8 @@ mod tests {
     #[test]
     fn actual_size_uses_96_dpi() {
         let size = page_display_size(1.0, a4());
-        assert!((size.0 - 210.0 * PX_PER_MM).abs() < 0.01, "宽: {size:?}");
-        assert!((size.1 - 297.0 * PX_PER_MM).abs() < 0.01, "高: {size:?}");
+        // 显示尺寸取整到整像素，允许 1px 误差。`n        assert!((size.0 - 210.0 * PX_PER_MM).abs() <= 1.0, "宽: {size:?}");
+        assert!((size.1 - 297.0 * PX_PER_MM).abs() <= 1.0, "高: {size:?}");
         let raw = actual_size(a4());
         assert!((raw.0 - 793.7).abs() < 1.0, "A4 宽约 794px: {raw:?}");
     }
@@ -830,8 +847,16 @@ mod tests {
         let zoom = zoom_for_mode(DisplayMode::FitWidth, (800.0, 600.0), &pages, 0, 1.0);
         let first = page_display_size(zoom, pages[0]);
         let second = page_display_size(zoom, pages[1]);
-        assert!((second.0 - 800.0).abs() < 0.01, "最宽页应铺满: {second:?}");
-        assert!((first.0 - 400.0).abs() < 0.01, "窄页按同一倍率: {first:?}");
+        // 留 FIT_SLACK 余量，所以是 798 而不是 800；取整后不会超过可用宽度。
+        assert!(second.0 <= 800.0, "不应超过可用宽度: {second:?}");
+        assert!(
+            (second.0 - (800.0 - FIT_SLACK)).abs() <= 1.0,
+            "最宽页应铺满: {second:?}"
+        );
+        assert!(
+            (first.0 - second.0 / 2.0).abs() <= 1.0,
+            "窄页按同一倍率: {first:?}"
+        );
     }
 
     #[test]
@@ -839,7 +864,11 @@ mod tests {
         let pages = [(210.0, 297.0), (210.0, 594.0)];
         let zoom = zoom_for_mode(DisplayMode::FitHeight, (800.0, 600.0), &pages, 0, 1.0);
         let second = page_display_size(zoom, pages[1]);
-        assert!((second.1 - 600.0).abs() < 0.01, "最高页应铺满: {second:?}");
+        assert!(second.1 <= 600.0, "不应超过可用高度: {second:?}");
+        assert!(
+            (second.1 - (600.0 - FIT_SLACK)).abs() <= 1.0,
+            "最高页应铺满: {second:?}"
+        );
     }
 
     #[test]
@@ -854,10 +883,13 @@ mod tests {
         // 第一页：整页在视口内且有一边贴边。
         let size = page_display_size(first, pages[0]);
         assert!(
-            size.0 <= 800.0 + 0.01 && size.1 <= 600.0 + 0.01,
+            size.0 <= 800.0 && size.1 <= 600.0,
             "整页应在视口内: {size:?}"
         );
-        assert!((size.1 - 600.0).abs() < 0.01, "高度贴边: {size:?}");
+        assert!(
+            (size.1 - (600.0 - FIT_SLACK)).abs() <= 1.0,
+            "高度贴边: {size:?}"
+        );
     }
 
     #[test]
