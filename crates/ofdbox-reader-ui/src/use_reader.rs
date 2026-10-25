@@ -62,6 +62,8 @@ pub struct ReaderHandle {
     pub continuous: Signal<bool>,
     /// 连续视图的每页 data URL（按页缓存）。
     pub page_urls: Signal<Vec<Option<String>>>,
+    /// 每页尺寸（毫米），打开文档时一次性取到，用于连续视图占位。
+    pub page_sizes: Signal<Vec<(f64, f64)>>,
     thumbnail_epoch: Signal<u64>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
@@ -113,6 +115,7 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         zoom: use_signal(|| 1.0_f64),
         continuous: use_signal(|| false),
         page_urls: use_signal(Vec::new),
+        page_sizes: use_signal(Vec::new),
         thumbnail_epoch: use_signal(|| 0u64),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
@@ -149,14 +152,23 @@ impl ReaderHandle {
             Ok(count) => {
                 self.outline.set(session.outline().to_vec());
                 self.attachments.set(session.attachments().to_vec());
+                // 一次性取到每页尺寸，连续视图用它给未渲染的页占位。
+                let sizes: Vec<(f64, f64)> = (0..count)
+                    .map(|index| session.page_size(index).unwrap_or((0.0, 0.0)))
+                    .collect();
                 *self.session.write() = Some(session);
                 self.page_count.set(count);
+                self.page_sizes.set(sizes);
                 self.current_page.set(0);
                 self.file_name.set(Some(name));
                 self.password_pending.set(None);
                 self.password_error.set(None);
-                self.page_urls.set(Vec::new());
+                self.page_urls.set(vec![None; count]);
                 self.refresh();
+                if (self.continuous)() {
+                    self.render_pages(0, 1);
+                }
+                self.scroll_to_top();
                 self.restart_thumbnails();
             }
             Err(error) if error.is_password_required() || error.is_password_incorrect() => {
@@ -224,7 +236,10 @@ impl ReaderHandle {
 
         // 连续视图开着时，换页/换文档后要重建缓存。
         if (self.continuous)() {
-            self.render_all_pages();
+            self.render_pages(
+                (self.current_page)().saturating_sub(1),
+                (self.current_page)() + 1,
+            );
         }
         let size = self.current_page_size();
         self.page_size.set(size);
@@ -301,9 +316,24 @@ impl ReaderHandle {
 
     /// 设置缩放比例，限制在 25%–400%。
     pub fn set_zoom(&mut self, zoom: f64) {
-        if zoom.is_finite() {
-            self.zoom.set(zoom.clamp(0.25, 4.0));
-        }
+        self.zoom.set(clamp_zoom(zoom));
+        self.center_horizontally();
+    }
+
+    /// 缩放后把页面水平居中（页面比视口宽时让初始视野落在页面中间）。
+    pub fn center_horizontally(&self) {
+        spawn(async move {
+            let _ = document::eval(
+                "const center = () => {\n\
+                   const stage = document.querySelector('.stage');\n\
+                   if (!stage) return;\n\
+                   const overflow = stage.scrollWidth - stage.clientWidth;\n\
+                   stage.scrollLeft = overflow > 0 ? overflow / 2 : 0;\n\
+                 };\n\
+                 requestAnimationFrame(() => requestAnimationFrame(center));",
+            )
+            .await;
+        });
     }
 
     /// 放大一档。
@@ -318,31 +348,61 @@ impl ReaderHandle {
         self.set_zoom(current / 1.25);
     }
 
-    /// 切换连续滚动视图；打开时把各页渲染进缓存。
+    /// 切换连续滚动视图；打开时只渲染首屏，其余页按滚动懒加载。
     pub fn toggle_continuous(&mut self) {
         let next = !(self.continuous)();
         self.continuous.set(next);
         if next {
-            self.render_all_pages();
+            self.page_urls.set(vec![None; (self.page_count)()]);
+            self.render_pages(0, 1);
         } else {
             self.page_urls.set(Vec::new());
         }
+        self.scroll_to_top();
     }
 
-    /// 渲染所有页到连续视图缓存（最多 50 页，避免一次渲染过多）。
-    pub fn render_all_pages(&mut self) {
+    /// 渲染 `[first, last]` 区间内还没缓存的页（连续视图懒加载用）。
+    pub fn render_pages(&mut self, first: usize, last: usize) {
         let count = (self.page_count)();
-        let limit = count.min(50);
-        let mut urls: Vec<Option<String>> = vec![None; count];
-        let mut session = self.session.write();
-        if let Some(session) = session.as_mut() {
-            for (index, slot) in urls.iter_mut().enumerate().take(limit) {
-                if let Ok(page) = session.render_page(index) {
+        if count == 0 {
+            return;
+        }
+        let last = last.min(count - 1);
+        let mut urls = (self.page_urls)();
+        if urls.len() != count {
+            urls = vec![None; count];
+        }
+        let mut changed = false;
+        {
+            let mut session = self.session.write();
+            let Some(session) = session.as_mut() else {
+                return;
+            };
+            for (index, slot) in urls.iter_mut().enumerate().take(last + 1).skip(first) {
+                if slot.is_none()
+                    && let Ok(page) = session.render_page(index)
+                {
                     *slot = Some(page.data_url());
+                    changed = true;
                 }
             }
         }
-        self.page_urls.set(urls);
+        if changed {
+            self.page_urls.set(urls);
+        }
+    }
+
+    /// 把页面区与缩略图列表的滚动位置归零（打开新文档、切换视图时用）。
+    pub fn scroll_to_top(&self) {
+        spawn(async move {
+            let _ = document::eval(
+                "const stage = document.querySelector('.stage');\n\
+                 if (stage) { stage.scrollTop = 0; stage.scrollLeft = 0; }\n\
+                 const list = document.querySelector('.page-list');\n\
+                 if (list) list.scrollTop = 0;",
+            )
+            .await;
+        });
     }
 
     /// 恢复适应宽度。

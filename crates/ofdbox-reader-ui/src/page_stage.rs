@@ -102,7 +102,66 @@ pub fn PageStage(props: PageStageProps) -> Element {
     };
 
     rsx! {
-        div { class: "stage",
+        div {
+            class: "stage",
+            onscroll: move |_| {
+                if !(reader.continuous)() {
+                    return;
+                }
+                let sizes = (reader.page_sizes)();
+                let zoom = (reader.zoom)();
+                spawn(async move {
+                    let mut eval = document::eval(
+                        r#"const stage = document.querySelector('.stage');
+const col = document.querySelector('.page-column');
+if (!stage || !col) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} ${stage.clientHeight} ${col.clientWidth}`); }"#,
+                    );
+                    let Ok(text) = eval.recv::<String>().await else {
+                        return;
+                    };
+                    let mut parts = text.split_whitespace();
+                    let (Some(scroll), Some(view), Some(col)) =
+                        (parts.next(), parts.next(), parts.next())
+                    else {
+                        return;
+                    };
+                    let (Ok(scroll), Ok(view), Ok(col)) = (
+                        scroll.parse::<f64>(),
+                        view.parse::<f64>(),
+                        col.parse::<f64>(),
+                    ) else {
+                        return;
+                    };
+                    if col <= 0.0 || view <= 0.0 {
+                        return;
+                    }
+                    // 按页面比例累加高度，找出与视口相交的页（多取一页做预渲染）。
+                    let width = col * zoom;
+                    let mut y = 16.0;
+                    let mut first = usize::MAX;
+                    let mut last = 0_usize;
+                    for (index, (page_width, page_height)) in sizes.iter().enumerate() {
+                        let height = if *page_width > 0.0 {
+                            width * page_height / page_width
+                        } else {
+                            width * 297.0 / 210.0
+                        };
+                        let top = y;
+                        let bottom = y + height;
+                        if bottom >= scroll - view && top <= scroll + view * 2.0 {
+                            if first == usize::MAX {
+                                first = index;
+                            }
+                            last = index;
+                        }
+                        y = bottom + 16.0;
+                    }
+                    if first != usize::MAX {
+                        let mut reader = reader;
+                        reader.render_pages(first.saturating_sub(1), last + 1);
+                    }
+                });
+            },
             if let Some(error) = error {
                 div { class: "stage-card",
                     div { class: "stage-card-title", "这一页没能显示" }
@@ -126,7 +185,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                 }
             } else if loading {
                 div { class: "stage-message", "正在渲染…" }
-            } else if continuous && page_urls.iter().any(|url| url.is_some()) {
+            } else if continuous && !page_urls.is_empty() {
                 div { class: "page-column",
                     for (index, page_url) in page_urls.iter().enumerate() {
                         if let Some(url) = page_url {
@@ -143,6 +202,26 @@ pub fn PageStage(props: PageStageProps) -> Element {
                                             reader.go_to(index);
                                         }
                                     },
+                                }
+                            }
+                        } else {
+                            // 还没渲染的页：按页面比例占位，滚动时再懒加载。
+                            {
+                                let (page_width, page_height) = (reader.page_sizes)()
+                                    .get(index)
+                                    .copied()
+                                    .unwrap_or((210.0, 297.0));
+                                let (page_width, page_height) = if page_width > 0.0 && page_height > 0.0 {
+                                    (page_width, page_height)
+                                } else {
+                                    (210.0, 297.0)
+                                };
+                                rsx! {
+                                    div {
+                                        key: "{index}",
+                                        class: "page-placeholder",
+                                        style: "aspect-ratio: {page_width} / {page_height}; width:{zoom * 100.0}%;",
+                                    }
                                 }
                             }
                         }

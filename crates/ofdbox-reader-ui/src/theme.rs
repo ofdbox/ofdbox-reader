@@ -425,7 +425,8 @@ button:disabled {
     overflow: auto;
     display: flex;
     align-items: flex-start;
-    justify-content: center;
+    /* 用子项的 auto 边距居中：放大到超出容器时左右两侧都能滚到，不会被裁掉。 */
+    justify-content: flex-start;
     padding: 20px;
 }
 
@@ -454,6 +455,15 @@ button:disabled {
     position: relative;
     display: inline-flex;
     max-width: 100%;
+    margin: 0 auto;
+}
+
+/* 连续滚动里还没渲染的页：按页面比例占位，避免滚动位置跳动。 */
+.page-placeholder {
+    margin: 0 auto;
+    background: #fff;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    opacity: 0.55;
 }
 
 .page-highlights {
