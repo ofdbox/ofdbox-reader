@@ -92,7 +92,6 @@ pub fn PageStage(props: PageStageProps) -> Element {
     };
     let highlights = (reader.selection_rects)();
     let zoom = (reader.zoom)();
-    let mode = (reader.mode)();
     let stage = (reader.stage_size)();
     let continuous = (reader.continuous)();
     let page_urls = (reader.page_urls)();
@@ -100,7 +99,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
 
     // 页面区还没测量出来时先用百分比兜底，测到后再切到精确像素。
     let measured = stage.0 > 1.0 && stage.1 > 1.0;
-    let display = page_display_size(mode, zoom, stage, page_size);
+    let display = page_display_size(zoom, page_size);
     let page_style = if measured {
         format!("width:{:.1}px;height:{:.1}px;", display.0, display.1)
     } else {
@@ -116,7 +115,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                 .copied()
                 .filter(|(width, height)| *width > 0.0 && *height > 0.0)
                 .unwrap_or((210.0, 297.0));
-            page_display_size(mode, zoom, stage, page)
+            page_display_size(zoom, page)
         })
         .collect();
 
@@ -153,8 +152,6 @@ pub fn PageStage(props: PageStageProps) -> Element {
                 }
                 let sizes = (reader.page_sizes)();
                 let zoom = (reader.zoom)();
-                let mode = (reader.mode)();
-                let stage = (reader.stage_size)();
                 spawn(async move {
                     let mut eval = document::eval(
                         r#"const stage = document.querySelector('.stage');
@@ -179,7 +176,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                     let mut first = usize::MAX;
                     let mut last = 0_usize;
                     for (index, page) in sizes.iter().enumerate() {
-                        let (_, height) = page_display_size(mode, zoom, stage, *page);
+                        let (_, height) = page_display_size(zoom, *page);
                         let top = y;
                         let bottom = y + height;
                         if bottom >= scroll - view && top <= scroll + view * 2.0 {

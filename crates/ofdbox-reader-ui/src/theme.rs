@@ -334,9 +334,10 @@ button:disabled {
 
 .toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: 12px;
+    gap: 8px 12px;
     padding: 10px 16px;
     background: var(--panel);
     border-bottom: 1px solid var(--line);

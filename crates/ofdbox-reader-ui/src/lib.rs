@@ -27,6 +27,6 @@ pub use side_panel::{SidePanelBody, SidePanelButton, SidePanelKind};
 pub use theme::{READER_CSS, ReaderStyles};
 pub use thumbnail_list::{ThumbnailList, ThumbnailListProps};
 pub use use_reader::{
-    ReaderHandle, ReadingMode, clamp_zoom, page_display_size, use_reader,
+    DisplayMode, ReaderHandle, clamp_zoom, page_display_size, use_reader,
     use_reader_with_thumbnails,
 };

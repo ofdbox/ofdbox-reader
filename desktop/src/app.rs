@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    FloatingPanel, FontMatchPolicy, PageStage, PasswordDialog, ReaderHandle, ReaderStyles,
-    ReadingMode, SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions, use_reader,
+    DisplayMode, FloatingPanel, FontMatchPolicy, PageStage, PasswordDialog, ReaderHandle,
+    ReaderStyles, SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions, use_reader,
 };
 
 const DESKTOP_THUMBNAIL_OPTIONS: ThumbnailOptions = ThumbnailOptions {
@@ -169,7 +169,7 @@ pub fn App() -> Element {
 
     let count = (reader.page_count)();
     let zoom = (reader.zoom)();
-    let reader_mode = (reader.mode)();
+    let display_mode = (reader.mode)();
     let current = (reader.current_page)();
     let file_name = (reader.file_name)();
     let error = (reader.error)();
@@ -266,12 +266,13 @@ pub fn App() -> Element {
                     }
                     span { class: "toolbar-sep" }
                     for (mode, label) in [
-                        (ReadingMode::FitWidth, "适应宽度"),
-                        (ReadingMode::FitHeight, "适应高度"),
-                        (ReadingMode::Single, "单页"),
+                        (DisplayMode::ActualSize, "1:1 实际大小"),
+                        (DisplayMode::FitWidth, "↔ 自适应宽度"),
+                        (DisplayMode::FitHeight, "↕ 自适应高度"),
+                        (DisplayMode::FitPage, "⤢ 自适应页面"),
                     ] {
                         button {
-                            class: if reader_mode == mode { "toolbar-mode active" } else { "toolbar-mode" },
+                            class: if display_mode == mode { "toolbar-mode active" } else { "toolbar-mode" },
                             disabled: count == 0,
                             onclick: move |_| reader.set_mode(mode),
                             "{label}"
