@@ -5,11 +5,13 @@
 //! - 将来的 native Presenter（dioxus-native/gpui）把 tile 纹理交给 UI 框架。
 
 pub mod tile_source;
+pub mod webview;
 
 #[cfg(all(target_arch = "wasm32", feature = "canvas"))]
 pub mod canvas2d;
 
 pub use tile_source::{TileSource, TileSourceError, tile_uri, parse_tile_uri};
+pub use webview::{WebviewTile, webview_tiles};
 
 use std::sync::Arc;
 

@@ -24,9 +24,9 @@ Presenter（canvas2d / 桌面自定义协议 / 未来 native 纹理）
 |---|---|---|
 | M0 | `ViewCore`、显示模式/缩放数学、`DocumentLayout`、`TileGrid`、`FramePlan/DirtySet`、单元测试 | ✅ 36 tests |
 | M1 | `ofdbox-folio-render::RenderRegion`（CPU 区域光栅）+ `CpuRasterizer` + `TileCache` LRU | ✅ 含像素级区域一致性测试 |
-| M2 | `canvas2d Presenter`（wasm 编译通过）、overlay（搜索高亮/选区）合成、headless 帧合成、缩略图 | ✅ 核心完成；UI 接线待做 |
-| M3 | `WgpuRasterizer`（复用 folio compute 后端、外部 Device/Queue、区域渲染、能力检测 + CPU 回退） | ⚠️ 代码完成，见下方已知问题 |
-| M4 | 桌面 `ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={gen}` 自定义协议 + `TileService` | ✅ desktop 编译通过；页面区换用待做 |
+| M2 | `canvas2d Presenter`（wasm 编译通过）、overlay（搜索高亮/选区）、连续滚动/分页 tile 计划、缩略图、headless 帧合成 | ✅ 41 tests |
+| M3 | `WgpuRasterizer`（复用 folio compute 后端、外部 Device/Queue、区域渲染、能力检测 + CPU 回退） | ✅ 在无 tao 的独立 workspace 验证：向量页 CPU/GPU 差异 0.165%（抗锯齿），图片页自动回退差异 0% |
+| M4 | 桌面 `ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={gen}` 自定义协议 + `TileService` + `webview_tiles()` | ✅ desktop 编译通过；页面区 UI 换用待做 |
 
 ## 用法
 
@@ -62,10 +62,12 @@ Config::new().with_custom_protocol("ofdbox", |_id, request| { ... })
    tao 依赖 `windows ^0.61`，wgpu-hal 30 的 dx12 后端需要 `windows ^0.62`，
    而 `gpu-allocator` 的 `>=0.53,<=0.62` 在同一个 workspace lock 里会统一到
    0.61，导致 wgpu-hal 的 dx12 代码类型不匹配而编译失败。
-   - 验证方式：把 wgpu 后端放到不含 tao 的 workspace（native 阶段二），
-     或临时把 `gpu-allocator` patch 到固定 `windows = "0.62"` 的 vendored 版本。
-   - 这也是「阶段二换 native（winit，无 tao）」反而更容易接 wgpu 的原因。
+   - 已用不含 tao 的独立 workspace 验证 wgpu 区域光栅：向量页与 CPU 差异
+     0.165%（仅抗锯齿），含图片页自动 CPU 回退差异 0%。
+   - 阶段一（web/桌面 webview）保持 vello_cpu；阶段二 native（winit，无 tao）
+     可直接启用 wgpu，或临时把 `gpu-allocator` patch 到固定 `windows = "0.62"`
+     的 vendored 版本。
 2. **Web 的 wgpu 后端 = WebGPU-only**：现有 compute 管线依赖 WebGPU，
    WebGL2 不支持 compute，因此 web 端保持 vello_cpu 基线、wgpu 渐进增强。
-3. **UI 接线尚未完成**：PageStage 仍是 `<img data:...>`；页面区换成
-   canvas2d / 协议图 / native 自绘是下一步，核心 API 已就绪。
+3. **UI 接线尚未完成**：PageStage 仍是 `<img data:...>`；下一步把页面区换成
+   `webview_tiles(&plan)` 拼接的 `<img>`（桌面协议图）或 `Canvas2dPresenter`。

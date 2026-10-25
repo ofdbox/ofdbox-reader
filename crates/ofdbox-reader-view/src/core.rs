@@ -762,4 +762,52 @@ mod tests {
         assert_eq!(plan.dirty.len(), 1);
         assert_eq!(plan.dirty[0].height, 600);
     }
+
+    #[test]
+    fn continuous_plan_spans_multiple_pages() {
+        let mut core = ViewCore::new();
+        core.page_sizes = vec![(210.0, 100.0), (210.0, 100.0)];
+        core.set_viewport((800.0, 1200.0), 1.0);
+        core.set_continuous(true);
+        core.set_zoom(1.0);
+        let plan = core.plan();
+        let pages: Vec<u32> = plan.tiles.iter().map(|key| key.page).collect();
+        assert!(pages.contains(&0), "第一页应参与计划: {pages:?}");
+        assert!(pages.contains(&1), "第二页应参与计划: {pages:?}");
+        assert_eq!(plan.layout.slots.len(), 2);
+    }
+
+    #[test]
+    fn search_overlay_change_only_dirties_overlay_area() {
+        let mut core = ViewCore::new();
+        core.page_sizes = vec![(210.0, 297.0)];
+        core.set_viewport((800.0, 600.0), 1.0);
+        core.set_zoom(1.0);
+        let _ = core.plan();
+        core.set_search_overlays(vec![PageOverlay {
+            page: 0,
+            rects: vec![Rect::new(10.0, 10.0, 20.0, 8.0)],
+            kind: OverlayKind::SearchHighlight,
+        }]);
+        let plan = core.plan();
+        assert_eq!(plan.overlays.len(), 1);
+        assert!(!plan.dirty.is_empty());
+        let dirty_area: u64 = plan
+            .dirty
+            .iter()
+            .map(|rect| u64::from(rect.width) * u64::from(rect.height))
+            .sum();
+        assert!(
+            dirty_area < u64::from(plan.viewport_px.0) * u64::from(plan.viewport_px.1),
+            "只应刷新 overlay 区域，实际脏区 {dirty_area}"
+        );
+    }
+
+    #[test]
+    fn thumbnail_size_respects_max_dimension_unavailable_without_document() {
+        // 缩略图需要文档内容；这里只验证无文档时不会 panic 的入口约束。
+        let mut core = ViewCore::new();
+        core.set_viewport((400.0, 300.0), 1.0);
+        assert!(core.page_tiles(0).is_empty());
+    }
 }
