@@ -80,8 +80,93 @@ fn system_fonts_for(
         }
     }
 
-    let fallback = select_fallback(&fonts, policy);
+    let fallback = select_fallback(&fonts, policy).or_else(|| find_system_fallback(&database, policy));
+
+    // 文档声明的字体在系统里一个都匹配不到（例如 macOS/Linux 上没有 SimSun）时，
+    // 把兜底字体同时注册成这些名字的别名，避免 CJK 文本整段消失。
+    if let Some(bytes) = &fallback {
+        for name in names {
+            let key = FontMatchPolicy::normalize(name);
+            if key.is_empty() {
+                continue;
+            }
+            let matched = policy.candidate_keys(&key).iter().any(|candidate| {
+                fonts.iter().any(|(labels, _)| {
+                    labels
+                        .split('\n')
+                        .map(FontMatchPolicy::normalize)
+                        .any(|label| label == *candidate)
+                })
+            });
+            if !matched {
+                fonts.push((name.clone(), bytes.clone()));
+            }
+        }
+    }
+
     (fonts, fallback)
+}
+
+/// 从整个系统字体库里按最终兜底列表找一个能用的字体文件。
+fn find_system_fallback(
+    database: &fontdb::Database,
+    policy: &FontMatchPolicy,
+) -> Option<Vec<u8>> {
+    fn bytes_of(face: &fontdb::FaceInfo) -> Option<Vec<u8>> {
+        let path = match &face.source {
+            fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => path,
+            fontdb::Source::Binary(_) => return None,
+        };
+        std::fs::read(path).ok()
+    }
+
+    for candidate in &policy.final_fallback {
+        let key = FontMatchPolicy::normalize(candidate);
+        for face in database.faces() {
+            let matched = face
+                .families
+                .iter()
+                .any(|(family, _)| FontMatchPolicy::normalize(family) == key)
+                || FontMatchPolicy::normalize(&face.post_script_name) == key;
+            if matched
+                && let Some(bytes) = bytes_of(face)
+            {
+                return Some(bytes);
+            }
+        }
+    }
+
+    // 最终兜底列表也没有：按常见 CJK 字体族关键字再兜一次。
+    const CJK_HINTS: &[&str] = &[
+        "notosans",
+        "pingfang",
+        "microsoftyahei",
+        "simsun",
+        "sourcehans",
+        "wenquanyi",
+        "droidsansfallback",
+        "unifont",
+        "arialunicodems",
+        "stheiti",
+        "hiraginosansgb",
+    ];
+    for face in database.faces() {
+        let family = face
+            .families
+            .first()
+            .map(|(family, _)| FontMatchPolicy::normalize(family))
+            .unwrap_or_default();
+        if family.is_empty() {
+            continue;
+        }
+        if CJK_HINTS.iter().any(|hint| family.contains(hint))
+            && let Some(bytes) = bytes_of(face)
+        {
+            return Some(bytes);
+        }
+    }
+
+    None
 }
 
 fn select_fallback(fonts: &[(String, Vec<u8>)], policy: &FontMatchPolicy) -> Option<Vec<u8>> {
@@ -102,21 +187,51 @@ fn select_fallback(fonts: &[(String, Vec<u8>)], policy: &FontMatchPolicy) -> Opt
 
     None
 }
-fn load_system_fonts(reader: &mut ReaderHandle) {
-    let names = reader.font_names();
+fn load_system_fonts(reader: &mut ReaderHandle, names: Vec<String>) {
     let policy = reader.font_policy();
     let (fonts, fallback) = system_fonts_for(&names, &policy);
 
+    eprintln!(
+        "[font] 文档字体={names:?} 注入 {} 个条目，fallback={}",
+        fonts.len(),
+        fallback.is_some()
+    );
     if !fonts.is_empty() || fallback.is_some() {
         reader.load_local_fonts_with_fallback(fonts, fallback);
+        eprintln!(
+            "[font] 注入并重新渲染后 missing_fonts={}",
+            reader.has_missing_fonts()
+        );
     }
 }
 
 fn open_loaded_document(mut reader: ReaderHandle, name: String, bytes: Vec<u8>) {
     reader.open_bytes(name, bytes);
-    if reader.has_missing_fonts() {
-        load_system_fonts(&mut reader);
+    let names = reader.font_names();
+    // 即使 missing_fonts 标记为 false，也尝试一次系统字体：部分文档的字体
+    // 缺失不会产生诊断，但会表现为整段文字不显示。
+    if reader.has_missing_fonts() || !names.is_empty() {
+        load_system_fonts(&mut reader, names);
     }
+}
+
+/// 启动参数里带文件时直接打开（便于命令行/自动化使用）。
+fn open_initial_document(mut reader: ReaderHandle) {
+    let Some(path) = std::env::args().skip(1).find(|arg| !arg.starts_with("--")) else {
+        return;
+    };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    let name = std::path::Path::new(&path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("未命名文档")
+        .to_owned();
+    if let Err(error) = crate::tiles::install(bytes.clone()) {
+        eprintln!("[font] 显示核心装载失败: {error}");
+    }
+    open_loaded_document(reader, name, bytes);
 }
 
 fn pick_and_open(mut reader: ReaderHandle, mut panel: Signal<Option<SidePanelKind>>) {
@@ -170,6 +285,7 @@ pub fn App() -> Element {
     use_hook(move || {
         let mut reader = reader;
         reader.set_thumbnail_options(DESKTOP_THUMBNAIL_OPTIONS);
+        open_initial_document(reader);
     });
 
     let count = (reader.page_count)();
@@ -322,5 +438,45 @@ pub fn App() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unmatched_document_font_gets_fallback_alias() {
+        let policy = FontMatchPolicy::default();
+        let names = vec!["NoSuchCJKFontXYZ".to_owned()];
+        let (fonts, fallback) = system_fonts_for(&names, &policy);
+        let Some(_fallback) = fallback else {
+            // CI/无字体环境：跳过。
+            return;
+        };
+        assert!(
+            fonts
+                .iter()
+                .any(|(label, _)| label == "NoSuchCJKFontXYZ"),
+            "兜底字体应注册成文档字体名的别名: {fonts:?}"
+        );
+    }
+
+    #[test]
+    fn known_cjk_font_is_matched_from_document_names() {
+        let policy = FontMatchPolicy::default();
+        let names = vec!["SimSun".to_owned()];
+        let (fonts, _fallback) = system_fonts_for(&names, &policy);
+        if fonts.is_empty() {
+            return; // 无 SimSun 的机器跳过
+        }
+        assert!(
+            fonts.iter().any(|(label, _)| {
+                label
+                    .split('\n')
+                    .any(|name| FontMatchPolicy::normalize(name).contains("simsun"))
+            }),
+            "应匹配到 SimSun: {fonts:?}"
+        );
     }
 }
