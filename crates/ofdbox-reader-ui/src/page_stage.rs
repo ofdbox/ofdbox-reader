@@ -3,6 +3,7 @@ use dioxus::prelude::*;
 use ofdbox_reader_core::TextPosition;
 
 use crate::ReaderHandle;
+use crate::use_reader::page_display_size;
 
 /// 页面显示区域的 props。
 #[derive(Props, Clone, PartialEq)]
@@ -29,28 +30,35 @@ struct Drag {
     focus: TextPosition,
 }
 
-/// 测量页面图片在视口中的 CSS 尺寸。
-fn measure_image(mut image_size: Signal<Option<(f64, f64)>>) {
+/// 连续滚动时两页之间的间距（与 CSS `.page-column` 的 gap 一致）。
+const PAGE_GAP: f64 = 16.0;
+
+/// 测量页面区的可用尺寸（去掉内边距），并在窗口尺寸变化时持续更新。
+fn measure_stage(mut reader: ReaderHandle) {
     spawn(async move {
         let mut eval = document::eval(
-            r#"const img = document.querySelector('.stage img.page');
-if (!img) { dioxus.send(''); } else {
-  const rect = img.getBoundingClientRect();
-  dioxus.send(`${rect.width} ${rect.height}`);
+            r#"const stage = document.querySelector('.stage');
+if (!stage) { dioxus.send(''); } else {
+  const report = () => {
+    const style = getComputedStyle(stage);
+    const padX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+    const width = stage.clientWidth - padX;
+    const height = stage.clientHeight - padY;
+    if (width > 0 && height > 0) dioxus.send(`${width} ${height}`);
+  };
+  report();
+  new ResizeObserver(report).observe(stage);
 }"#,
         );
-        let Ok(text) = eval.recv::<String>().await else {
-            return;
-        };
-        let mut parts = text.split_whitespace();
-        let (Some(width), Some(height)) = (parts.next(), parts.next()) else {
-            return;
-        };
-        if let (Ok(width), Ok(height)) = (width.parse::<f64>(), height.parse::<f64>())
-            && width > 0.0
-            && height > 0.0
-        {
-            image_size.set(Some((width, height)));
+        while let Ok(text) = eval.recv::<String>().await {
+            let mut parts = text.split_whitespace();
+            let (Some(width), Some(height)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if let (Ok(width), Ok(height)) = (width.parse::<f64>(), height.parse::<f64>()) {
+                reader.set_stage_size((width, height));
+            }
         }
     });
 }
@@ -68,17 +76,52 @@ pub fn PageStage(props: PageStageProps) -> Element {
     } = props;
 
     let mut drag = use_signal(|| None::<Drag>);
-    // 图片在视口中的 CSS 尺寸，用于把指针位置换算成页面坐标。
-    let image_size = use_signal(|| None::<(f64, f64)>);
-    let page_size = (reader.page_size)();
-    let highlights = (reader.selection_rects)();
+    use_hook(move || measure_stage(reader));
+
     let current = (reader.current_page)();
+    let page_size = {
+        let (width, height) = (reader.page_size)();
+        if width > 0.0 && height > 0.0 {
+            (width, height)
+        } else {
+            (reader.page_sizes)()
+                .get(current)
+                .copied()
+                .unwrap_or((210.0, 297.0))
+        }
+    };
+    let highlights = (reader.selection_rects)();
     let zoom = (reader.zoom)();
+    let mode = (reader.mode)();
+    let stage = (reader.stage_size)();
     let continuous = (reader.continuous)();
     let page_urls = (reader.page_urls)();
+    let page_sizes = (reader.page_sizes)();
+
+    // 页面区还没测量出来时先用百分比兜底，测到后再切到精确像素。
+    let measured = stage.0 > 1.0 && stage.1 > 1.0;
+    let display = page_display_size(mode, zoom, stage, page_size);
+    let page_style = if measured {
+        format!("width:{:.1}px;height:{:.1}px;", display.0, display.1)
+    } else {
+        "width:100%;".to_owned()
+    };
+    // 连续视图：每页按自己的尺寸与同一个基准比例计算显示大小。
+    let stack_sizes: Vec<(f64, f64)> = page_urls
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let page = page_sizes
+                .get(index)
+                .copied()
+                .filter(|(width, height)| *width > 0.0 && *height > 0.0)
+                .unwrap_or((210.0, 297.0));
+            page_display_size(mode, zoom, stage, page)
+        })
+        .collect();
 
     let to_page = move |x: f64, y: f64| -> Option<(f64, f64)> {
-        let (width, height) = image_size()?;
+        let (width, height) = display;
         let (page_width, page_height) = page_size;
         if width <= 0.0 || height <= 0.0 || page_width <= 0.0 || page_height <= 0.0 {
             return None;
@@ -110,42 +153,33 @@ pub fn PageStage(props: PageStageProps) -> Element {
                 }
                 let sizes = (reader.page_sizes)();
                 let zoom = (reader.zoom)();
+                let mode = (reader.mode)();
+                let stage = (reader.stage_size)();
                 spawn(async move {
                     let mut eval = document::eval(
                         r#"const stage = document.querySelector('.stage');
-const col = document.querySelector('.page-column');
-if (!stage || !col) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} ${stage.clientHeight} ${col.clientWidth}`); }"#,
+    if (!stage) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} ${stage.clientHeight}`); }"#,
                     );
                     let Ok(text) = eval.recv::<String>().await else {
                         return;
                     };
                     let mut parts = text.split_whitespace();
-                    let (Some(scroll), Some(view), Some(col)) =
-                        (parts.next(), parts.next(), parts.next())
+                    let (Some(scroll), Some(view)) = (parts.next(), parts.next()) else {
+                        return;
+                    };
+                    let (Ok(scroll), Ok(view)) = (scroll.parse::<f64>(), view.parse::<f64>())
                     else {
                         return;
                     };
-                    let (Ok(scroll), Ok(view), Ok(col)) = (
-                        scroll.parse::<f64>(),
-                        view.parse::<f64>(),
-                        col.parse::<f64>(),
-                    ) else {
-                        return;
-                    };
-                    if col <= 0.0 || view <= 0.0 {
+                    if view <= 0.0 {
                         return;
                     }
-                    // 按页面比例累加高度，找出与视口相交的页（多取一页做预渲染）。
-                    let width = col * zoom;
-                    let mut y = 16.0;
+                    // 按每页的实际显示高度累加，找出与视口相交的页（多取一页做预渲染）。
+                    let mut y = PAGE_GAP;
                     let mut first = usize::MAX;
                     let mut last = 0_usize;
-                    for (index, (page_width, page_height)) in sizes.iter().enumerate() {
-                        let height = if *page_width > 0.0 {
-                            width * page_height / page_width
-                        } else {
-                            width * 297.0 / 210.0
-                        };
+                    for (index, page) in sizes.iter().enumerate() {
+                        let (_, height) = page_display_size(mode, zoom, stage, *page);
                         let top = y;
                         let bottom = y + height;
                         if bottom >= scroll - view && top <= scroll + view * 2.0 {
@@ -154,7 +188,7 @@ if (!stage || !col) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} 
                             }
                             last = index;
                         }
-                        y = bottom + 16.0;
+                        y = bottom + PAGE_GAP;
                     }
                     if first != usize::MAX {
                         let mut reader = reader;
@@ -188,39 +222,34 @@ if (!stage || !col) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} 
             } else if continuous && !page_urls.is_empty() {
                 div { class: "page-column",
                     for (index, page_url) in page_urls.iter().enumerate() {
-                        if let Some(url) = page_url {
-                            div { class: "page-wrap page-stack", key: "{index}",
-                                style: "width:{zoom * 100.0}%; max-width:none;",
-                                img {
-                                    class: "page",
-                                    src: "{url}",
-                                    alt: "document page",
-                                    draggable: "false",
-                                    onpointerdown: move |_| {
-                                        let mut reader = reader;
-                                        if (reader.current_page)() != index {
-                                            reader.go_to(index);
+                        {
+                            let (width, height) = stack_sizes
+                                .get(index)
+                                .copied()
+                                .unwrap_or((display.0, display.1));
+                            let style = format!("width:{width:.1}px;height:{height:.1}px;");
+                            rsx! {
+                                if let Some(url) = page_url {
+                                    div { class: "page-wrap page-stack", key: "{index}", style: "{style}",
+                                        img {
+                                            class: "page",
+                                            src: "{url}",
+                                            alt: "document page",
+                                            draggable: "false",
+                                            onpointerdown: move |_| {
+                                                let mut reader = reader;
+                                                if (reader.current_page)() != index {
+                                                    reader.go_to(index);
+                                                }
+                                            },
                                         }
-                                    },
-                                }
-                            }
-                        } else {
-                            // 还没渲染的页：按页面比例占位，滚动时再懒加载。
-                            {
-                                let (page_width, page_height) = (reader.page_sizes)()
-                                    .get(index)
-                                    .copied()
-                                    .unwrap_or((210.0, 297.0));
-                                let (page_width, page_height) = if page_width > 0.0 && page_height > 0.0 {
-                                    (page_width, page_height)
+                                    }
                                 } else {
-                                    (210.0, 297.0)
-                                };
-                                rsx! {
+                                    // 还没渲染的页：按同一比例占位，滚动时再懒加载。
                                     div {
                                         key: "{index}",
                                         class: "page-placeholder",
-                                        style: "aspect-ratio: {page_width} / {page_height}; width:{zoom * 100.0}%;",
+                                        style: "{style}",
                                     }
                                 }
                             }
@@ -229,16 +258,13 @@ if (!stage || !col) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} 
                 }
             } else if let Some(url) = url {
                 div { class: "page-wrap",
-                    style: "width:{zoom * 100.0}%; max-width:none;",
+                    style: "{page_style}",
                     img {
                         class: "page",
                         src: "{url}",
                         alt: "document page",
                         draggable: "false",
                         onpointerdown: move |event| {
-                            if image_size().is_none() {
-                                measure_image(image_size);
-                            }
                             let point = event.data.element_coordinates();
                             let Some((x, y)) = to_page(point.x, point.y) else {
                                 return;
@@ -259,9 +285,7 @@ if (!stage || !col) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} 
                             };
                             let point = event.data.element_coordinates();
                             let mut reader = reader;
-                            let Some((width, height)) = image_size() else {
-                                return;
-                            };
+                            let (width, height) = display;
                             // 拖出图片上下边界：翻到相邻页并继续选择（跨页拖拽）。
                             if (point.y < 0.0 || point.y > height) && width > 0.0 {
                                 let index = (reader.current_page)();

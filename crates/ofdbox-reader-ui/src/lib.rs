@@ -1,4 +1,4 @@
-﻿//! OFDBox Reader 的共享 UI 层。
+//! OFDBox Reader 的共享 UI 层。
 //!
 //! 这里只放桌面端和移动端都复用的组件、主题和状态 hook；
 //! 具体页面布局由 `desktop` / `mobile` 两个入口 crate 各自实现。
@@ -26,4 +26,7 @@ pub use password_dialog::{PasswordDialog, PasswordDialogProps};
 pub use side_panel::{SidePanelBody, SidePanelButton, SidePanelKind};
 pub use theme::{READER_CSS, ReaderStyles};
 pub use thumbnail_list::{ThumbnailList, ThumbnailListProps};
-pub use use_reader::{ReaderHandle, use_reader, use_reader_with_thumbnails};
+pub use use_reader::{
+    ReaderHandle, ReadingMode, clamp_zoom, page_display_size, use_reader,
+    use_reader_with_thumbnails,
+};

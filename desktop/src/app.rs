@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
     FloatingPanel, FontMatchPolicy, PageStage, PasswordDialog, ReaderHandle, ReaderStyles,
-    SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions, use_reader,
+    ReadingMode, SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions, use_reader,
 };
 
 const DESKTOP_THUMBNAIL_OPTIONS: ThumbnailOptions = ThumbnailOptions {
@@ -169,6 +169,7 @@ pub fn App() -> Element {
 
     let count = (reader.page_count)();
     let zoom = (reader.zoom)();
+    let reader_mode = (reader.mode)();
     let current = (reader.current_page)();
     let file_name = (reader.file_name)();
     let error = (reader.error)();
@@ -264,22 +265,30 @@ pub fn App() -> Element {
                         "下一页"
                     }
                     span { class: "toolbar-sep" }
+                    for (mode, label) in [
+                        (ReadingMode::FitWidth, "适应宽度"),
+                        (ReadingMode::FitHeight, "适应高度"),
+                        (ReadingMode::Single, "单页"),
+                    ] {
+                        button {
+                            class: if reader_mode == mode { "toolbar-mode active" } else { "toolbar-mode" },
+                            disabled: count == 0,
+                            onclick: move |_| reader.set_mode(mode),
+                            "{label}"
+                        }
+                    }
+                    span { class: "toolbar-sep" }
                     button {
                         disabled: count == 0,
                         onclick: move |_| reader.zoom_out(),
                         "－"
                     }
-                    button {
-                        disabled: count == 0,
-                        onclick: move |_| reader.reset_zoom(),
-                        "适应宽度"
-                    }
+                    span { class: "page-indicator", "{(zoom * 100.0).round() as i64}%" }
                     button {
                         disabled: count == 0,
                         onclick: move |_| reader.zoom_in(),
                         "＋"
                     }
-                    span { class: "page-indicator", "{(zoom * 100.0).round() as i64}%" }
                     button {
                         disabled: count == 0,
                         onclick: move |_| reader.toggle_continuous(),

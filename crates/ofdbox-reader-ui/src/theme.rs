@@ -432,10 +432,22 @@ button:disabled {
 
 .page {
     display: block;
-    max-width: 100%;
+    /* 尺寸由外层 .page-wrap 的像素宽高决定，图片始终铺满外框。 */
+    width: 100%;
+    max-width: none;
     height: auto;
     background: #fff;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+/* 阅读模式按钮（工具栏）。 */
+.toolbar-mode {
+    min-width: 72px;
+}
+
+.toolbar-mode.active {
+    border-color: var(--accent);
+    color: var(--accent);
 }
 
 .page-column {
@@ -454,7 +466,7 @@ button:disabled {
 .page-wrap {
     position: relative;
     display: inline-flex;
-    max-width: 100%;
+    /* 宽高由阅读模式算出的像素值决定，这里不能再限制 100%，否则放大不生效。 */
     margin: 0 auto;
 }
 

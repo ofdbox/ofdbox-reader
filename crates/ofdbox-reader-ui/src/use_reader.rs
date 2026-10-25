@@ -56,8 +56,12 @@ pub struct ReaderHandle {
     pub selection_rects: Signal<Vec<Rect>>,
     /// 最近一次拖拽选中的文本。
     pub selected_text: Signal<Option<String>>,
-    /// 页面缩放比例（1.0 = 适应宽度）。
+    /// 页面缩放倍率（在阅读模式的基准比例之上，1.0 = 正好适应）。
     pub zoom: Signal<f64>,
+    /// 阅读模式（缩放基准）。
+    pub mode: Signal<ReadingMode>,
+    /// 页面区的可用尺寸（CSS px，已去掉内边距）。
+    pub stage_size: Signal<(f64, f64)>,
     /// 是否处于连续滚动视图。
     pub continuous: Signal<bool>,
     /// 连续视图的每页 data URL（按页缓存）。
@@ -70,13 +74,56 @@ pub struct ReaderHandle {
     font_policy: Signal<FontMatchPolicy>,
 }
 
-/// 缩放比例限制在 25%–400%。
+/// 缩放倍率限制在 25%–400%。
 pub fn clamp_zoom(zoom: f64) -> f64 {
     if zoom.is_finite() {
         zoom.clamp(0.25, 4.0)
     } else {
         1.0
     }
+}
+
+/// 阅读模式：决定缩放倍率为 1.0 时页面多大。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadingMode {
+    /// 适应宽度：页宽铺满可用宽度。
+    #[default]
+    FitWidth,
+    /// 适应高度：页高铺满可用高度。
+    FitHeight,
+    /// 单页：整页都在视口内（宽高都适应，取较小比例）。
+    Single,
+}
+
+impl ReadingMode {
+    /// 界面上的名字。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FitWidth => "适应宽度",
+            Self::FitHeight => "适应高度",
+            Self::Single => "单页",
+        }
+    }
+}
+
+/// 计算页面显示尺寸（CSS px）。
+///
+/// `stage` 是可用区域，`page` 是页面尺寸（毫米），`zoom` 是基准比例之上的倍率。
+pub fn page_display_size(
+    mode: ReadingMode,
+    zoom: f64,
+    stage: (f64, f64),
+    page: (f64, f64),
+) -> (f64, f64) {
+    let (stage_width, stage_height) = (stage.0.max(1.0), stage.1.max(1.0));
+    let (page_width, page_height) = (page.0.max(0.1), page.1.max(0.1));
+    let base = match mode {
+        ReadingMode::FitWidth => stage_width / page_width,
+        ReadingMode::FitHeight => stage_height / page_height,
+        ReadingMode::Single => (stage_width / page_width).min(stage_height / page_height),
+    };
+    let zoom = clamp_zoom(zoom);
+    (page_width * base * zoom, page_height * base * zoom)
 }
 
 /// 在组件中创建阅读器状态（桌面/Web 默认生成缩略图）。
@@ -113,6 +160,8 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         selection_rects: use_signal(Vec::new),
         selected_text: use_signal(|| None::<String>),
         zoom: use_signal(|| 1.0_f64),
+        mode: use_signal(ReadingMode::default),
+        stage_size: use_signal(|| (0.0_f64, 0.0_f64)),
         continuous: use_signal(|| false),
         page_urls: use_signal(Vec::new),
         page_sizes: use_signal(Vec::new),
@@ -336,16 +385,40 @@ impl ReaderHandle {
         });
     }
 
-    /// 放大一档。
+    /// 放大一档（10%，对齐到 10% 的整数倍）。
     pub fn zoom_in(&mut self) {
         let current = (self.zoom)();
-        self.set_zoom(current * 1.25);
+        self.set_zoom(((current + 0.1) * 10.0).round() / 10.0);
     }
 
-    /// 缩小一档。
+    /// 缩小一档（10%，对齐到 10% 的整数倍）。
     pub fn zoom_out(&mut self) {
         let current = (self.zoom)();
-        self.set_zoom(current / 1.25);
+        self.set_zoom(((current - 0.1) * 10.0).round() / 10.0);
+    }
+
+    /// 切换阅读模式（缩放倍率保持不变）。
+    pub fn set_mode(&mut self, mode: ReadingMode) {
+        self.mode.set(mode);
+        self.center_horizontally();
+    }
+
+    /// 当前页的显示尺寸（CSS px）。
+    pub fn current_display_size(&self) -> (f64, f64) {
+        let page = (self.page_sizes)()
+            .get((self.current_page)())
+            .copied()
+            .unwrap_or((210.0, 297.0));
+        page_display_size((self.mode)(), (self.zoom)(), (self.stage_size)(), page)
+    }
+
+    /// 记录页面区可用尺寸（由 PageStage 测量后写入）。
+    pub fn set_stage_size(&mut self, size: (f64, f64)) {
+        if (size.0 - (self.stage_size)().0).abs() > 0.5
+            || (size.1 - (self.stage_size)().1).abs() > 0.5
+        {
+            self.stage_size.set(size);
+        }
     }
 
     /// 切换连续滚动视图；打开时只渲染首屏，其余页按滚动懒加载。
@@ -652,7 +725,45 @@ fn parse_char(value: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_zoom;
+    use super::{ReadingMode, clamp_zoom, page_display_size};
+
+    #[test]
+    fn fit_width_uses_the_full_width() {
+        let size = page_display_size(ReadingMode::FitWidth, 1.0, (800.0, 600.0), (210.0, 297.0));
+        assert!((size.0 - 800.0).abs() < 0.01, "宽度: {size:?}");
+        assert!(size.1 > 600.0, "A4 按宽度适应时高度会超出视口: {size:?}");
+    }
+
+    #[test]
+    fn fit_height_uses_the_full_height() {
+        let size = page_display_size(ReadingMode::FitHeight, 1.0, (800.0, 600.0), (210.0, 297.0));
+        assert!((size.1 - 600.0).abs() < 0.01, "高度: {size:?}");
+        assert!(size.0 < 800.0, "A4 按高度适应时宽度会小于视口: {size:?}");
+    }
+
+    #[test]
+    fn single_mode_fits_the_whole_page() {
+        let size = page_display_size(ReadingMode::Single, 1.0, (800.0, 600.0), (210.0, 297.0));
+        assert!(
+            size.0 <= 800.0 + 0.01 && size.1 <= 600.0 + 0.01,
+            "整页应在视口内: {size:?}"
+        );
+        assert!((size.1 - 600.0).abs() < 0.01, "高度应贴边: {size:?}");
+    }
+
+    #[test]
+    fn zoom_scales_the_fitted_size() {
+        let base = page_display_size(ReadingMode::FitWidth, 1.0, (800.0, 600.0), (210.0, 297.0));
+        let doubled = page_display_size(ReadingMode::FitWidth, 2.0, (800.0, 600.0), (210.0, 297.0));
+        assert!(
+            (doubled.0 - base.0 * 2.0).abs() < 0.01,
+            "放大两倍: {doubled:?}"
+        );
+        assert!(
+            (doubled.1 - base.1 * 2.0).abs() < 0.01,
+            "放大两倍: {doubled:?}"
+        );
+    }
 
     #[test]
     fn zoom_is_clamped_to_a_sane_range() {
