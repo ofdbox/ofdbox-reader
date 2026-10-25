@@ -56,10 +56,25 @@ pub struct ReaderHandle {
     pub selection_rects: Signal<Vec<Rect>>,
     /// 最近一次拖拽选中的文本。
     pub selected_text: Signal<Option<String>>,
+    /// 页面缩放比例（1.0 = 适应宽度）。
+    pub zoom: Signal<f64>,
+    /// 是否处于连续滚动视图。
+    pub continuous: Signal<bool>,
+    /// 连续视图的每页 data URL（按页缓存）。
+    pub page_urls: Signal<Vec<Option<String>>>,
     thumbnail_epoch: Signal<u64>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
     font_policy: Signal<FontMatchPolicy>,
+}
+
+/// 缩放比例限制在 25%–400%。
+pub fn clamp_zoom(zoom: f64) -> f64 {
+    if zoom.is_finite() {
+        zoom.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
 }
 
 /// 在组件中创建阅读器状态（桌面/Web 默认生成缩略图）。
@@ -95,6 +110,9 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         page_size: use_signal(|| (0.0, 0.0)),
         selection_rects: use_signal(Vec::new),
         selected_text: use_signal(|| None::<String>),
+        zoom: use_signal(|| 1.0_f64),
+        continuous: use_signal(|| false),
+        page_urls: use_signal(Vec::new),
         thumbnail_epoch: use_signal(|| 0u64),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
@@ -137,6 +155,7 @@ impl ReaderHandle {
                 self.file_name.set(Some(name));
                 self.password_pending.set(None);
                 self.password_error.set(None);
+                self.page_urls.set(Vec::new());
                 self.refresh();
                 self.restart_thumbnails();
             }
@@ -203,6 +222,10 @@ impl ReaderHandle {
             }
         }
 
+        // 连续视图开着时，换页/换文档后要重建缓存。
+        if (self.continuous)() {
+            self.render_all_pages();
+        }
         let size = self.current_page_size();
         self.page_size.set(size);
         self.loading.set(false);
@@ -274,6 +297,57 @@ impl ReaderHandle {
             self.current_page.set(index);
             self.refresh();
         }
+    }
+
+    /// 设置缩放比例，限制在 25%–400%。
+    pub fn set_zoom(&mut self, zoom: f64) {
+        if zoom.is_finite() {
+            self.zoom.set(zoom.clamp(0.25, 4.0));
+        }
+    }
+
+    /// 放大一档。
+    pub fn zoom_in(&mut self) {
+        let current = (self.zoom)();
+        self.set_zoom(current * 1.25);
+    }
+
+    /// 缩小一档。
+    pub fn zoom_out(&mut self) {
+        let current = (self.zoom)();
+        self.set_zoom(current / 1.25);
+    }
+
+    /// 切换连续滚动视图；打开时把各页渲染进缓存。
+    pub fn toggle_continuous(&mut self) {
+        let next = !(self.continuous)();
+        self.continuous.set(next);
+        if next {
+            self.render_all_pages();
+        } else {
+            self.page_urls.set(Vec::new());
+        }
+    }
+
+    /// 渲染所有页到连续视图缓存（最多 50 页，避免一次渲染过多）。
+    pub fn render_all_pages(&mut self) {
+        let count = (self.page_count)();
+        let limit = count.min(50);
+        let mut urls: Vec<Option<String>> = vec![None; count];
+        let mut session = self.session.write();
+        if let Some(session) = session.as_mut() {
+            for (index, slot) in urls.iter_mut().enumerate().take(limit) {
+                if let Ok(page) = session.render_page(index) {
+                    *slot = Some(page.data_url());
+                }
+            }
+        }
+        self.page_urls.set(urls);
+    }
+
+    /// 恢复适应宽度。
+    pub fn reset_zoom(&mut self) {
+        self.set_zoom(1.0);
     }
 
     /// 相对翻页。
@@ -514,4 +588,17 @@ fn parse_page(value: &str) -> Option<usize> {
 
 fn parse_char(value: &str) -> Option<u32> {
     value.trim().parse::<u32>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_zoom;
+
+    #[test]
+    fn zoom_is_clamped_to_a_sane_range() {
+        assert_eq!(clamp_zoom(1.0), 1.0);
+        assert_eq!(clamp_zoom(0.1), 0.25);
+        assert_eq!(clamp_zoom(9.0), 4.0);
+        assert_eq!(clamp_zoom(f64::NAN), 1.0);
+    }
 }

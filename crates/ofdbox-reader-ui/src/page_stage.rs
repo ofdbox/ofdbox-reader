@@ -1,4 +1,4 @@
-﻿use dioxus::prelude::*;
+use dioxus::prelude::*;
 
 use ofdbox_reader_core::TextPosition;
 
@@ -73,6 +73,9 @@ pub fn PageStage(props: PageStageProps) -> Element {
     let page_size = (reader.page_size)();
     let highlights = (reader.selection_rects)();
     let current = (reader.current_page)();
+    let zoom = (reader.zoom)();
+    let continuous = (reader.continuous)();
+    let page_urls = (reader.page_urls)();
 
     let to_page = move |x: f64, y: f64| -> Option<(f64, f64)> {
         let (width, height) = image_size()?;
@@ -123,8 +126,31 @@ pub fn PageStage(props: PageStageProps) -> Element {
                 }
             } else if loading {
                 div { class: "stage-message", "正在渲染…" }
+            } else if continuous && page_urls.iter().any(|url| url.is_some()) {
+                div { class: "page-column",
+                    for (index, page_url) in page_urls.iter().enumerate() {
+                        if let Some(url) = page_url {
+                            div { class: "page-wrap page-stack", key: "{index}",
+                                style: "width:{zoom * 100.0}%; max-width:none;",
+                                img {
+                                    class: "page",
+                                    src: "{url}",
+                                    alt: "document page",
+                                    draggable: "false",
+                                    onpointerdown: move |_| {
+                                        let mut reader = reader;
+                                        if (reader.current_page)() != index {
+                                            reader.go_to(index);
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
             } else if let Some(url) = url {
                 div { class: "page-wrap",
+                    style: "width:{zoom * 100.0}%; max-width:none;",
                     img {
                         class: "page",
                         src: "{url}",
@@ -153,11 +179,68 @@ pub fn PageStage(props: PageStageProps) -> Element {
                                 return;
                             };
                             let point = event.data.element_coordinates();
+                            let mut reader = reader;
+                            let Some((width, height)) = image_size() else {
+                                return;
+                            };
+                            // 拖出图片上下边界：翻到相邻页并继续选择（跨页拖拽）。
+                            if (point.y < 0.0 || point.y > height) && width > 0.0 {
+                                let index = (reader.current_page)();
+                                let count = (reader.page_count)();
+                                let target = if point.y < 0.0 {
+                                    index.checked_sub(1)
+                                } else if index + 1 < count {
+                                    Some(index + 1)
+                                } else {
+                                    None
+                                };
+                                if let Some(target) = target {
+                                    reader.go_to(target);
+                                    let (page_width, page_height) = (reader.page_size)();
+                                    let x = (point.x / width * page_width)
+                                        .clamp(0.0, (page_width - 0.1).max(0.0));
+                                    let y = if point.y < 0.0 {
+                                        (page_height - 1.0).max(0.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    if let Ok(Some(focus)) = reader.hit_test(target, x, y) {
+                                        let next = Drag { focus, ..state };
+                                        drag.set(Some(next));
+                                        if let Ok(text) =
+                                            reader.selection_text_between(next.anchor, next.focus)
+                                        {
+                                            reader.selected_text.set(Some(text));
+                                        }
+                                        if let Ok(pages) =
+                                            reader.selection_rects_between(next.anchor, next.focus)
+                                        {
+                                            let rects = pages
+                                                .into_iter()
+                                                .find(|(page, _)| *page == target)
+                                                .map(|(_, rects)| rects)
+                                                .unwrap_or_default();
+                                            reader.selection_rects.set(rects);
+                                        }
+                                    }
+                                    return;
+                                }
+                            }
+                            // 靠近视口上下边缘时自动滚动页面容器。
+                            if point.y < 24.0 || point.y > height - 24.0 {
+                                let dy = if point.y < 24.0 { -80.0 } else { 80.0 };
+                                spawn(async move {
+                                    let _ = document::eval(&format!(
+                                        "const el = document.querySelector('.stage'); if (el) el.scrollTop += {dy};"
+                                    ))
+                                    .await;
+                                });
+                            }
                             let Some((x, y)) = to_page(point.x, point.y) else {
                                 return;
                             };
-                            let mut reader = reader;
-                            let Ok(Some(focus)) = reader.hit_test(current, x, y) else {
+                            let page = (reader.current_page)();
+                            let Ok(Some(focus)) = reader.hit_test(page, x, y) else {
                                 return;
                             };
                             let next = Drag { focus, ..state };

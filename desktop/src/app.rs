@@ -1,4 +1,4 @@
-﻿use std::collections::HashSet;
+use std::collections::HashSet;
 
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
@@ -168,6 +168,7 @@ pub fn App() -> Element {
     });
 
     let count = (reader.page_count)();
+    let zoom = (reader.zoom)();
     let current = (reader.current_page)();
     let file_name = (reader.file_name)();
     let error = (reader.error)();
@@ -261,6 +262,28 @@ pub fn App() -> Element {
                         disabled: count == 0 || current + 1 >= count,
                         onclick: move |_| reader.step(1),
                         "下一页"
+                    }
+                    span { class: "toolbar-sep" }
+                    button {
+                        disabled: count == 0,
+                        onclick: move |_| reader.zoom_out(),
+                        "－"
+                    }
+                    button {
+                        disabled: count == 0,
+                        onclick: move |_| reader.reset_zoom(),
+                        "适应宽度"
+                    }
+                    button {
+                        disabled: count == 0,
+                        onclick: move |_| reader.zoom_in(),
+                        "＋"
+                    }
+                    span { class: "page-indicator", "{(zoom * 100.0).round() as i64}%" }
+                    button {
+                        disabled: count == 0,
+                        onclick: move |_| reader.toggle_continuous(),
+                        if (reader.continuous)() { "单页视图" } else { "连续滚动" }
                     }
                 }
                 PageStage {

@@ -779,6 +779,16 @@ impl ReaderSession {
         document.render_page(self.current, self.dpi)
     }
 
+    /// 渲染指定页（与当前页同一 DPI），用于连续滚动视图。
+    pub fn render_page(&mut self, index: usize) -> Result<RenderedPage, ReaderError> {
+        let count = self.page_count();
+        if index >= count {
+            return Err(ReaderError::PageOutOfRange(index));
+        }
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.render_page(index, self.dpi)
+    }
+
     /// 渲染指定页为缩略图（固定 30 DPI）。
     pub fn render_thumbnail(&mut self, index: usize) -> Result<RenderedPage, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;

@@ -1,4 +1,4 @@
-﻿use dioxus::prelude::*;
+use dioxus::prelude::*;
 
 /// 阅读器全局样式。
 pub const READER_CSS: &str = r#"
@@ -435,6 +435,19 @@ button:disabled {
     height: auto;
     background: #fff;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+.page-column {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    width: 100%;
+    padding: 16px 0;
+    align-items: center;
+}
+
+.page-stack {
+    margin: 0 auto;
 }
 
 .page-wrap {
