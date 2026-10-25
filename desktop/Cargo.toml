@@ -16,4 +16,5 @@ path = "src/main.rs"
 dioxus = { workspace = true, features = ["lib", "desktop", "launch", "logger"] }
 fontdb = "0.24"
 ofdbox-reader-ui.workspace = true
+ofdbox-reader-view.workspace = true
 rfd.workspace = true

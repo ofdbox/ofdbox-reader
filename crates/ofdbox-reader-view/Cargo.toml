@@ -1,0 +1,41 @@
+[package]
+name = "ofdbox-reader-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "OFDBox Reader 的显示核心：视图参数 → 帧计划 → tile 光栅/合成"
+
+[features]
+default = []
+# 启用 canvas2d Presenter（仅 wasm 目标有效）。
+canvas = []
+# 启用 wgpu 光栅后端（复用 ofdbox-folio-render 的 compute 管线）。
+wgpu = ["ofdbox-folio/gpu", "dep:wgpu"]
+
+[dependencies]
+ofdbox-folio.workspace = true
+ofdbox-reader-core.workspace = true
+png.workspace = true
+thiserror.workspace = true
+wgpu = { version = "30", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "CanvasRenderingContext2d",
+    "Document",
+    "HtmlCanvasElement",
+    "ImageData",
+    "Window",
+] }
+
+[[example]]
+name = "render_frame"
+
+[[example]]
+name = "render_frame_wgpu"
+required-features = ["wgpu"]

@@ -526,6 +526,16 @@ impl ReaderDocument {
         self.render_loaded(&page, dpi)
     }
 
+    /// 页面内容树。
+    ///
+    /// 显示核心用它在自己的光栅器上按任意区域/DPI 渲染；页面只解析一次，之后走缓存。
+    pub fn page(
+        &mut self,
+        index: usize,
+    ) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
+        self.load_page(index)
+    }
+
     fn load_page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
         if index >= self.page_count() {
             return Err(ReaderError::PageOutOfRange(index));
@@ -705,6 +715,25 @@ impl ReaderSession {
     pub fn page_size(&mut self, index: usize) -> Result<(f64, f64), ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.page_size(index)
+    }
+
+    /// 取页面内容树，供显示核心按区域/DPI 自行光栅化。
+    pub fn page(
+        &mut self,
+        index: usize,
+    ) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.page(index)
+    }
+
+    /// 一次性取出全部页面尺寸（毫米），供显示核心做连续滚动布局。
+    pub fn page_sizes(&mut self) -> Result<Vec<(f64, f64)>, ReaderError> {
+        let count = self.page_count();
+        let mut sizes = Vec::with_capacity(count);
+        for index in 0..count {
+            sizes.push(self.page_size(index)?);
+        }
+        Ok(sizes)
     }
 
     /// 命中测试：页面坐标（毫米，左上角原点）落在哪个字符上。

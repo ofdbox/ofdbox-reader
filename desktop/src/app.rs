@@ -141,6 +141,11 @@ fn pick_and_open(mut reader: ReaderHandle, mut panel: Signal<Option<SidePanelKin
 
     match std::fs::read(&path) {
         Ok(bytes) => {
+            // 同时喂给 tile 服务：webview 可通过 ofdbox:// 协议按需取图，
+            // 不再走 base64 data URL（M4 过渡方案）。
+            if let Err(error) = crate::tiles::install(bytes.clone()) {
+                eprintln!("显示核心装载失败: {error}");
+            }
             open_loaded_document(reader, name, bytes);
             panel.set(Some(SidePanelKind::Thumbnails));
         }
