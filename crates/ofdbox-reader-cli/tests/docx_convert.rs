@@ -10,7 +10,7 @@ use ofdbox_folio::Document;
 use ofdbox_folio::docx::{DocxWriteOptions, write_flow};
 use ofdbox_folio::ir::{
     Align, Block, Cell, Column, ColumnWidth, FlowDocument, ImageAsset, ImageBlock, ImageFormat,
-    Metadata, PageSetup, ParaStyle, Paragraph, Row, Table, TextRun, TextStyle, Twips,
+    Inline, Metadata, PageSetup, ParaStyle, Paragraph, Row, Table, TextRun, TextStyle, Twips,
 };
 
 const TINY_PNG: &[u8] = &[
@@ -234,6 +234,84 @@ fn converts_docx_to_png_with_page_subset() {
         let bytes = std::fs::read(&png).expect("读 PNG");
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "应是合法 PNG");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn normalizes_docx_to_docx() {
+    let dir = workspace("norm");
+    let input = dir.join("sample.docx");
+    let out = dir.join("out");
+    sample_docx(&input);
+
+    let output = run(&[
+        "convert".as_ref(),
+        "-t".as_ref(),
+        "docx".as_ref(),
+        "-o".as_ref(),
+        out.as_os_str(),
+        input.as_os_str(),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let normalized = out.join("sample.docx");
+    assert!(normalized.is_file(), "应生成 {}", normalized.display());
+    // 归一化后的文件仍能被读入器解析，且文字保留。
+    let back = ofdbox_folio::docx::read_flow_path(
+        &normalized,
+        &ofdbox_folio::docx::DocxReadOptions::default(),
+    )
+    .expect("回读");
+    let text: String = back.sections[0]
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Paragraph(paragraph) => Some(paragraph),
+            _ => None,
+        })
+        .flat_map(|paragraph| paragraph.runs.iter())
+        .filter_map(|inline| match inline {
+            Inline::Text(run) => Some(run.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("DOCX 转 OFD"), "文字: {text}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn docx_output_requires_docx_input() {
+    let dir = workspace("normofd");
+    let input = dir.join("sample.docx");
+    let out = dir.join("out");
+    sample_docx(&input);
+
+    // 先转成 OFD，再用 OFD 输入尝试输出 DOCX。
+    let ofd = run(&[
+        "convert".as_ref(),
+        "-t".as_ref(),
+        "ofd".as_ref(),
+        "-o".as_ref(),
+        out.as_os_str(),
+        input.as_os_str(),
+    ]);
+    assert!(ofd.status.success());
+    let output = run(&[
+        "convert".as_ref(),
+        "-t".as_ref(),
+        "docx".as_ref(),
+        "-o".as_ref(),
+        out.as_os_str(),
+        out.join("sample.ofd").as_os_str(),
+    ]);
+    assert!(!output.status.success(), "OFD 输入不应能写 DOCX");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("只有 DOCX 输入"), "stderr: {stderr}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

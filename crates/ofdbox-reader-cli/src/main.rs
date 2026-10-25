@@ -8,7 +8,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use font::SystemFonts;
-use ofdbox_folio::docx::{DocxReadOptions, read_flow_path};
+use ofdbox_folio::docx::{
+    DocxReadOptions, DocxWriteOptions, read_flow_path, write_flow_with_report,
+};
 use ofdbox_folio::ir::{
     Destination, FixedDocument, Group, ImageAsset, ImageElement, ImageFormat, Matrix, OutlineItem,
     Page, Point, Rect, Report, ResourceStore, Scene, SourceFormat,
@@ -47,6 +49,8 @@ enum OutputFormat {
     Ofd,
     Pdf,
     Png,
+    /// DOCX 归一化：DOCX → Flow IR → DOCX（只支持 DOCX 输入）。
+    Docx,
 }
 
 #[derive(Parser)]
@@ -191,8 +195,13 @@ fn run() -> Result<()> {
                 stats.docs += 1;
                 stats.pages += page_count;
                 if !args.quiet {
+                    let unit = if matches!(args.to, OutputFormat::Docx) {
+                        "块"
+                    } else {
+                        "页"
+                    };
                     println!(
-                        "{label}: {page_count} 页 -> {}/{} ({:.2}s)",
+                        "{label}: {page_count} {unit} -> {}/{} ({:.2}s)",
                         relative.display(),
                         stem,
                         file_started.elapsed().as_secs_f64()
@@ -269,6 +278,12 @@ fn convert(
     force: bool,
     stats: &mut Stats,
 ) -> Result<usize> {
+    if matches!(to, OutputFormat::Docx) {
+        if !matches!(from, InputFormat::Docx) {
+            anyhow::bail!("只有 DOCX 输入能写出 DOCX");
+        }
+        return normalize_docx(file, output, relative, stem, force, stats);
+    }
     if matches!(from, InputFormat::Docx) {
         return convert_docx(file, to, output, relative, stem, pages, dpi, force, stats);
     }
@@ -284,6 +299,9 @@ fn convert(
         }
         (InputFormat::Ofd, OutputFormat::Ofd) | (InputFormat::Pdf, OutputFormat::Pdf) => {
             anyhow::bail!("输入和输出格式相同")
+        }
+        (InputFormat::Ofd, OutputFormat::Docx) | (InputFormat::Pdf, OutputFormat::Docx) => {
+            anyhow::bail!("只有 DOCX 输入能写出 DOCX")
         }
         (InputFormat::Docx, _) => unreachable!("DOCX 在上一行提前返回"),
     }
@@ -330,8 +348,45 @@ fn convert_docx(
                 record_render_diagnostics(stats, file, index, renderer.take_report());
             }
         }
+        OutputFormat::Docx => unreachable!("DOCX 输出已在 convert 入口处理"),
     }
     Ok(page_count)
+}
+
+/// DOCX 归一化：读成 Flow IR 再写回 DOCX（不排版）。
+fn normalize_docx(
+    file: &Path,
+    output: &Path,
+    relative: &Path,
+    stem: &str,
+    force: bool,
+    stats: &mut Stats,
+) -> Result<usize> {
+    let flow = read_flow_path(file, &DocxReadOptions::default())
+        .with_context(|| format!("无法读取 DOCX {}", file.display()))?;
+    for diagnostic in &flow.report.diagnostics {
+        let name = format!("{:?}", diagnostic.code);
+        *stats.diagnostics.entry(name).or_insert(0) += 1;
+        stats
+            .layout_notes
+            .push(format!("{} 读入: {}", file.display(), diagnostic.message));
+    }
+    let (bytes, report) = write_flow_with_report(&flow, &DocxWriteOptions::default())
+        .with_context(|| format!("无法写出 DOCX {}", file.display()))?;
+    for diagnostic in &report.diagnostics {
+        let name = format!("{:?}", diagnostic.code);
+        *stats.diagnostics.entry(name).or_insert(0) += 1;
+        stats
+            .layout_notes
+            .push(format!("{} 写出: {}", file.display(), diagnostic.message));
+    }
+    let path = target_path(output, relative, stem, "docx", force);
+    fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+    Ok(flow
+        .sections
+        .iter()
+        .map(|section| section.blocks.len())
+        .sum())
 }
 
 /// 读取 DOCX 并排版成 Fixed IR，同时把两级诊断记进统计。
