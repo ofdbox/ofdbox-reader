@@ -17,3 +17,4 @@ min_sdk = 24
 
 [web.app]
 title = "OFDBox Reader"
+base_path = "ofdbox"

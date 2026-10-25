@@ -265,6 +265,11 @@ fn writes_layout_diagnostics_into_report() {
     let text = std::fs::read_to_string(&report).expect("读报告");
     assert!(text.contains("完成: 文档=1"), "报告: {text}");
     assert!(text.contains("页="), "报告: {text}");
+    // 排版结果依赖字体，报告里要能看出实际用了哪个字体文件。
+    assert!(
+        text.lines().any(|line| line.starts_with("FONT ")),
+        "报告应记录实际字体: {text}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

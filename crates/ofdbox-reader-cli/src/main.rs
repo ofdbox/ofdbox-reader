@@ -106,6 +106,8 @@ struct Stats {
     render_notes: Vec<String>,
     /// DOCX 读入与排版诊断明细，写进 `--report`。
     layout_notes: Vec<String>,
+    /// 族名 → 实际字体文件，写进 `--report`。
+    fonts: BTreeMap<String, String>,
 }
 
 fn main() {
@@ -149,6 +151,7 @@ fn run() -> Result<()> {
         diagnostics: BTreeMap::new(),
         render_notes: Vec::new(),
         layout_notes: Vec::new(),
+        fonts: BTreeMap::new(),
     };
     let mut used = HashSet::new();
     let started = std::time::Instant::now();
@@ -237,6 +240,9 @@ fn run() -> Result<()> {
         }
         for note in &stats.layout_notes {
             text.push_str(&format!("LAYOUT {note}\n"));
+        }
+        for (family, path) in &stats.fonts {
+            text.push_str(&format!("FONT {family} -> {path}\n"));
         }
         for item in &stats.skipped {
             text.push_str(&format!("FAILED {item}\n"));
@@ -342,6 +348,13 @@ fn create_fixed(file: &Path, stats: &mut Stats) -> Result<FixedDocument> {
     let mut fonts = SystemFonts::new();
     let mut fixed = layout_with(&flow, &mut fonts, LayoutOptions::default())
         .with_context(|| format!("排版失败 {}", file.display()))?;
+    // 记录实际用到的字体文件：页数与断行都由它决定，报告里要能解释。
+    for font in fonts.used_fonts() {
+        stats
+            .fonts
+            .entry(font.family)
+            .or_insert_with(|| font.path.display().to_string());
+    }
     for diagnostic in &fixed.report.diagnostics {
         let name = format!("{:?}", diagnostic.code);
         *stats.diagnostics.entry(name).or_insert(0) += 1;
