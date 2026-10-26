@@ -430,8 +430,12 @@ impl ReaderDocument {
     }
 
     /// 页面尺寸（毫米）。
+    /// 页面尺寸（毫米）。
+    ///
+    /// 只读页面信息、不加载页面内容：打开大文档时连续滚动需要一次性拿到所有
+    /// 页面尺寸，逐页加载内容会让打开耗时随页数线性增长（135 页 PDF 可达数秒）。
     pub fn page_size(&mut self, index: usize) -> Result<(f64, f64), ReaderError> {
-        let size = self.text.page(index)?.display_size();
+        let size = self.text.page_info(index)?.display_size();
         Ok((size.width, size.height))
     }
 

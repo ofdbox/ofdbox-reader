@@ -11,6 +11,8 @@ pub struct ThumbnailListProps {
     pub thumbnails: Signal<Vec<Option<String>>>,
     /// 点击缩略图时回调页码。
     pub on_select: EventHandler<usize>,
+    /// 列表滚动时请求补齐后续缩略图。
+    pub on_load_more: EventHandler<()>,
 }
 
 /// 固定 A4 宽高比的竖向滚动缩略图列表。
@@ -21,6 +23,7 @@ pub fn ThumbnailList(props: ThumbnailListProps) -> Element {
         current,
         thumbnails,
         on_select,
+        on_load_more,
     } = props;
 
     let count = (page_count)();
@@ -39,6 +42,7 @@ pub fn ThumbnailList(props: ThumbnailListProps) -> Element {
 
     rsx! {
         div { class: "page-list",
+            onscroll: move |_| on_load_more.call(()),
             for index in 0..count {
                 button {
                     id: "ofd-thumb-{index}",
