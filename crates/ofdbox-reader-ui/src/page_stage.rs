@@ -227,7 +227,11 @@ pub fn PageStage(props: PageStageProps) -> Element {
                             let style = format!("width:{width:.1}px;height:{height:.1}px;");
                             rsx! {
                                 if let Some(url) = page_url {
-                                    div { class: "page-wrap page-stack", key: "{index}", style: "{style}",
+                                    div {
+                                        class: "page-wrap page-stack",
+                                        key: "{index}",
+                                        id: "ofd-page-{index}",
+                                        style: "{style}",
                                         img {
                                             class: "page",
                                             src: "{url}",
@@ -245,6 +249,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                                     // 还没渲染的页：按同一比例占位，滚动时再懒加载。
                                     div {
                                         key: "{index}",
+                                        id: "ofd-page-{index}",
                                         class: "page-placeholder",
                                         style: "{style}",
                                     }

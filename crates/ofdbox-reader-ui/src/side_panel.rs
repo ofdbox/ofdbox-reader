@@ -100,7 +100,7 @@ pub fn SidePanelBody(
                 thumbnails: reader.thumbnails,
                 on_select: move |index| {
                     let mut reader = reader;
-                    reader.go_to(index);
+                    reader.jump_to_page(index);
                 },
             }
         },

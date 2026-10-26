@@ -514,7 +514,7 @@ impl ReaderHandle {
         }
     }
 
-    /// 切换连续滚动视图；打开时只渲染首屏，其余页按滚动懒加载。
+    /// 切换连续滚动视图；打开时只渲染目标页，其余页按滚动懒加载。
     pub fn toggle_continuous(&mut self) {
         let next = !(self.continuous)();
         self.continuous.set(next);
@@ -523,12 +523,15 @@ impl ReaderHandle {
             if (self.mode)() == DisplayMode::FitPage {
                 self.set_mode(DisplayMode::FitWidth);
             }
+            let current = (self.current_page)();
             self.page_urls.set(vec![None; (self.page_count)()]);
-            self.render_pages(0, 1);
+            self.render_pages(current, current);
+            // 从单页切到连续视图时，保持当前阅读位置而不是跳回第一页。
+            self.scroll_to_page(current);
         } else {
             self.page_urls.set(Vec::new());
+            self.scroll_to_top();
         }
-        self.scroll_to_top();
     }
 
     /// 渲染 `[first, last]` 区间内还没缓存的页（连续视图懒加载用）。
@@ -575,6 +578,29 @@ impl ReaderHandle {
         });
     }
 
+    /// 连续视图下把指定页滚到视口顶部。
+    ///
+    /// 等两帧再测量：一帧给 Dioxus 更新 `page_urls`，一帧给布局稳定；用
+    /// `getBoundingClientRect` 相对滚动容器计算，避免 offsetParent 不确定。
+    pub fn scroll_to_page(&self, index: usize) {
+        spawn(async move {
+            let _ = document::eval(&format!(
+                "requestAnimationFrame(() => requestAnimationFrame(() => {{\n\
+                   const stage = document.querySelector('.stage');\n\
+                   const el = document.getElementById('ofd-page-{index}');\n\
+                   if (!stage || !el) return;\n\
+                   const style = getComputedStyle(stage);\n\
+                   const padTop = parseFloat(style.paddingTop) || 0;\n\
+                   const offset = el.getBoundingClientRect().top\n\
+                                - stage.getBoundingClientRect().top\n\
+                                + stage.scrollTop - padTop;\n\
+                   stage.scrollTop = Math.max(0, offset);\n\
+                 }}));"
+            ))
+            .await;
+        });
+    }
+
     /// 恢复适应宽度。
     pub fn reset_zoom(&mut self) {
         self.set_zoom(1.0);
@@ -595,7 +621,12 @@ impl ReaderHandle {
         };
 
         if let Some(index) = target {
-            self.go_to(index);
+            // 连续视图里翻页需要把目标页滚到视口顶部；单页视图不需要。
+            if (self.continuous)() {
+                self.jump_to_page(index);
+            } else {
+                self.go_to(index);
+            }
         }
     }
 
@@ -621,9 +652,12 @@ impl ReaderHandle {
         }
     }
 
-    /// 跳到搜索结果所在页。
+    /// 跳到搜索结果/大纲对应的页；连续视图下同时把目标页滚到视口顶部。
     pub fn jump_to_page(&mut self, page: usize) {
         self.go_to(page);
+        if (self.continuous)() {
+            self.scroll_to_page(page);
+        }
     }
 
     /// 执行跨页选择。
