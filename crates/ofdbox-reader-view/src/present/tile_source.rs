@@ -213,6 +213,16 @@ impl TileSource {
         Ok(Some(encode_png(&image)?))
     }
 
+    /// 整页渲染成位图。
+    ///
+    /// Web 端在低倍率下整页只遍历一次场景，比逐块 tile 快好几倍（每块 tile 都要
+    /// 重新遍历整页内容）；只有页面大到放不下时才退回 tile。
+    pub fn render_page(&mut self, page: usize, dpi: f64) -> Result<TileImage, TileSourceError> {
+        self.touch_page(page as u32);
+        let page = self.core.page(page)?;
+        Ok(self.cpu_thumbnail.rasterize_page(&page, dpi)?)
+    }
+
     /// 渲染缩略图（不占 tile 缓存）。
     pub fn thumbnail(
         &mut self,

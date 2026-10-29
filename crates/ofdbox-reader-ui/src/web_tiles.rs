@@ -17,6 +17,9 @@ mod imp {
     /// 同时保留的 blob URL 上限（每块 PNG 几十 KB，滚回旧位置时重新光栅化）。
     const MAX_BLOB_TILES: usize = 96;
 
+    /// 同时保留的整页 blob 上限（低倍率整页渲染比逐块 tile 快得多）。
+    const MAX_BLOB_PAGES: usize = 6;
+
     struct Store {
         source: TileSource,
         generation: u64,
@@ -24,6 +27,9 @@ mod imp {
         urls: HashMap<String, String>,
         /// LRU 顺序（越靠前越久未用）。
         order: VecDeque<String>,
+        /// `页/DPI` → 整页 blob URL。
+        pages: HashMap<String, String>,
+        page_order: VecDeque<String>,
         fonts: Vec<(String, Arc<[u8]>)>,
         fallback: Option<Arc<[u8]>>,
     }
@@ -52,6 +58,10 @@ mod imp {
             web_sys::Url::revoke_object_url(&url).ok();
         }
         store.order.clear();
+        for (_, url) in store.pages.drain() {
+            web_sys::Url::revoke_object_url(&url).ok();
+        }
+        store.page_order.clear();
     }
 
     /// 装载文档；返回内容代数（0 表示失败）。
@@ -70,6 +80,8 @@ mod imp {
             generation: 0,
             urls: HashMap::new(),
             order: VecDeque::new(),
+            pages: HashMap::new(),
+            page_order: VecDeque::new(),
             fonts,
             fallback,
         };
@@ -124,6 +136,57 @@ mod imp {
             slot.borrow()
                 .as_ref()
                 .and_then(|store| store.urls.get(&key_of(key)).cloned())
+        })
+    }
+
+    /// 取某一页整页图的 blob URL；还没渲染时返回 `None`。
+    pub fn page_url(page: usize, dpi: u32) -> Option<String> {
+        let id = format!("{page}/{dpi}");
+        STORE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|store| store.pages.get(&id).cloned())
+        })
+    }
+
+    /// 确保某一页的整页图已渲染；返回是否新产生了图片。
+    ///
+    /// 整页只遍历一次场景，比逐块 tile 快好几倍，低倍率时优先走这条路。
+    pub fn ensure_page(page: usize, dpi: u32, generation: u64) -> bool {
+        STORE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(store) = slot.as_mut() else {
+                return false;
+            };
+            if store.generation != generation {
+                return false;
+            }
+            let id = format!("{page}/{dpi}");
+            if store.pages.contains_key(&id) {
+                store.page_order.retain(|item| item != &id);
+                store.page_order.push_back(id);
+                return false;
+            }
+            let Ok(image) = store.source.render_page(page, f64::from(dpi)) else {
+                return false;
+            };
+            let Ok(png) = ofdbox_reader_view::encode_png(&image) else {
+                return false;
+            };
+            let Some(url) = blob_url(&png) else {
+                return false;
+            };
+            store.pages.insert(id.clone(), url);
+            store.page_order.push_back(id);
+            while store.page_order.len() > MAX_BLOB_PAGES {
+                let Some(oldest) = store.page_order.pop_front() else {
+                    break;
+                };
+                if let Some(url) = store.pages.remove(&oldest) {
+                    web_sys::Url::revoke_object_url(&url).ok();
+                }
+            }
+            true
         })
     }
 
@@ -223,6 +286,14 @@ mod imp {
         None
     }
 
+    pub fn page_url(_page: usize, _dpi: u32) -> Option<String> {
+        None
+    }
+
+    pub fn ensure_page(_page: usize, _dpi: u32, _generation: u64) -> bool {
+        false
+    }
+
     pub fn needs_fonts(_page: usize) -> bool {
         false
     }
@@ -234,4 +305,6 @@ mod imp {
     pub fn invalidate() {}
 }
 
-pub use imp::{ensure, generation, install, invalidate, needs_fonts, set_fonts, url};
+pub use imp::{
+    ensure, ensure_page, generation, install, invalidate, needs_fonts, page_url, set_fonts, url,
+};

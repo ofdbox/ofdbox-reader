@@ -232,16 +232,36 @@ fn page_tiles(
     tiles
 }
 
-/// Web 端：把当前可见的 tile 交给 wasm 侧光栅化。
+/// Web 端整页渲染的设备像素上限。
+///
+/// 每块 tile 都要重新遍历整页场景：实测（报纸页 171 DPI）35 块 tile 合计约
+/// 600 ms，而整页只遍历一次约 110 ms。页面不算大时整页渲染反而快得多，
+/// 只有放大到页面很大时才退回 tile（只画可视区域）。
+const WEB_PAGE_PIXEL_LIMIT: u64 = 8_000_000;
+
+/// 这一页在 Web 端是否适合整页渲染。
+fn web_page_image_ok(page_mm: (f64, f64), dpi: u32) -> bool {
+    let (width, height) = page_device_size(page_mm, f64::from(dpi));
+    u64::from(width) * u64::from(height) <= WEB_PAGE_PIXEL_LIMIT
+}
+
+/// Web 端：把当前可见的页/ tile 交给 wasm 侧光栅化。
 ///
 /// 返回是否新产生了 blob（调用方据此触发重绘）。
 fn ensure_web_tiles(ctx: &TileContext<'_>, boxes: &[PageBox]) -> bool {
     if !matches!(ctx.url_source, TileUrlSource::Blob) {
         return false;
     }
+    let mut changed = false;
     // 注意：不能从 `page_tiles` 取 key —— blob 模式下它只返回已经有 URL 的 tile。
     let mut keys = Vec::new();
     for page in boxes {
+        if web_page_image_ok(page.mm, ctx.dpi) {
+            if crate::web_tiles::ensure_page(page.page, ctx.dpi, ctx.generation) {
+                changed = true;
+            }
+            continue;
+        }
         let Some((_, (col0, col1, row0, row1))) =
             page_tile_grid(ctx, page.mm, page.size, page.top, page.left)
         else {
@@ -253,10 +273,10 @@ fn ensure_web_tiles(ctx: &TileContext<'_>, boxes: &[PageBox]) -> bool {
             }
         }
     }
-    if keys.is_empty() {
-        return false;
+    if !keys.is_empty() && crate::web_tiles::ensure(&keys, ctx.generation) {
+        changed = true;
     }
-    crate::web_tiles::ensure(&keys, ctx.generation)
+    changed
 }
 
 /// 当前页尺寸（毫米）：优先用渲染结果，拿不到时退回页尺寸表。
@@ -412,17 +432,28 @@ pub fn PageStage(props: PageStageProps) -> Element {
     // 每页在滚动内容里的位置：渲染和 Web 端 tile 光栅化共用这一份。
     let boxes = page_boxes(&page_sizes, zoom, client, continuous, current, page_size, display);
 
-    // 单页视图里当前页的 tile。
+    // Web 端：低倍率下整页渲染，放大后再退回 tile。
+    let web_dpi = tile_ctx.as_ref().map(|ctx| ctx.dpi);
+    let web_page_image = |page: usize, mm: (f64, f64)| -> Option<String> {
+        match (web_tiles_on, web_dpi) {
+            (true, Some(dpi)) if web_page_image_ok(mm, dpi) => {
+                crate::web_tiles::page_url(page, dpi)
+            }
+            _ => None,
+        }
+    };
+
+    // 单页视图里当前页的整页图 / tile。
+    let single_page_image = boxes
+        .first()
+        .and_then(|page| web_page_image(page.page, page.mm));
     let single_tiles = match &tile_ctx {
-        Some(ctx) if measured && count > 0 => boxes
+        Some(ctx) if measured && count > 0 && single_page_image.is_none() => boxes
             .first()
             .map(|page| page_tiles(ctx, page.page, page.mm, page.size, page.top, page.left))
             .unwrap_or_default(),
         _ => Vec::new(),
     };
-
-    // 连续视图：每页按自己的尺寸与同一个基准比例计算显示大小。
-
     let to_page = move |x: f64, y: f64| -> Option<(f64, f64)> {
         let (width, height) = display;
         let (page_width, page_height) = page_size;
@@ -553,8 +584,9 @@ pub fn PageStage(props: PageStageProps) -> Element {
                             let (width, height) = page_box.size;
                             let style = format!("width:{width:.1}px;height:{height:.1}px;");
                             let page_url = page_urls.get(index).cloned().flatten();
+                            let page_image = web_page_image(index, page_box.mm);
                             let specs = match &tile_ctx {
-                                Some(ctx) if measured => page_tiles(
+                                Some(ctx) if measured && page_image.is_none() => page_tiles(
                                     ctx,
                                     index,
                                     page_box.mm,
@@ -583,7 +615,14 @@ pub fn PageStage(props: PageStageProps) -> Element {
                                             reader.go_to(index);
                                         }
                                     },
-                                    if tiles_on {
+                                    if let Some(url) = page_image {
+                                        img {
+                                            class: "page",
+                                            src: "{url}",
+                                            alt: "document page",
+                                            draggable: "false",
+                                        }
+                                    } else if tiles_on {
                                         for spec in specs.iter() {
                                             img {
                                                 key: "{spec.key}",
@@ -699,7 +738,14 @@ pub fn PageStage(props: PageStageProps) -> Element {
                     },
                     onpointerup: move |_| drag.set(None),
                     onpointerleave: move |_| drag.set(None),
-                    if tiles_on {
+                    if let Some(url) = single_page_image {
+                        img {
+                            class: "page",
+                            src: "{url}",
+                            alt: "document page",
+                            draggable: "false",
+                        }
+                    } else if tiles_on {
                         for spec in single_tiles.iter() {
                             img {
                                 key: "{spec.key}",
