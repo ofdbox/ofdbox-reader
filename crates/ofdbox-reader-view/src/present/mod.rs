@@ -10,7 +10,9 @@ pub mod webview;
 #[cfg(all(target_arch = "wasm32", feature = "canvas"))]
 pub mod canvas2d;
 
-pub use tile_source::{TileSource, TileSourceError, tile_uri, parse_tile_uri};
+pub use tile_source::{
+    DEFAULT_TILE_BASE, TileSource, TileSourceError, parse_tile_uri, tile_uri, tile_uri_at,
+};
 pub use webview::{WebviewTile, webview_tiles};
 
 use std::sync::Arc;

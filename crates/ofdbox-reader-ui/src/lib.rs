@@ -13,6 +13,7 @@ mod password_dialog;
 mod side_panel;
 mod theme;
 mod thumbnail_list;
+mod toolbar;
 mod use_reader;
 
 pub use attachment_list::AttachmentList;
@@ -26,6 +27,7 @@ pub use password_dialog::{PasswordDialog, PasswordDialogProps};
 pub use side_panel::{SidePanelBody, SidePanelButton, SidePanelKind};
 pub use theme::{READER_CSS, ReaderStyles};
 pub use thumbnail_list::{ThumbnailList, ThumbnailListProps};
+pub use toolbar::ReaderToolbar;
 pub use use_reader::{
     DisplayMode, ReaderHandle, clamp_zoom, page_display_size, use_reader,
     use_reader_with_thumbnails,

@@ -16,8 +16,9 @@ fn main() {
         .with_always_on_top(false);
 
     // 显示核心的 tile 通过自定义协议提供给 webview：
-    //   ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={generation}
-    // 过渡期由 `<img>`/canvas 取图，之后换 native 时直接交纹理。
+    //   Windows:  http://ofdbox.localhost/tile/{page}/{dpi}/{col}/{row}.png?g={generation}
+    //   其他平台: ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={generation}
+    // （Windows 上 wry 只拦截 `http://<scheme>.localhost` 形式，见 tiles.rs。）
     let config = Config::new()
         .with_window(window)
         .with_custom_protocol("ofdbox", |_webview_id, request| {

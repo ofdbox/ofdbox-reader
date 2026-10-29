@@ -1,5 +1,17 @@
 use dioxus::prelude::*;
 
+/// 页面区（`.stage`）四周留白，单位 CSS px。
+///
+/// tile 渲染要按滚动位置算可视区域，必须和 CSS 里的实际留白一致；改样式时
+/// 这个常量要跟着改，下面的单测会检查两者是否还对得上。
+pub const STAGE_PAD: f64 = 20.0;
+
+/// 连续滚动时两页之间的间距，单位 CSS px。
+pub const PAGE_GAP: f64 = 16.0;
+
+/// `.page-column` 的上下留白，单位 CSS px。
+pub const COLUMN_PAD: f64 = 16.0;
+
 /// 阅读器全局样式。
 pub const READER_CSS: &str = r#"
 :root {
@@ -471,6 +483,20 @@ button:disabled {
     margin: 0 auto;
 }
 
+/* tile 渲染：页面框里逐块铺图，图片不接事件（指针事件落在页面框上）。 */
+.page-wrap.tiled {
+    background: #fff;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+}
+
+.page-tile {
+    position: absolute;
+    display: block;
+    pointer-events: none;
+    user-select: none;
+}
+
 /* 连续滚动里还没渲染的页：按页面比例占位，避免滚动位置跳动。 */
 .page-placeholder {
     margin: 0 auto;
@@ -897,5 +923,21 @@ button:disabled {
 pub fn ReaderStyles() -> Element {
     rsx! {
         style { dangerous_inner_html: READER_CSS }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_constants_match_css() {
+        // tile 渲染按这些数值算可视区域，和样式表脱节会让首/末行 tile 缺失。
+        assert!(READER_CSS.contains(&format!("padding: {STAGE_PAD}px")), "stage 内边距");
+        assert!(READER_CSS.contains(&format!("gap: {PAGE_GAP}px")), "页面间距");
+        assert!(
+            READER_CSS.contains(&format!("padding: {COLUMN_PAD}px 0")),
+            "page-column 内边距"
+        );
     }
 }

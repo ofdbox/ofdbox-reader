@@ -1,9 +1,9 @@
-﻿use base64::Engine as _;
+use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
     FloatingPanel, FontDialog, FontMatchPolicy, OpenFileButton, PageStage, PasswordDialog,
-    ReaderHandle, ReaderStyles, SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions,
-    use_reader,
+    ReaderHandle, ReaderStyles, ReaderToolbar, SidePanelBody, SidePanelButton, SidePanelKind,
+    ThumbnailOptions, use_reader,
 };
 use std::sync::Mutex;
 
@@ -391,7 +391,6 @@ pub fn App() -> Element {
     let mut font_prompt = use_signal(|| false);
 
     let count = (reader.page_count)();
-    let current = (reader.current_page)();
     let file_name = (reader.file_name)();
     let error = (reader.error)();
     let loading = (reader.loading)();
@@ -474,19 +473,7 @@ pub fn App() -> Element {
                 }
             }
             main { class: "main",
-                div { class: "toolbar",
-                    button {
-                        disabled: current == 0,
-                        onclick: move |_| reader.step(-1),
-                        "上一页"
-                    }
-                    span { class: "page-indicator", "{current + 1} / {count}" }
-                    button {
-                        disabled: count == 0 || current + 1 >= count,
-                        onclick: move |_| reader.step(1),
-                        "下一页"
-                    }
-                }
+                ReaderToolbar { reader }
                 PageStage {
                     reader,
                     url,

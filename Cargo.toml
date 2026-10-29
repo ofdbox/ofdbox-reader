@@ -51,5 +51,9 @@ opt-level = 1
 opt-level = 3
 
 
-[patch.crates-io]
-ofdbox-core = { path = "../ofdbox/crates/ofdbox-core" }
+# 依赖统一走 crates.io：ofdbox-folio 已改用发布版 ofdbox-core / ofdbox-algo /
+# ofdbox-crypto。这里如果再 patch 本地 ofdbox-core，就会同时引入本地和 registry
+# 两份 ofdbox-algo，registry 版 ofdbox-crypto 的 trait 实现类型对不上（E0053）。
+# 需要联调本地 ofdbox 时再把下面两行放开。
+# [patch.crates-io]
+# ofdbox-core = { path = "../ofdbox/crates/ofdbox-core" }

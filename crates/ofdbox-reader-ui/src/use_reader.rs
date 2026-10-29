@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dioxus::prelude::*;
 use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, FontMatchPolicy, OutlineItem, ReaderSession, Rect, SearchHitInfo,
@@ -68,6 +70,12 @@ pub struct ReaderHandle {
     pub page_urls: Signal<Vec<Option<String>>>,
     /// 每页尺寸（毫米），打开文档时一次性取到，用于连续视图占位。
     pub page_sizes: Signal<Vec<(f64, f64)>>,
+    /// tile URL 前缀；`Some` 时页面由显示核心按 tile 渲染，`None` 时走整页 data URL。
+    ///
+    /// 只有桌面端能提供 `ofdbox://` 自定义协议，Web/移动端保持整页渲染。
+    pub tile_base: Signal<Option<String>>,
+    /// tile 内容代数，必须与桌面 tile 服务的 generation 一致，否则请求会 404。
+    pub tile_generation: Signal<u64>,
     thumbnail_epoch: Signal<u64>,
     /// 前 N 页已安排生成缩略图（滚动时按批扩大），避免打开大文档时一次性渲染全部。
     thumbnail_limit: Signal<usize>,
@@ -241,6 +249,8 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         continuous: use_signal(|| false),
         page_urls: use_signal(Vec::new),
         page_sizes: use_signal(Vec::new),
+        tile_base: use_signal(|| None::<String>),
+        tile_generation: use_signal(|| 0u64),
         thumbnail_epoch: use_signal(|| 0u64),
         thumbnail_limit: use_signal(|| 0usize),
         generate_thumbnails,
@@ -329,12 +339,39 @@ impl ReaderHandle {
         self.password_error.set(None);
     }
 
+    /// 启用/关闭 tile 渲染。`base` 是 tile URL 前缀，由平台决定。
+    pub fn set_tile_base(&mut self, base: Option<String>) {
+        self.tile_base.set(base);
+    }
+
+    /// 同步 tile 内容代数（打开文档、注入字体后由桌面端调用）。
+    pub fn set_tile_generation(&mut self, generation: u64) {
+        self.tile_generation.set(generation);
+    }
+
+    /// 当前是否由显示核心按 tile 渲染。
+    pub fn tiles_enabled(&self) -> bool {
+        (self.tile_base)().is_some()
+    }
+
     /// 重新渲染当前页。
     pub fn refresh(&mut self) {
         self.loading.set(true);
         // 换页或换文档后旧的选中状态失效。
         self.selection_rects.set(Vec::new());
         self.selected_text.set(None);
+
+        // tile 模式：页面由显示核心按可视区域逐块光栅化，这里不再整页渲染，
+        // 否则每次翻页都会多渲染一张没人看的整页图。
+        if self.tiles_enabled() {
+            self.page_url.set(None);
+            self.render_diagnostics.set(Vec::new());
+            self.error.set(None);
+            let size = self.current_page_size();
+            self.page_size.set(size);
+            self.loading.set(false);
+            return;
+        }
 
         let result = {
             let mut session = self.session.write();
@@ -548,6 +585,10 @@ impl ReaderHandle {
 
     /// 渲染 `[first, last]` 区间内还没缓存的页（连续视图懒加载用）。
     pub fn render_pages(&mut self, first: usize, last: usize) {
+        // tile 模式下每页的可视部分由显示核心按需光栅化，不需要整页缓存。
+        if self.tiles_enabled() {
+            return;
+        }
         let count = (self.page_count)();
         if count == 0 {
             return;
@@ -745,13 +786,31 @@ impl ReaderHandle {
         fonts: Vec<(String, Vec<u8>)>,
         fallback: Option<Vec<u8>>,
     ) {
+        self.load_local_fonts_with_fallback_shared(
+            fonts
+                .into_iter()
+                .map(|(names, bytes)| (names, Arc::from(bytes)))
+                .collect(),
+            fallback.map(Arc::from),
+        );
+    }
+
+    /// 注入本机字体（共享字节）。
+    ///
+    /// 桌面端同时有「文本会话」和「tile 显示核心」两份文档，字体字节用 [`Arc`]
+    /// 共享后只保留一份，避免为了两边都能渲染而复制整套 CJK 字体。
+    pub fn load_local_fonts_with_fallback_shared(
+        &mut self,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) {
         let applied = {
             let mut session = self.session.write();
             session.as_mut().is_some_and(|session| {
                 if let Some(fallback) = fallback {
-                    let _ = session.set_fallback_font(fallback);
+                    let _ = session.set_fallback_font_shared(fallback);
                 }
-                session.set_local_fonts(fonts).is_ok()
+                session.set_local_fonts_shared(fonts).is_ok()
             })
         };
 
@@ -884,9 +943,13 @@ impl ReaderHandle {
 
                 let thumbnail = {
                     let mut session = handle.session.write();
-                    session
-                        .as_mut()
-                        .and_then(|session| session.render_thumbnail(index).ok())
+                    session.as_mut().and_then(|session| {
+                        let thumbnail = session.render_thumbnail(index).ok();
+                        // 缩略图会把整页内容（图片解码结果）读进缓存；一张小图
+                        // 不值得把整页留在内存里，渲染完就释放，按需再解析。
+                        session.clear_page_cache();
+                        thumbnail
+                    })
                 };
 
                 if (handle.thumbnail_epoch)() != epoch {
@@ -911,6 +974,11 @@ impl ReaderHandle {
                     )
                     .await;
                 }
+            }
+
+            // 缩略图阶段的图片解码/字体缓存也放掉，回到阅读时按需重建。
+            if let Some(session) = handle.session.write().as_mut() {
+                session.clear_render_caches();
             }
         });
     }
@@ -942,7 +1010,8 @@ mod tests {
     #[test]
     fn actual_size_uses_96_dpi() {
         let size = page_display_size(1.0, a4());
-        // 显示尺寸取整到整像素，允许 1px 误差。`n        assert!((size.0 - 210.0 * PX_PER_MM).abs() <= 1.0, "宽: {size:?}");
+        // 显示尺寸取整到整像素，允许 1px 误差。
+        assert!((size.0 - 210.0 * PX_PER_MM).abs() <= 1.0, "宽: {size:?}");
         assert!((size.1 - 297.0 * PX_PER_MM).abs() <= 1.0, "高: {size:?}");
         let raw = actual_size(a4());
         assert!((raw.0 - 793.7).abs() < 1.0, "A4 宽约 794px: {raw:?}");

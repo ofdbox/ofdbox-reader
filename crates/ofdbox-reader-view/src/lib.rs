@@ -35,8 +35,8 @@ pub use geometry::{
 };
 pub use layout::{DocumentLayout, PAGE_GAP_PX, PageSlot};
 pub use present::{
-    PresentError, Presenter, RenderedFrame, TileSource, TileSourceError, WebviewTile,
-    parse_tile_uri, tile_uri, webview_tiles,
+    DEFAULT_TILE_BASE, PresentError, Presenter, RenderedFrame, TileSource, TileSourceError,
+    WebviewTile, parse_tile_uri, tile_uri, tile_uri_at, webview_tiles,
 };
 pub use raster::{
     BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView,

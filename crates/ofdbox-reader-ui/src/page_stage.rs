@@ -1,8 +1,12 @@
 use dioxus::prelude::*;
 
 use ofdbox_reader_core::TextPosition;
+use ofdbox_reader_view::{
+    TILE_PX, TileKey, dpi_bucket, page_device_size, tile_range, tile_size, tile_uri_at,
+};
 
 use crate::ReaderHandle;
+use crate::theme::{COLUMN_PAD, PAGE_GAP, STAGE_PAD};
 use crate::use_reader::page_display_size;
 
 /// 页面显示区域的 props。
@@ -10,7 +14,7 @@ use crate::use_reader::page_display_size;
 pub struct PageStageProps {
     /// 阅读器状态，用于命中测试与选择。
     pub reader: ReaderHandle,
-    /// 当前页图片（data URL）。
+    /// 当前页图片（data URL）；tile 渲染时为空。
     pub url: Option<String>,
     /// 是否正在渲染。
     pub loading: bool,
@@ -30,11 +34,117 @@ struct Drag {
     focus: TextPosition,
 }
 
-/// 连续滚动时两页之间的间距（与 CSS `.page-column` 的 gap 一致）。
-const PAGE_GAP: f64 = 16.0;
+/// 预取边距（CSS px）：可视区域外多取一圈 tile，滚动时不会先露出空白。
+///
+/// JS 侧跟踪滚动时也按同样的量级做量化（见 `track_scroll` 里的 96px），
+/// 量化步长必须小于这个边距，否则快速滚动会看到未加载的空白条。
+const TILE_PREFETCH: f64 = 256.0;
 
-/// 测量页面区的可用尺寸（去掉内边距），并在窗口尺寸变化时持续更新。
-fn measure_stage(mut reader: ReaderHandle) {
+/// 一块 tile 在页面框里的位置（CSS px，相对页面左上角）。
+#[derive(Clone, PartialEq, Debug)]
+struct TileSpec {
+    /// Dioxus 列表 key（页/DPI/列/行）。
+    key: String,
+    /// tile URL。
+    url: String,
+    /// 左边距。
+    left: f64,
+    /// 上边距。
+    top: f64,
+    /// 宽。
+    width: f64,
+    /// 高。
+    height: f64,
+}
+
+impl TileSpec {
+    /// 绝对定位样式。
+    ///
+    /// 宽高各多铺 0.5px：非整数设备像素比下，相邻 tile 按小数像素定位会留下
+    /// 发丝一样的缝；多出的部分被页面框的 `overflow: hidden` 裁掉。
+    fn style(&self) -> String {
+        format!(
+            "left:{:.2}px;top:{:.2}px;width:{:.2}px;height:{:.2}px;",
+            self.left,
+            self.top,
+            self.width + 0.5,
+            self.height + 0.5
+        )
+    }
+}
+
+/// 一次 tile 计算的公共参数。
+struct TileContext<'a> {
+    /// 水平滚动量（CSS px）。
+    scroll_left: f64,
+    /// 垂直滚动量（CSS px）。
+    scroll_top: f64,
+    /// 视口尺寸（CSS px，含内边距）。
+    client: (f64, f64),
+    /// 设备像素比。
+    dpr: f64,
+    /// 渲染 DPI（已量化成整数桶）。
+    dpi: u32,
+    /// tile URL 前缀。
+    base: &'a str,
+    /// 内容代数。
+    generation: u64,
+}
+
+/// 计算一页当前需要加载的 tile。
+///
+/// 只返回与「视口 + 预取边距」相交的 tile；位置是页面内的 CSS 坐标，页面框本身
+/// 仍由浏览器布局并负责滚动，所以滚动时不需要重新定位已加载的 tile。
+fn page_tiles(
+    ctx: &TileContext<'_>,
+    page: usize,
+    page_mm: (f64, f64),
+    page_css: (f64, f64),
+    page_top: f64,
+    page_left: f64,
+) -> Vec<TileSpec> {
+    if page_css.0 <= 0.0 || page_css.1 <= 0.0 || ctx.dpr <= 0.0 {
+        return Vec::new();
+    }
+
+    // 视口在页面局部坐标里的范围，再往外扩一圈预取边距。
+    let x0 = ctx.scroll_left - page_left - TILE_PREFETCH;
+    let x1 = ctx.scroll_left + ctx.client.0 - page_left + TILE_PREFETCH;
+    let y0 = ctx.scroll_top - page_top - TILE_PREFETCH;
+    let y1 = ctx.scroll_top + ctx.client.1 - page_top + TILE_PREFETCH;
+    if x1 <= 0.0 || y1 <= 0.0 || x0 >= page_css.0 || y0 >= page_css.1 {
+        return Vec::new();
+    }
+
+    let device = page_device_size(page_mm, f64::from(ctx.dpi));
+    let px0 = (x0.max(0.0) * ctx.dpr).floor().max(0.0) as u32;
+    let py0 = (y0.max(0.0) * ctx.dpr).floor().max(0.0) as u32;
+    let px1 = (x1.min(page_css.0) * ctx.dpr).ceil().max(0.0) as u32;
+    let py1 = (y1.min(page_css.1) * ctx.dpr).ceil().max(0.0) as u32;
+    let Some((col0, col1, row0, row1)) = tile_range(device, (px0, py0, px1, py1)) else {
+        return Vec::new();
+    };
+
+    let mut tiles = Vec::with_capacity(((col1 - col0 + 1) * (row1 - row0 + 1)) as usize);
+    for row in row0..=row1 {
+        for col in col0..=col1 {
+            let (width, height) = tile_size(device, col, row);
+            let key = TileKey::new(page, ctx.dpi, col, row);
+            tiles.push(TileSpec {
+                key: format!("{page}/{}/{col}/{row}", ctx.dpi),
+                url: tile_uri_at(ctx.base, &key, ctx.generation),
+                left: f64::from(col * TILE_PX) / ctx.dpr,
+                top: f64::from(row * TILE_PX) / ctx.dpr,
+                width: f64::from(width) / ctx.dpr,
+                height: f64::from(height) / ctx.dpr,
+            });
+        }
+    }
+    tiles
+}
+
+/// 测量页面区的可用尺寸与设备像素比，并在窗口尺寸变化时持续更新。
+fn measure_stage(mut reader: ReaderHandle, mut dpr: Signal<Option<f64>>) {
     spawn(async move {
         let mut eval = document::eval(
             r#"const stage = document.querySelector('.stage');
@@ -45,7 +155,9 @@ if (!stage) { dioxus.send(''); } else {
     const padY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
     const width = stage.clientWidth - padX;
     const height = stage.clientHeight - padY;
-    if (width > 0 && height > 0) dioxus.send(`${width} ${height}`);
+    if (width > 0 && height > 0) {
+      dioxus.send(`${width} ${height} ${window.devicePixelRatio || 1}`);
+    }
   };
   report();
   new ResizeObserver(report).observe(stage);
@@ -58,6 +170,49 @@ if (!stage) { dioxus.send(''); } else {
             };
             if let (Ok(width), Ok(height)) = (width.parse::<f64>(), height.parse::<f64>()) {
                 reader.set_stage_size((width, height));
+            }
+            if let Some(scale) = parts.next().and_then(|value| value.parse::<f64>().ok())
+                && scale.is_finite()
+                && scale > 0.0
+            {
+                dpr.set(Some(scale));
+            }
+        }
+    });
+}
+
+/// 跟踪 `.stage` 的滚动量，顺序固定为 `(left, top)`。
+///
+/// 用长驻 eval 在 JS 侧监听滚动、rAF 合并后回传：tile 规划和连续视图的懒加载
+/// 共用这一份滚动数据，不依赖 Dioxus 的事件序列化路径，也不会每个滚动事件都
+/// 往 Rust 跑一次往返。
+fn track_scroll(mut scroll: Signal<(f64, f64)>) {
+    spawn(async move {
+        let mut eval = document::eval(
+            r#"const stage = document.querySelector('.stage');
+if (!stage) { dioxus.send(''); } else {
+  let lastTop = -1e9;
+  let lastLeft = -1e9;
+    const report = () => {
+    const left = stage.scrollLeft;
+    const top = stage.scrollTop;
+    if (Math.abs(top - lastTop) < 96 && Math.abs(left - lastLeft) < 96) return;
+    lastTop = top;
+    lastLeft = left;
+    dioxus.send(`${left} ${top}`);
+  };
+  stage.addEventListener('scroll', () => requestAnimationFrame(report), { passive: true });
+  report();
+}"#,
+        );
+        while let Ok(text) = eval.recv::<String>().await {
+            let mut parts = text.split_whitespace();
+            let (Some(left), Some(top)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if let (Ok(left), Ok(top)) = (left.parse::<f64>(), top.parse::<f64>()) {
+                // 顺序必须与 `TileContext` 的 scroll_left/scroll_top 一致。
+                scroll.set((left, top));
             }
         }
     });
@@ -76,8 +231,12 @@ pub fn PageStage(props: PageStageProps) -> Element {
     } = props;
 
     let mut drag = use_signal(|| None::<Drag>);
-    use_hook(move || measure_stage(reader));
+    let dpr = use_signal(|| None::<f64>);
+    let scroll = use_signal(|| (0.0_f64, 0.0_f64));
+    use_hook(move || measure_stage(reader, dpr));
+    use_hook(move || track_scroll(scroll));
 
+    let count = (reader.page_count)();
     let current = (reader.current_page)();
     let page_size = {
         let (width, height) = (reader.page_size)();
@@ -96,6 +255,8 @@ pub fn PageStage(props: PageStageProps) -> Element {
     let continuous = (reader.continuous)();
     let page_urls = (reader.page_urls)();
     let page_sizes = (reader.page_sizes)();
+    let scroll_pos = scroll();
+    let scale = dpr();
 
     // 页面区还没测量出来时先用百分比兜底，测到后再切到精确像素。
     let measured = stage.0 > 1.0 && stage.1 > 1.0;
@@ -105,11 +266,48 @@ pub fn PageStage(props: PageStageProps) -> Element {
     } else {
         "width:100%;".to_owned()
     };
+
+    // 视口尺寸含 `.stage` 的内边距：滚动量是从内边距外沿算起的。
+    let client = (stage.0 + 2.0 * STAGE_PAD, stage.1 + 2.0 * STAGE_PAD);
+    let available = (client.0 - 2.0 * STAGE_PAD).max(0.0);
+
+    // tile 渲染：桌面端提供 URL 前缀，且设备像素比已测量。
+    let tile_base = (reader.tile_base)();
+    let generation = (reader.tile_generation)();
+    let tiles_on = tile_base.is_some() && scale.is_some_and(|scale| scale > 0.0);
+    let tile_ctx = tile_base.as_deref().zip(scale).map(|(base, dpr)| TileContext {
+        scroll_left: scroll_pos.0,
+        scroll_top: scroll_pos.1,
+        client,
+        dpr,
+        dpi: dpi_bucket(96.0 * zoom * dpr),
+        base,
+        generation,
+    });
+
+    // 每页在滚动内容里的上边界（连续视图按页高累加，单页视图只有一页）。
+    let mut tops = Vec::with_capacity(page_sizes.len());
+    {
+        let mut top = STAGE_PAD + COLUMN_PAD;
+        for size in &page_sizes {
+            tops.push(top);
+            let (_, height) = page_display_size(zoom, *size);
+            top += height + PAGE_GAP;
+        }
+    }
+
+    // 单页视图里当前页的 tile。
+    let single_tiles = match &tile_ctx {
+        Some(ctx) if measured && count > 0 => {
+            let left = STAGE_PAD + ((available - display.0) / 2.0).max(0.0);
+            page_tiles(ctx, current, page_size, display, STAGE_PAD, left)
+        }
+        _ => Vec::new(),
+    };
+
     // 连续视图：每页按自己的尺寸与同一个基准比例计算显示大小。
-    let stack_sizes: Vec<(f64, f64)> = page_urls
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
+    let stack_sizes: Vec<(f64, f64)> = (0..count)
+        .map(|index| {
             let page = page_sizes
                 .get(index)
                 .copied()
@@ -143,56 +341,43 @@ pub fn PageStage(props: PageStageProps) -> Element {
         }
     };
 
+    // 非 tile 模式：连续视图按滚动位置懒加载整页图片。
+    use_effect(move || {
+        let (_, top) = (scroll)();
+        if (reader.tile_base)().is_some() || !(reader.continuous)() {
+            return;
+        }
+        let sizes = (reader.page_sizes)();
+        let zoom = (reader.zoom)();
+        let view = (reader.stage_size)().1 + 2.0 * STAGE_PAD;
+        if view <= 0.0 || sizes.is_empty() {
+            return;
+        }
+        // 按每页的实际显示高度累加，找出与视口相交的页（多取一页做预渲染）。
+        let mut y = PAGE_GAP;
+        let mut first = usize::MAX;
+        let mut last = 0_usize;
+        for (index, page) in sizes.iter().enumerate() {
+            let (_, height) = page_display_size(zoom, *page);
+            let page_top = y;
+            let page_bottom = y + height;
+            if page_bottom >= top - view && page_top <= top + view * 2.0 {
+                if first == usize::MAX {
+                    first = index;
+                }
+                last = index;
+            }
+            y = page_bottom + PAGE_GAP;
+        }
+        if first != usize::MAX {
+            let mut reader = reader;
+            reader.render_pages(first.saturating_sub(1), last + 1);
+        }
+    });
+
     rsx! {
         div {
             class: "stage",
-            onscroll: move |_| {
-                if !(reader.continuous)() {
-                    return;
-                }
-                let sizes = (reader.page_sizes)();
-                let zoom = (reader.zoom)();
-                spawn(async move {
-                    let mut eval = document::eval(
-                        r#"const stage = document.querySelector('.stage');
-    if (!stage) { dioxus.send(''); } else { dioxus.send(`${stage.scrollTop} ${stage.clientHeight}`); }"#,
-                    );
-                    let Ok(text) = eval.recv::<String>().await else {
-                        return;
-                    };
-                    let mut parts = text.split_whitespace();
-                    let (Some(scroll), Some(view)) = (parts.next(), parts.next()) else {
-                        return;
-                    };
-                    let (Ok(scroll), Ok(view)) = (scroll.parse::<f64>(), view.parse::<f64>())
-                    else {
-                        return;
-                    };
-                    if view <= 0.0 {
-                        return;
-                    }
-                    // 按每页的实际显示高度累加，找出与视口相交的页（多取一页做预渲染）。
-                    let mut y = PAGE_GAP;
-                    let mut first = usize::MAX;
-                    let mut last = 0_usize;
-                    for (index, page) in sizes.iter().enumerate() {
-                        let (_, height) = page_display_size(zoom, *page);
-                        let top = y;
-                        let bottom = y + height;
-                        if bottom >= scroll - view && top <= scroll + view * 2.0 {
-                            if first == usize::MAX {
-                                first = index;
-                            }
-                            last = index;
-                        }
-                        y = bottom + PAGE_GAP;
-                    }
-                    if first != usize::MAX {
-                        let mut reader = reader;
-                        reader.render_pages(first.saturating_sub(1), last + 1);
-                    }
-                });
-            },
             if let Some(error) = error {
                 div { class: "stage-card",
                     div { class: "stage-card-title", "这一页没能显示" }
@@ -214,146 +399,190 @@ pub fn PageStage(props: PageStageProps) -> Element {
                         }
                     }
                 }
-            } else if loading {
+            } else if loading && !tiles_on {
                 div { class: "stage-message", "正在渲染…" }
-            } else if continuous && !page_urls.is_empty() {
+            } else if continuous && count > 0 {
                 div { class: "page-column",
-                    for (index, page_url) in page_urls.iter().enumerate() {
+                    for index in 0..count {
                         {
+                            let page = page_sizes
+                                .get(index)
+                                .copied()
+                                .filter(|(width, height)| *width > 0.0 && *height > 0.0)
+                                .unwrap_or((210.0, 297.0));
                             let (width, height) = stack_sizes
                                 .get(index)
                                 .copied()
-                                .unwrap_or((display.0, display.1));
+                                .unwrap_or_else(|| page_display_size(zoom, page));
                             let style = format!("width:{width:.1}px;height:{height:.1}px;");
+                            let page_url = page_urls.get(index).cloned().flatten();
+                            let specs = match &tile_ctx {
+                                Some(ctx) if measured => {
+                                    let left = STAGE_PAD + ((available - width) / 2.0).max(0.0);
+                                    page_tiles(
+                                        ctx,
+                                        index,
+                                        page,
+                                        (width, height),
+                                        tops.get(index).copied().unwrap_or(0.0),
+                                        left,
+                                    )
+                                }
+                                _ => Vec::new(),
+                            };
+                            let class = if tiles_on {
+                                "page-wrap page-stack tiled"
+                            } else if page_url.is_some() {
+                                "page-wrap page-stack"
+                            } else {
+                                "page-placeholder"
+                            };
                             rsx! {
-                                if let Some(url) = page_url {
-                                    div {
-                                        class: "page-wrap page-stack",
-                                        key: "{index}",
-                                        id: "ofd-page-{index}",
-                                        style: "{style}",
+                                div {
+                                    key: "{index}",
+                                    id: "ofd-page-{index}",
+                                    class: "{class}",
+                                    style: "{style}",
+                                    onpointerdown: move |_| {
+                                        let mut reader = reader;
+                                        if (reader.current_page)() != index {
+                                            reader.go_to(index);
+                                        }
+                                    },
+                                    if tiles_on {
+                                        for spec in specs.iter() {
+                                            img {
+                                                key: "{spec.key}",
+                                                class: "page-tile",
+                                                src: "{spec.url}",
+                                                style: spec.style(),
+                                                alt: "",
+                                                draggable: "false",
+                                            }
+                                        }
+                                    } else if let Some(url) = page_url {
                                         img {
                                             class: "page",
                                             src: "{url}",
                                             alt: "document page",
                                             draggable: "false",
-                                            onpointerdown: move |_| {
-                                                let mut reader = reader;
-                                                if (reader.current_page)() != index {
-                                                    reader.go_to(index);
-                                                }
-                                            },
                                         }
-                                    }
-                                } else {
-                                    // 还没渲染的页：按同一比例占位，滚动时再懒加载。
-                                    div {
-                                        key: "{index}",
-                                        id: "ofd-page-{index}",
-                                        class: "page-placeholder",
-                                        style: "{style}",
                                     }
                                 }
                             }
                         }
                     }
                 }
-            } else if let Some(url) = url {
-                div { class: "page-wrap",
+            } else if count > 0 {
+                div {
+                    class: if tiles_on { "page-wrap tiled" } else { "page-wrap" },
                     style: "{page_style}",
-                    img {
-                        class: "page",
-                        src: "{url}",
-                        alt: "document page",
-                        draggable: "false",
-                        onpointerdown: move |event| {
-                            let point = event.data.element_coordinates();
-                            let Some((x, y)) = to_page(point.x, point.y) else {
-                                return;
+                    onpointerdown: move |event| {
+                        let point = event.data.element_coordinates();
+                        let Some((x, y)) = to_page(point.x, point.y) else {
+                            return;
+                        };
+                        let mut reader = reader;
+                        if let Ok(Some(position)) = reader.hit_test(current, x, y) {
+                            let state = Drag {
+                                anchor: position,
+                                focus: position,
                             };
-                            let mut reader = reader;
-                            if let Ok(Some(position)) = reader.hit_test(current, x, y) {
-                                let state = Drag {
-                                    anchor: position,
-                                    focus: position,
-                                };
-                                drag.set(Some(state));
-                                update_selection(state);
-                            }
-                        },
-                        onpointermove: move |event| {
-                            let Some(state) = drag() else {
-                                return;
+                            drag.set(Some(state));
+                            update_selection(state);
+                        }
+                    },
+                    onpointermove: move |event| {
+                        let Some(state) = drag() else {
+                            return;
+                        };
+                        let point = event.data.element_coordinates();
+                        let mut reader = reader;
+                        let (width, height) = display;
+                        // 拖出图片上下边界：翻到相邻页并继续选择（跨页拖拽）。
+                        if (point.y < 0.0 || point.y > height) && width > 0.0 {
+                            let index = (reader.current_page)();
+                            let count = (reader.page_count)();
+                            let target = if point.y < 0.0 {
+                                index.checked_sub(1)
+                            } else if index + 1 < count {
+                                Some(index + 1)
+                            } else {
+                                None
                             };
-                            let point = event.data.element_coordinates();
-                            let mut reader = reader;
-                            let (width, height) = display;
-                            // 拖出图片上下边界：翻到相邻页并继续选择（跨页拖拽）。
-                            if (point.y < 0.0 || point.y > height) && width > 0.0 {
-                                let index = (reader.current_page)();
-                                let count = (reader.page_count)();
-                                let target = if point.y < 0.0 {
-                                    index.checked_sub(1)
-                                } else if index + 1 < count {
-                                    Some(index + 1)
+                            if let Some(target) = target {
+                                reader.go_to(target);
+                                let (page_width, page_height) = (reader.page_size)();
+                                let x = (point.x / width * page_width)
+                                    .clamp(0.0, (page_width - 0.1).max(0.0));
+                                let y = if point.y < 0.0 {
+                                    (page_height - 1.0).max(0.0)
                                 } else {
-                                    None
+                                    0.0
                                 };
-                                if let Some(target) = target {
-                                    reader.go_to(target);
-                                    let (page_width, page_height) = (reader.page_size)();
-                                    let x = (point.x / width * page_width)
-                                        .clamp(0.0, (page_width - 0.1).max(0.0));
-                                    let y = if point.y < 0.0 {
-                                        (page_height - 1.0).max(0.0)
-                                    } else {
-                                        0.0
-                                    };
-                                    if let Ok(Some(focus)) = reader.hit_test(target, x, y) {
-                                        let next = Drag { focus, ..state };
-                                        drag.set(Some(next));
-                                        if let Ok(text) =
-                                            reader.selection_text_between(next.anchor, next.focus)
-                                        {
-                                            reader.selected_text.set(Some(text));
-                                        }
-                                        if let Ok(pages) =
-                                            reader.selection_rects_between(next.anchor, next.focus)
-                                        {
-                                            let rects = pages
-                                                .into_iter()
-                                                .find(|(page, _)| *page == target)
-                                                .map(|(_, rects)| rects)
-                                                .unwrap_or_default();
-                                            reader.selection_rects.set(rects);
-                                        }
+                                if let Ok(Some(focus)) = reader.hit_test(target, x, y) {
+                                    let next = Drag { focus, ..state };
+                                    drag.set(Some(next));
+                                    if let Ok(text) =
+                                        reader.selection_text_between(next.anchor, next.focus)
+                                    {
+                                        reader.selected_text.set(Some(text));
                                     }
-                                    return;
+                                    if let Ok(pages) =
+                                        reader.selection_rects_between(next.anchor, next.focus)
+                                    {
+                                        let rects = pages
+                                            .into_iter()
+                                            .find(|(page, _)| *page == target)
+                                            .map(|(_, rects)| rects)
+                                            .unwrap_or_default();
+                                        reader.selection_rects.set(rects);
+                                    }
                                 }
-                            }
-                            // 靠近视口上下边缘时自动滚动页面容器。
-                            if point.y < 24.0 || point.y > height - 24.0 {
-                                let dy = if point.y < 24.0 { -80.0 } else { 80.0 };
-                                spawn(async move {
-                                    let _ = document::eval(&format!(
-                                        "const el = document.querySelector('.stage'); if (el) el.scrollTop += {dy};"
-                                    ))
-                                    .await;
-                                });
-                            }
-                            let Some((x, y)) = to_page(point.x, point.y) else {
                                 return;
-                            };
-                            let page = (reader.current_page)();
-                            let Ok(Some(focus)) = reader.hit_test(page, x, y) else {
-                                return;
-                            };
-                            let next = Drag { focus, ..state };
-                            drag.set(Some(next));
-                            update_selection(next);
-                        },
-                        onpointerup: move |_| drag.set(None),
-                        onpointerleave: move |_| drag.set(None),
+                            }
+                        }
+                        // 靠近视口上下边缘时自动滚动页面容器。
+                        if point.y < 24.0 || point.y > height - 24.0 {
+                            let dy = if point.y < 24.0 { -80.0 } else { 80.0 };
+                            spawn(async move {
+                                let _ = document::eval(&format!(
+                                    "const el = document.querySelector('.stage'); if (el) el.scrollTop += {dy};"
+                                ))
+                                .await;
+                            });
+                        }
+                        let Some((x, y)) = to_page(point.x, point.y) else {
+                            return;
+                        };
+                        let page = (reader.current_page)();
+                        let Ok(Some(focus)) = reader.hit_test(page, x, y) else {
+                            return;
+                        };
+                        let next = Drag { focus, ..state };
+                        drag.set(Some(next));
+                        update_selection(next);
+                    },
+                    onpointerup: move |_| drag.set(None),
+                    onpointerleave: move |_| drag.set(None),
+                    if tiles_on {
+                        for spec in single_tiles.iter() {
+                            img {
+                                key: "{spec.key}",
+                                class: "page-tile",
+                                src: "{spec.url}",
+                                style: spec.style(),
+                                alt: "",
+                                draggable: "false",
+                            }
+                        }
+                    } else if let Some(url) = url {
+                        img {
+                            class: "page",
+                            src: "{url}",
+                            alt: "document page",
+                            draggable: "false",
+                        }
                     }
                     if !highlights.is_empty() && page_size.0 > 0.0 && page_size.1 > 0.0 {
                         div { class: "page-highlights",
@@ -379,5 +608,86 @@ pub fn PageStage(props: PageStageProps) -> Element {
                 div { class: "stage-message", "打开一个 OFD 或 PDF 文件开始阅读" }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx<'a>(base: &'a str) -> TileContext<'a> {
+        TileContext {
+            scroll_left: 0.0,
+            scroll_top: 0.0,
+            client: (800.0, 600.0),
+            dpr: 1.0,
+            dpi: 96,
+            base,
+            generation: 3,
+        }
+    }
+
+    #[test]
+    fn tiles_cover_the_visible_part_of_a_page() {
+        // A4 在 96 DPI 下是 794×1123 设备像素，视口只露出左上 800×600。
+        let tiles = page_tiles(&ctx("ofdbox://tile"), 0, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
+        // 512 一列/一行 → 2 列 × 2 行（预取边距让第二行也进来）。
+        assert_eq!(tiles.len(), 4, "{tiles:?}");
+        assert_eq!(tiles[0].key, "0/96/0/0");
+        assert_eq!(tiles[0].url, "ofdbox://tile/0/96/0/0.png?g=3");
+        assert_eq!((tiles[0].left, tiles[0].top), (0.0, 0.0));
+        assert_eq!((tiles[0].width, tiles[0].height), (512.0, 512.0));
+        // 最后一列的 tile 贴着页面右边缘，宽度是余量。
+        let last = tiles.iter().find(|tile| tile.key == "0/96/1/0").expect("第二列");
+        assert_eq!(last.left, 512.0);
+        assert_eq!(last.width, 282.0);
+    }
+
+    #[test]
+    fn offscreen_page_has_no_tiles() {
+        let tiles = page_tiles(
+            &ctx("ofdbox://tile"),
+            0,
+            (210.0, 297.0),
+            (794.0, 1123.0),
+            4000.0,
+            0.0,
+        );
+        assert!(tiles.is_empty());
+    }
+
+    #[test]
+    fn dpr_scales_tile_positions_and_urls() {
+        let mut ctx = ctx("http://ofdbox.localhost/tile");
+        ctx.dpr = 2.0;
+        ctx.dpi = 192;
+        let tiles = page_tiles(&ctx, 1, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
+        let first = &tiles[0];
+        assert_eq!(first.url, "http://ofdbox.localhost/tile/1/192/0/0.png?g=3");
+        // 设备像素 512 / dpr 2 = 256 CSS px。
+        assert_eq!((first.width, first.height), (256.0, 256.0));
+        let second = tiles.iter().find(|tile| tile.key == "1/192/1/0").expect("第二列");
+        assert_eq!(second.left, 256.0);
+    }
+
+    #[test]
+    fn scroll_limits_tiles_to_the_visible_band() {
+        let mut ctx = ctx("ofdbox://tile");
+        // 纵向滚到第 3 行附近：只应包含后面的行，不应从第 0 行开始。
+        // 回归用例：滚动量曾经被当成 (top, left) 传入，纵向一滚动整页就没有 tile。
+        ctx.scroll_top = 1024.0;
+        let tiles = page_tiles(&ctx, 0, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
+        assert!(tiles.iter().any(|tile| tile.key == "0/96/0/2"), "{tiles:?}");
+        assert!(!tiles.iter().any(|tile| tile.key == "0/96/0/0"), "{tiles:?}");
+    }
+
+    #[test]
+    fn horizontal_scroll_past_the_page_has_no_tiles() {
+        // 横向滚过页面（含预取边距）后不应再取图；纵向滚动则仍要取（见上一个用例）。
+        let mut ctx = ctx("ofdbox://tile");
+        ctx.scroll_left = 5000.0;
+        ctx.scroll_top = 0.0;
+        let tiles = page_tiles(&ctx, 0, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
+        assert!(tiles.is_empty(), "{tiles:?}");
     }
 }

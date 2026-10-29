@@ -11,3 +11,5 @@ description = "OFDBox Reader 的共享 Dioxus 组件与状态"
 [dependencies]
 dioxus = { workspace = true, features = ["lib"] }
 ofdbox-reader-core.workspace = true
+# tile 网格换算（tile_range / tile_size / dpi_bucket）与 URL 生成，避免在 UI 里再抄一份。
+ofdbox-reader-view.workspace = true

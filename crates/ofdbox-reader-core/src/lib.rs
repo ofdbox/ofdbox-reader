@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
+use ofdbox_folio::fonts::SystemFonts;
 use ofdbox_folio::ir::{
     Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Point, Selection, Size,
 };
@@ -255,6 +256,11 @@ struct FontState {
     fonts: HashMap<String, Arc<[u8]>>,
     policy: FontMatchPolicy,
     fallback: Option<Arc<[u8]>>,
+    /// 按需解析系统字体。
+    ///
+    /// 只做「族名 → 字体文件」的映射并按需读取，不会像 fontdb 那样把整机字体
+    /// 都扫一遍；内嵌字体的文档根本不会走到这里，缺字体的文档才真正读文件。
+    system: Option<SystemFonts>,
 }
 
 impl SharedFontProvider {
@@ -264,6 +270,10 @@ impl SharedFontProvider {
                 fonts: HashMap::new(),
                 policy: FontMatchPolicy::default(),
                 fallback: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                system: Some(SystemFonts::new()),
+                #[cfg(target_arch = "wasm32")]
+                system: None,
             })),
         }
     }
@@ -289,13 +299,21 @@ impl SharedFontProvider {
 
 impl FontProvider for SharedFontProvider {
     fn load(&mut self, request: &FontRequest<'_>) -> Result<Option<Arc<[u8]>>, FontError> {
-        let state = self
+        let mut state = self
             .state
             .lock()
             .map_err(|_| FontError::new("字体状态锁失效"))?;
+        // 1. 外部注入的字体（Web 端的本机字体、手动加载的字体）。
         if let Some(bytes) = lookup_local_font(&state.fonts, request, &state.policy) {
             return Ok(Some(bytes));
         }
+        // 2. 系统字体：只读文档真正用到的那个文件。
+        if let Some(system) = state.system.as_mut()
+            && let Some(bytes) = system.load(request)?
+        {
+            return Ok(Some(bytes));
+        }
+        // 3. 显式设置的最终兜底字体。
         Ok(state.fallback.clone())
     }
 }
@@ -361,11 +379,22 @@ impl ReaderDocument {
 
     /// 注入本机字体。`names` 用换行分隔 family/fullName/postscriptName。
     pub fn set_local_fonts(&mut self, fonts: Vec<(String, Vec<u8>)>) {
+        self.set_local_fonts_shared(
+            fonts
+                .into_iter()
+                .map(|(names, bytes)| (names, Arc::from(bytes)))
+                .collect(),
+        );
+    }
+
+    /// 注入本机字体（共享字节）。
+    ///
+    /// 桌面端同时存在「文本会话」和「tile 显示核心」两份文档，字体字节用
+    /// [`Arc`] 共享后只占一份内存，不必为了两边都能渲染而复制整套 CJK 字体。
+    pub fn set_local_fonts_shared(&mut self, fonts: Vec<(String, Arc<[u8]>)>) {
         let mut map = HashMap::new();
 
         for (names, bytes) in fonts {
-            let bytes: Arc<[u8]> = Arc::from(bytes);
-
             for name in names
                 .split('\n')
                 .map(str::trim)
@@ -397,7 +426,12 @@ impl ReaderDocument {
 
     /// 设置最终兜底字体。仅在文字带有 Unicode 信息时使用。
     pub fn set_fallback_font(&mut self, bytes: Vec<u8>) {
-        self.fonts.set_fallback(Some(Arc::from(bytes)));
+        self.set_fallback_font_shared(Arc::from(bytes));
+    }
+
+    /// 设置最终兜底字体（共享字节）。
+    pub fn set_fallback_font_shared(&mut self, bytes: Arc<[u8]>) {
+        self.fonts.set_fallback(Some(bytes));
         self.text.clear_cache();
         self.missing_fonts = false;
     }
@@ -407,6 +441,20 @@ impl ReaderDocument {
         self.fonts.set_fallback(None);
         self.text.clear_cache();
         self.missing_fonts = false;
+    }
+
+    /// 释放已解析的页面内容。
+    ///
+    /// 图片型文档（扫描件、报纸）单页解码结果可达几十 MB；生成缩略图会把每页
+    /// 内容都读进缓存，不主动释放的话「打开一个 8 页文档」就能占几百 MB。
+    /// 之后需要时（命中测试、渲染、搜索）会按需重新解析。
+    pub fn clear_page_cache(&mut self) {
+        self.text.clear_cache();
+    }
+
+    /// 释放渲染器的图片/字体缓存（默认上限 64 MB，只影响后续渲染速度）。
+    pub fn clear_render_caches(&mut self) {
+        self.renderer.clear_caches();
     }
 
     /// 页面数量。
@@ -666,6 +714,20 @@ impl Default for ReaderSession {
 }
 
 impl ReaderSession {
+    /// 释放已解析的页面内容（图片型文档单页可达几十 MB）。
+    pub fn clear_page_cache(&mut self) {
+        if let Some(document) = self.document.as_mut() {
+            document.clear_page_cache();
+        }
+    }
+
+    /// 释放渲染器缓存（图片解码结果与字体，默认上限 64 MB）。
+    pub fn clear_render_caches(&mut self) {
+        if let Some(document) = self.document.as_mut() {
+            document.clear_render_caches();
+        }
+    }
+
     /// 打开文档，返回页数。
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, ReaderError> {
         self.open_bytes_with_password(bytes, None)
@@ -871,6 +933,16 @@ impl ReaderSession {
         Ok(())
     }
 
+    /// 注入本机字体（共享字节，桌面端两份文档共用同一份字体数据）。
+    pub fn set_local_fonts_shared(
+        &mut self,
+        fonts: Vec<(String, Arc<[u8]>)>,
+    ) -> Result<(), ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.set_local_fonts_shared(fonts);
+        Ok(())
+    }
+
     pub fn set_font_policy(&mut self, policy: FontMatchPolicy) {
         self.font_policy = policy.clone();
         if let Some(document) = self.document.as_mut() {
@@ -883,8 +955,13 @@ impl ReaderSession {
     }
 
     pub fn set_fallback_font(&mut self, bytes: Vec<u8>) -> Result<(), ReaderError> {
+        self.set_fallback_font_shared(Arc::from(bytes))
+    }
+
+    /// 设置最终兜底字体（共享字节）。
+    pub fn set_fallback_font_shared(&mut self, bytes: Arc<[u8]>) -> Result<(), ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
-        document.set_fallback_font(bytes);
+        document.set_fallback_font_shared(bytes);
         Ok(())
     }
 
@@ -937,6 +1014,11 @@ mod tests {
         };
         assert!(provider.load(&request).expect("alias").is_some());
 
+        // 关闭系统字体解析：否则未知字体族会被系统里的通用 CJK 字体接住，
+        // 这里要单独验证「注入字体 → 系统字体 → 兜底」的最后一级。
+        if let Ok(mut state) = provider.state.lock() {
+            state.system = None;
+        }
         provider.set_fallback(Some(Arc::from(&b"fallback"[..])));
         let request = FontRequest {
             family_name: Some("UnknownFont"),

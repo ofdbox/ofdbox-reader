@@ -425,6 +425,15 @@ impl ViewCore {
         self.prev = None;
     }
 
+    /// 直接设置内容代数。
+    ///
+    /// 桌面端每装载一份文档都会换一个新的代数区间，这样不同文档的 tile URL
+    /// 不会在浏览器缓存里撞车（`?g=` 相同会被当成同一张图直接复用）。
+    pub fn set_generation(&mut self, generation: u64) {
+        self.generation = generation;
+        self.prev = None;
+    }
+
     /// 当前渲染 DPI（精确值）。
     pub fn dpi(&self) -> f64 {
         dpi_for_zoom(self.zoom, self.dpr)

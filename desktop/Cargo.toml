@@ -14,7 +14,10 @@ path = "src/main.rs"
 
 [dependencies]
 dioxus = { workspace = true, features = ["lib", "desktop", "launch", "logger"] }
-fontdb = "0.24"
 ofdbox-reader-ui.workspace = true
 ofdbox-reader-view.workspace = true
 rfd.workspace = true
+
+[dev-dependencies]
+# 测试里现场生成一份最小 OFD，避免依赖外部样例文件。
+ofdbox-folio.workspace = true
