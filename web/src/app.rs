@@ -227,7 +227,16 @@ fn load_local_fonts(
         let count = fonts.len();
         let fallback = select_fallback(&fonts, &policy);
         let cache_bytes = fallback.clone();
-        reader.load_local_fonts_with_fallback(fonts, fallback);
+        // 字体字节转成 Arc：文本会话和 web tile 显示核心共用同一份。
+        let shared: Vec<(String, std::sync::Arc<[u8]>)> = fonts
+            .into_iter()
+            .map(|(names, bytes)| (names, std::sync::Arc::from(bytes)))
+            .collect();
+        let fallback: Option<std::sync::Arc<[u8]>> = fallback.map(std::sync::Arc::from);
+        reader.load_local_fonts_with_fallback_shared(shared.clone(), fallback.clone());
+        ofdbox_reader_ui::web_tiles::set_fonts(shared, fallback);
+        reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
+        reader.bump_tile_blobs();
         prompt.set(false);
         status.set(Some(format!("已加载 {count} 个本机字体")));
         if let Some(bytes) = cache_bytes {
@@ -261,7 +270,12 @@ static CACHED_FALLBACK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 fn apply_cached_fallback(reader: &mut ReaderHandle) {
     if let Some(bytes) = CACHED_FALLBACK.lock().expect("fallback cache").as_ref() {
-        reader.load_local_fonts_with_fallback(Vec::new(), Some(bytes.clone()));
+        let fallback = std::sync::Arc::<[u8]>::from(bytes.clone());
+        reader.load_local_fonts_with_fallback_shared(Vec::new(), Some(fallback.clone()));
+        // 显示核心（web tile）也要用同一份兜底字体。
+        ofdbox_reader_ui::web_tiles::set_fonts(Vec::new(), Some(fallback));
+        reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
+        reader.bump_tile_blobs();
     }
 }
 
@@ -277,8 +291,24 @@ fn open_loaded_document(
     let mut status = font_status;
     status.set(None);
 
+    // 先给显示核心装一份文档：Web 端没有自定义协议，tile 由 wasm 侧光栅化成 blob。
+    match ofdbox_reader_ui::web_tiles::install(bytes.clone()) {
+        Ok(generation) => {
+            reader.set_web_tiles(true);
+            reader.set_tile_generation(generation);
+            reader.bump_tile_blobs();
+        }
+        Err(error) => {
+            log::debug!("web tiles: 装载失败，退回整页渲染: {error}");
+            reader.set_web_tiles(false);
+        }
+    }
+
     reader.open_bytes(name, bytes);
-    let needs_local_fonts = reader.has_missing_fonts();
+    // tile 模式下文本会话不整页渲染，`has_missing_fonts` 不会更新，缺字体要看
+    // 显示核心构建出来的页面诊断（wasm 上没有系统字体兜底）。
+    let needs_local_fonts =
+        reader.has_missing_fonts() || ofdbox_reader_ui::web_tiles::needs_fonts(0);
     apply_cached_fallback(&mut reader);
     if needs_local_fonts {
         load_local_fonts(reader, font_status, font_prompt);

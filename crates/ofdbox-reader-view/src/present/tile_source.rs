@@ -134,6 +134,23 @@ impl TileSource {
         self.core.set_generation(generation);
     }
 
+    /// 构建某一页，返回它是否缺字体。
+    ///
+    /// wasm 端没有系统字体兜底（`SharedFontProvider` 在 wasm 上不启用系统解析），
+    /// Web 端据此提示用户加载本机字体。
+    pub fn page_needs_fonts(&mut self, page: usize) -> bool {
+        let Ok(page) = self.core.page(page) else {
+            return false;
+        };
+        page.content.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic.code,
+                ofdbox_folio::ir::DiagnosticCode::Font
+                    | ofdbox_folio::ir::DiagnosticCode::MissingFont
+            )
+        })
+    }
+
     /// 生成帧：补齐计划中缺失的 tile，并把新光栅化的区域加入脏区。
     pub fn plan_frame(&mut self) -> Result<RenderedFrame, TileSourceError> {
         let mut plan = self.core.plan();

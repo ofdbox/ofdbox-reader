@@ -43,9 +43,11 @@ const TILE_PREFETCH: f64 = 256.0;
 /// 一块 tile 在页面框里的位置（CSS px，相对页面左上角）。
 #[derive(Clone, PartialEq, Debug)]
 struct TileSpec {
-    /// Dioxus 列表 key（页/DPI/列/行）。
+    /// 缓存键（页/DPI/列/行）。
+    tile: TileKey,
+    /// Dioxus 列表 key。
     key: String,
-    /// tile URL。
+    /// tile URL；Web 端 blob 还没就绪时为空（该 tile 先不渲染）。
     url: String,
     /// 左边距。
     left: f64,
@@ -73,6 +75,14 @@ impl TileSpec {
     }
 }
 
+/// tile URL 的来源。
+enum TileUrlSource<'a> {
+    /// 桌面端：自定义协议（Windows 上是 `http://ofdbox.localhost/tile`）。
+    Http(&'a str),
+    /// Web 端：wasm 侧光栅化后的 blob URL。
+    Blob,
+}
+
 /// 一次 tile 计算的公共参数。
 struct TileContext<'a> {
     /// 水平滚动量（CSS px）。
@@ -85,10 +95,96 @@ struct TileContext<'a> {
     dpr: f64,
     /// 渲染 DPI（已量化成整数桶）。
     dpi: u32,
-    /// tile URL 前缀。
-    base: &'a str,
+    /// tile URL 来源。
+    url_source: TileUrlSource<'a>,
     /// 内容代数。
     generation: u64,
+}
+
+/// 一页在滚动内容里的位置与显示尺寸。
+#[derive(Clone, Copy, Debug)]
+struct PageBox {
+    /// 页索引。
+    page: usize,
+    /// 页面尺寸（毫米）。
+    mm: (f64, f64),
+    /// 显示尺寸（CSS px）。
+    size: (f64, f64),
+    /// 上边界（滚动内容坐标，CSS px）。
+    top: f64,
+    /// 左边界（滚动内容坐标，CSS px）。
+    left: f64,
+}
+
+/// 计算当前视图下每页的位置；单页视图只返回当前页。
+fn page_boxes(
+    page_sizes: &[(f64, f64)],
+    zoom: f64,
+    client: (f64, f64),
+    continuous: bool,
+    current: usize,
+    page_size: (f64, f64),
+    display: (f64, f64),
+) -> Vec<PageBox> {
+    let available = (client.0 - 2.0 * STAGE_PAD).max(0.0);
+    if continuous {
+        let mut boxes = Vec::with_capacity(page_sizes.len());
+        let mut top = STAGE_PAD + COLUMN_PAD;
+        for (index, page) in page_sizes.iter().copied().enumerate() {
+            let size = page_display_size(zoom, page);
+            let left = STAGE_PAD + ((available - size.0) / 2.0).max(0.0);
+            boxes.push(PageBox {
+                page: index,
+                mm: page,
+                size,
+                top,
+                left,
+            });
+            top += size.1 + PAGE_GAP;
+        }
+        boxes
+    } else {
+        let left = STAGE_PAD + ((available - display.0) / 2.0).max(0.0);
+        vec![PageBox {
+            page: current,
+            mm: page_size,
+            size: display,
+            top: STAGE_PAD,
+            left,
+        }]
+    }
+}
+
+/// 计算一页与「视口 + 预取边距」相交的 tile 网格。
+///
+/// 返回 `(页面设备像素尺寸, (col0, col1, row0, row1))`；与视口不相交时返回 `None`。
+fn page_tile_grid(
+    ctx: &TileContext<'_>,
+    page_mm: (f64, f64),
+    page_css: (f64, f64),
+    page_top: f64,
+    page_left: f64,
+) -> Option<((u32, u32), (u32, u32, u32, u32))> {
+    if page_css.0 <= 0.0 || page_css.1 <= 0.0 || ctx.dpr <= 0.0 {
+        return None;
+    }
+
+    // 视口在页面局部坐标里的范围，再往外扩一圈预取边距。
+    let x0 = ctx.scroll_left - page_left - TILE_PREFETCH;
+    let x1 = ctx.scroll_left + ctx.client.0 - page_left + TILE_PREFETCH;
+    let y0 = ctx.scroll_top - page_top - TILE_PREFETCH;
+    let y1 = ctx.scroll_top + ctx.client.1 - page_top + TILE_PREFETCH;
+    if x1 <= 0.0 || y1 <= 0.0 || x0 >= page_css.0 || y0 >= page_css.1 {
+        return None;
+    }
+
+    let device = page_device_size(page_mm, f64::from(ctx.dpi));
+    let px0 = (x0.max(0.0) * ctx.dpr).floor().max(0.0) as u32;
+    let py0 = (y0.max(0.0) * ctx.dpr).floor().max(0.0) as u32;
+    let px1 = (x1.min(page_css.0) * ctx.dpr).ceil().max(0.0) as u32;
+    let py1 = (y1.min(page_css.1) * ctx.dpr).ceil().max(0.0) as u32;
+    let range = tile_range(device, (px0, py0, px1, py1))?;
+    Some((device, range))
 }
 
 /// 计算一页当前需要加载的 tile。
@@ -103,25 +199,9 @@ fn page_tiles(
     page_top: f64,
     page_left: f64,
 ) -> Vec<TileSpec> {
-    if page_css.0 <= 0.0 || page_css.1 <= 0.0 || ctx.dpr <= 0.0 {
-        return Vec::new();
-    }
-
-    // 视口在页面局部坐标里的范围，再往外扩一圈预取边距。
-    let x0 = ctx.scroll_left - page_left - TILE_PREFETCH;
-    let x1 = ctx.scroll_left + ctx.client.0 - page_left + TILE_PREFETCH;
-    let y0 = ctx.scroll_top - page_top - TILE_PREFETCH;
-    let y1 = ctx.scroll_top + ctx.client.1 - page_top + TILE_PREFETCH;
-    if x1 <= 0.0 || y1 <= 0.0 || x0 >= page_css.0 || y0 >= page_css.1 {
-        return Vec::new();
-    }
-
-    let device = page_device_size(page_mm, f64::from(ctx.dpi));
-    let px0 = (x0.max(0.0) * ctx.dpr).floor().max(0.0) as u32;
-    let py0 = (y0.max(0.0) * ctx.dpr).floor().max(0.0) as u32;
-    let px1 = (x1.min(page_css.0) * ctx.dpr).ceil().max(0.0) as u32;
-    let py1 = (y1.min(page_css.1) * ctx.dpr).ceil().max(0.0) as u32;
-    let Some((col0, col1, row0, row1)) = tile_range(device, (px0, py0, px1, py1)) else {
+    let Some((device, (col0, col1, row0, row1))) =
+        page_tile_grid(ctx, page_mm, page_css, page_top, page_left)
+    else {
         return Vec::new();
     };
 
@@ -129,10 +209,19 @@ fn page_tiles(
     for row in row0..=row1 {
         for col in col0..=col1 {
             let (width, height) = tile_size(device, col, row);
-            let key = TileKey::new(page, ctx.dpi, col, row);
+            let tile = TileKey::new(page, ctx.dpi, col, row);
+            let url = match ctx.url_source {
+                TileUrlSource::Http(base) => tile_uri_at(base, &tile, ctx.generation),
+                // blob 还没光栅化好时先跳过，等就绪后的重绘再补上。
+                TileUrlSource::Blob => match crate::web_tiles::url(&tile) {
+                    Some(url) => url,
+                    None => continue,
+                },
+            };
             tiles.push(TileSpec {
+                tile,
                 key: format!("{page}/{}/{col}/{row}", ctx.dpi),
-                url: tile_uri_at(ctx.base, &key, ctx.generation),
+                url,
                 left: f64::from(col * TILE_PX) / ctx.dpr,
                 top: f64::from(row * TILE_PX) / ctx.dpr,
                 width: f64::from(width) / ctx.dpr,
@@ -141,6 +230,46 @@ fn page_tiles(
         }
     }
     tiles
+}
+
+/// Web 端：把当前可见的 tile 交给 wasm 侧光栅化。
+///
+/// 返回是否新产生了 blob（调用方据此触发重绘）。
+fn ensure_web_tiles(ctx: &TileContext<'_>, boxes: &[PageBox]) -> bool {
+    if !matches!(ctx.url_source, TileUrlSource::Blob) {
+        return false;
+    }
+    // 注意：不能从 `page_tiles` 取 key —— blob 模式下它只返回已经有 URL 的 tile。
+    let mut keys = Vec::new();
+    for page in boxes {
+        let Some((_, (col0, col1, row0, row1))) =
+            page_tile_grid(ctx, page.mm, page.size, page.top, page.left)
+        else {
+            continue;
+        };
+        for row in row0..=row1 {
+            for col in col0..=col1 {
+                keys.push(TileKey::new(page.page, ctx.dpi, col, row));
+            }
+        }
+    }
+    if keys.is_empty() {
+        return false;
+    }
+    crate::web_tiles::ensure(&keys, ctx.generation)
+}
+
+/// 当前页尺寸（毫米）：优先用渲染结果，拿不到时退回页尺寸表。
+fn effective_page_size(reader: ReaderHandle, current: usize) -> (f64, f64) {
+    let (width, height) = (reader.page_size)();
+    if width > 0.0 && height > 0.0 {
+        return (width, height);
+    }
+    (reader.page_sizes)()
+        .get(current)
+        .copied()
+        .filter(|(width, height)| *width > 0.0 && *height > 0.0)
+        .unwrap_or((210.0, 297.0))
 }
 
 /// 测量页面区的可用尺寸与设备像素比，并在窗口尺寸变化时持续更新。
@@ -238,17 +367,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
 
     let count = (reader.page_count)();
     let current = (reader.current_page)();
-    let page_size = {
-        let (width, height) = (reader.page_size)();
-        if width > 0.0 && height > 0.0 {
-            (width, height)
-        } else {
-            (reader.page_sizes)()
-                .get(current)
-                .copied()
-                .unwrap_or((210.0, 297.0))
-        }
-    };
+    let page_size = effective_page_size(reader, current);
     let highlights = (reader.selection_rects)();
     let zoom = (reader.zoom)();
     let stage = (reader.stage_size)();
@@ -269,53 +388,40 @@ pub fn PageStage(props: PageStageProps) -> Element {
 
     // 视口尺寸含 `.stage` 的内边距：滚动量是从内边距外沿算起的。
     let client = (stage.0 + 2.0 * STAGE_PAD, stage.1 + 2.0 * STAGE_PAD);
-    let available = (client.0 - 2.0 * STAGE_PAD).max(0.0);
 
-    // tile 渲染：桌面端提供 URL 前缀，且设备像素比已测量。
+    // tile 渲染：桌面端走自定义协议，Web 端走 wasm 侧 blob。
     let tile_base = (reader.tile_base)();
+    let web_tiles_on = (reader.web_tiles)();
     let generation = (reader.tile_generation)();
-    let tiles_on = tile_base.is_some() && scale.is_some_and(|scale| scale > 0.0);
-    let tile_ctx = tile_base.as_deref().zip(scale).map(|(base, dpr)| TileContext {
+    // 读一下 blob 版本号，新 tile 就绪时触发重绘。
+    let _blob_epoch = (reader.tile_blob_epoch)();
+    let tiles_on = (tile_base.is_some() || web_tiles_on) && scale.is_some_and(|scale| scale > 0.0);
+    let tile_ctx = scale.filter(|_| tiles_on).map(|dpr| TileContext {
         scroll_left: scroll_pos.0,
         scroll_top: scroll_pos.1,
         client,
         dpr,
         dpi: dpi_bucket(96.0 * zoom * dpr),
-        base,
+        url_source: match tile_base.as_deref() {
+            Some(base) => TileUrlSource::Http(base),
+            None => TileUrlSource::Blob,
+        },
         generation,
     });
 
-    // 每页在滚动内容里的上边界（连续视图按页高累加，单页视图只有一页）。
-    let mut tops = Vec::with_capacity(page_sizes.len());
-    {
-        let mut top = STAGE_PAD + COLUMN_PAD;
-        for size in &page_sizes {
-            tops.push(top);
-            let (_, height) = page_display_size(zoom, *size);
-            top += height + PAGE_GAP;
-        }
-    }
+    // 每页在滚动内容里的位置：渲染和 Web 端 tile 光栅化共用这一份。
+    let boxes = page_boxes(&page_sizes, zoom, client, continuous, current, page_size, display);
 
     // 单页视图里当前页的 tile。
     let single_tiles = match &tile_ctx {
-        Some(ctx) if measured && count > 0 => {
-            let left = STAGE_PAD + ((available - display.0) / 2.0).max(0.0);
-            page_tiles(ctx, current, page_size, display, STAGE_PAD, left)
-        }
+        Some(ctx) if measured && count > 0 => boxes
+            .first()
+            .map(|page| page_tiles(ctx, page.page, page.mm, page.size, page.top, page.left))
+            .unwrap_or_default(),
         _ => Vec::new(),
     };
 
     // 连续视图：每页按自己的尺寸与同一个基准比例计算显示大小。
-    let stack_sizes: Vec<(f64, f64)> = (0..count)
-        .map(|index| {
-            let page = page_sizes
-                .get(index)
-                .copied()
-                .filter(|(width, height)| *width > 0.0 && *height > 0.0)
-                .unwrap_or((210.0, 297.0));
-            page_display_size(zoom, page)
-        })
-        .collect();
 
     let to_page = move |x: f64, y: f64| -> Option<(f64, f64)> {
         let (width, height) = display;
@@ -375,6 +481,44 @@ pub fn PageStage(props: PageStageProps) -> Element {
         }
     });
 
+    // Web 端：把当前可见的 tile 交给 wasm 侧光栅化；有新图就递增版本号触发重绘。
+    use_effect(move || {
+        if !(reader.web_tiles)() {
+            return;
+        }
+        // 订阅 blob 版本号：每批光栅化完成后会重新进来处理剩下的 tile。
+        let _ = (reader.tile_blob_epoch)();
+        let Some(scale) = (dpr)().filter(|scale| *scale > 0.0) else {
+            return;
+        };
+        let stage = (reader.stage_size)();
+        if stage.0 <= 1.0 || stage.1 <= 1.0 {
+            return;
+        }
+        let current = (reader.current_page)();
+        let page_size = effective_page_size(reader, current);
+        let zoom = (reader.zoom)();
+        let continuous = (reader.continuous)();
+        let page_sizes = (reader.page_sizes)();
+        let (scroll_left, scroll_top) = (scroll)();
+        let client = (stage.0 + 2.0 * STAGE_PAD, stage.1 + 2.0 * STAGE_PAD);
+        let display = page_display_size(zoom, page_size);
+        let boxes = page_boxes(&page_sizes, zoom, client, continuous, current, page_size, display);
+        let ctx = TileContext {
+            scroll_left,
+            scroll_top,
+            client,
+            dpr: scale,
+            dpi: dpi_bucket(96.0 * zoom * scale),
+            url_source: TileUrlSource::Blob,
+            generation: (reader.tile_generation)(),
+        };
+        if ensure_web_tiles(&ctx, &boxes) {
+            let mut reader = reader;
+            reader.bump_tile_blobs();
+        }
+    });
+
     rsx! {
         div {
             class: "stage",
@@ -403,31 +547,21 @@ pub fn PageStage(props: PageStageProps) -> Element {
                 div { class: "stage-message", "正在渲染…" }
             } else if continuous && count > 0 {
                 div { class: "page-column",
-                    for index in 0..count {
+                    for page_box in boxes.iter() {
                         {
-                            let page = page_sizes
-                                .get(index)
-                                .copied()
-                                .filter(|(width, height)| *width > 0.0 && *height > 0.0)
-                                .unwrap_or((210.0, 297.0));
-                            let (width, height) = stack_sizes
-                                .get(index)
-                                .copied()
-                                .unwrap_or_else(|| page_display_size(zoom, page));
+                            let index = page_box.page;
+                            let (width, height) = page_box.size;
                             let style = format!("width:{width:.1}px;height:{height:.1}px;");
                             let page_url = page_urls.get(index).cloned().flatten();
                             let specs = match &tile_ctx {
-                                Some(ctx) if measured => {
-                                    let left = STAGE_PAD + ((available - width) / 2.0).max(0.0);
-                                    page_tiles(
-                                        ctx,
-                                        index,
-                                        page,
-                                        (width, height),
-                                        tops.get(index).copied().unwrap_or(0.0),
-                                        left,
-                                    )
-                                }
+                                Some(ctx) if measured => page_tiles(
+                                    ctx,
+                                    index,
+                                    page_box.mm,
+                                    page_box.size,
+                                    page_box.top,
+                                    page_box.left,
+                                ),
                                 _ => Vec::new(),
                             };
                             let class = if tiles_on {
@@ -622,7 +756,7 @@ mod tests {
             client: (800.0, 600.0),
             dpr: 1.0,
             dpi: 96,
-            base,
+            url_source: TileUrlSource::Http(base),
             generation: 3,
         }
     }

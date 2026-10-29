@@ -15,6 +15,7 @@ mod theme;
 mod thumbnail_list;
 mod toolbar;
 mod use_reader;
+pub mod web_tiles;
 
 pub use attachment_list::AttachmentList;
 pub use floating_panel::{FloatingPanel, FloatingPanelProps};

@@ -76,6 +76,10 @@ pub struct ReaderHandle {
     pub tile_base: Signal<Option<String>>,
     /// tile 内容代数，必须与桌面 tile 服务的 generation 一致，否则请求会 404。
     pub tile_generation: Signal<u64>,
+    /// Web 端是否启用 blob tile 渲染（wasm 侧光栅化 + `URL.createObjectURL`）。
+    pub web_tiles: Signal<bool>,
+    /// blob tile 版本号：有新图就绪或内容失效时递增，用来触发重绘。
+    pub tile_blob_epoch: Signal<u64>,
     thumbnail_epoch: Signal<u64>,
     /// 前 N 页已安排生成缩略图（滚动时按批扩大），避免打开大文档时一次性渲染全部。
     thumbnail_limit: Signal<usize>,
@@ -251,6 +255,8 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         page_sizes: use_signal(Vec::new),
         tile_base: use_signal(|| None::<String>),
         tile_generation: use_signal(|| 0u64),
+        web_tiles: use_signal(|| false),
+        tile_blob_epoch: use_signal(|| 0u64),
         thumbnail_epoch: use_signal(|| 0u64),
         thumbnail_limit: use_signal(|| 0usize),
         generate_thumbnails,
@@ -349,9 +355,25 @@ impl ReaderHandle {
         self.tile_generation.set(generation);
     }
 
-    /// 当前是否由显示核心按 tile 渲染。
+    /// 当前是否由显示核心按 tile 渲染（桌面自定义协议，或 Web 端 blob tile）。
     pub fn tiles_enabled(&self) -> bool {
-        (self.tile_base)().is_some()
+        (self.tile_base)().is_some() || (self.web_tiles)()
+    }
+
+    /// 启用/关闭 Web 端 blob tile 渲染。
+    pub fn set_web_tiles(&mut self, enabled: bool) {
+        self.web_tiles.set(enabled);
+    }
+
+    /// Web 端 blob tile 是否启用。
+    pub fn web_tiles_enabled(&self) -> bool {
+        (self.web_tiles)()
+    }
+
+    /// 通知有新的 blob tile 就绪（或内容失效），触发一次重绘。
+    pub fn bump_tile_blobs(&mut self) {
+        let epoch = (self.tile_blob_epoch)().wrapping_add(1);
+        self.tile_blob_epoch.set(epoch);
     }
 
     /// 重新渲染当前页。

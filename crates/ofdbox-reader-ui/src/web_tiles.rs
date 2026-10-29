@@ -1,0 +1,237 @@
+//! Web 端 tile 渲染：wasm 侧显示核心按需光栅化，再用 blob URL 交给 `<img>`。
+//!
+//! 桌面端通过 `ofdbox://`（Windows 上是 `http://ofdbox.localhost`）自定义协议取图，
+//! 浏览器没有这个通道，所以这里把显示核心搬到 wasm 里：页面可见区域的 tile 由
+//! [`TileSource`] 光栅化成 PNG，转成 blob URL 后和桌面端共用同一套 `<img>` 渲染。
+//!
+//! 只在 wasm 上生效；其它平台编译成空实现，方便 `PageStage` 无分支调用。
+
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
+    use std::sync::Arc;
+
+    use ofdbox_reader_view::{TileKey, TileSource};
+
+    /// 同时保留的 blob URL 上限（每块 PNG 几十 KB，滚回旧位置时重新光栅化）。
+    const MAX_BLOB_TILES: usize = 96;
+
+    struct Store {
+        source: TileSource,
+        generation: u64,
+        /// `页/DPI/列/行` → blob URL。
+        urls: HashMap<String, String>,
+        /// LRU 顺序（越靠前越久未用）。
+        order: VecDeque<String>,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    }
+
+    thread_local! {
+        static STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
+    }
+
+    fn key_of(key: &TileKey) -> String {
+        format!("{}/{}/{}/{}", key.page, key.dpi, key.col, key.row)
+    }
+
+    fn blob_url(png: &[u8]) -> Option<String> {
+        let array = js_sys::Uint8Array::from(png);
+        let parts = js_sys::Array::new();
+        parts.push(&array.buffer());
+        let options = web_sys::BlobPropertyBag::new();
+        options.set_type("image/png");
+        let blob =
+            web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;
+        web_sys::Url::create_object_url_with_blob(&blob).ok()
+    }
+
+    fn revoke(store: &mut Store) {
+        for (_, url) in store.urls.drain() {
+            web_sys::Url::revoke_object_url(&url).ok();
+        }
+        store.order.clear();
+    }
+
+    /// 装载文档；返回内容代数（0 表示失败）。
+    pub fn install(bytes: Vec<u8>) -> Result<u64, String> {
+        let mut source = TileSource::new(64 * 1024 * 1024);
+        source.open_bytes(bytes).map_err(|error| error.to_string())?;
+        // 换文档时保留已注入的本机字体，避免重新授权/重新读取。
+        let (fonts, fallback) = STORE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|store| (store.fonts.clone(), store.fallback.clone()))
+                .unwrap_or_default()
+        });
+        let mut store = Store {
+            source,
+            generation: 0,
+            urls: HashMap::new(),
+            order: VecDeque::new(),
+            fonts,
+            fallback,
+        };
+        apply_fonts(&mut store);
+        let generation = store.generation;
+        STORE.with(|slot| {
+            if let Some(mut old) = slot.borrow_mut().replace(store) {
+                // 旧文档的 blob 全部释放。
+                revoke(&mut old);
+            }
+        });
+        Ok(generation)
+    }
+
+    fn apply_fonts(store: &mut Store) {
+        let session = store.source.core_mut().session_mut();
+        if let Some(fallback) = store.fallback.clone() {
+            let _ = session.set_fallback_font_shared(fallback);
+        }
+        let _ = session.set_local_fonts_shared(store.fonts.clone());
+        store.source.invalidate();
+        store.generation = store.source.core().generation();
+    }
+
+    /// 当前内容代数。
+    pub fn generation() -> u64 {
+        STORE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .map(|store| store.generation)
+                .unwrap_or(0)
+        })
+    }
+
+    /// 注入本机字体（Local Font Access 读到的），并让已有 tile 失效。
+    pub fn set_fonts(fonts: Vec<(String, Arc<[u8]>)>, fallback: Option<Arc<[u8]>>) {
+        STORE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(store) = slot.as_mut() else {
+                return;
+            };
+            store.fonts = fonts;
+            store.fallback = fallback;
+            apply_fonts(store);
+            revoke(store);
+        });
+    }
+
+    /// 取某块 tile 的 blob URL；还没光栅化时返回 `None`。
+    pub fn url(key: &TileKey) -> Option<String> {
+        STORE.with(|slot| {
+            slot.borrow()
+                .as_ref()
+                .and_then(|store| store.urls.get(&key_of(key)).cloned())
+        })
+    }
+
+    /// 某一页是否缺字体（wasm 端没有系统字体兜底，需要提示加载本机字体）。
+    pub fn needs_fonts(page: usize) -> bool {
+        STORE.with(|slot| {
+            slot.borrow_mut()
+                .as_mut()
+                .map(|store| store.source.page_needs_fonts(page))
+                .unwrap_or(false)
+        })
+    }
+
+    /// 每次最多光栅化几块：wasm 是单线程，一次做太多会让页面卡住。
+    const MAX_TILES_PER_CALL: usize = 6;
+
+    /// 确保这些 tile 已光栅化；返回是否新产生了图片（用于触发重绘）。
+    pub fn ensure(keys: &[TileKey], generation: u64) -> bool {
+        STORE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(store) = slot.as_mut() else {
+                return false;
+            };
+            if store.generation != generation {
+                return false;
+            }
+            let mut changed = false;
+            let mut rasterized = 0usize;
+            for key in keys {
+                let id = key_of(key);
+                if store.urls.contains_key(&id) {
+                    // 刷新 LRU。
+                    store.order.retain(|item| item != &id);
+                    store.order.push_back(id);
+                    continue;
+                }
+                if rasterized >= MAX_TILES_PER_CALL {
+                    // 剩下的留给下一帧（调用方会因 changed 触发重绘并再次进入）。
+                    continue;
+                }
+                let Ok(Some(png)) = store.source.tile_png(*key, generation) else {
+                    continue;
+                };
+                let Some(url) = blob_url(&png) else {
+                    continue;
+                };
+                store.urls.insert(id.clone(), url);
+                store.order.push_back(id);
+                rasterized += 1;
+                changed = true;
+            }
+            // LRU 淘汰。
+            while store.order.len() > MAX_BLOB_TILES {
+                let Some(oldest) = store.order.pop_front() else {
+                    break;
+                };
+                if let Some(url) = store.urls.remove(&oldest) {
+                    web_sys::Url::revoke_object_url(&url).ok();
+                }
+            }
+            changed
+        })
+    }
+
+    /// 内容失效（换文档/注入字体后由外部调用）。
+    pub fn invalidate() {
+        STORE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(store) = slot.as_mut() else {
+                return;
+            };
+            store.source.invalidate();
+            store.generation = store.source.core().generation();
+            revoke(store);
+        });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    use std::sync::Arc;
+
+    use ofdbox_reader_view::TileKey;
+
+    /// 非 wasm 平台没有 blob 通道（桌面走自定义协议），一律返回空实现。
+    pub fn install(_bytes: Vec<u8>) -> Result<u64, String> {
+        Err("当前平台不支持 blob tile".to_owned())
+    }
+
+    pub fn generation() -> u64 {
+        0
+    }
+
+    pub fn set_fonts(_fonts: Vec<(String, Arc<[u8]>)>, _fallback: Option<Arc<[u8]>>) {}
+
+    pub fn url(_key: &TileKey) -> Option<String> {
+        None
+    }
+
+    pub fn needs_fonts(_page: usize) -> bool {
+        false
+    }
+
+    pub fn ensure(_keys: &[TileKey], _generation: u64) -> bool {
+        false
+    }
+
+    pub fn invalidate() {}
+}
+
+pub use imp::{ensure, generation, install, invalidate, needs_fonts, set_fonts, url};
