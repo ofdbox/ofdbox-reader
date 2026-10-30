@@ -102,9 +102,9 @@ pub fn SidePanelBody(
                     let mut reader = reader;
                     reader.jump_to_page(index);
                 },
-                on_load_more: move |_| {
+                on_visible: move |(first, last)| {
                     let mut reader = reader;
-                    reader.load_more_thumbnails();
+                    reader.request_thumbnails(first, last);
                 },
             }
         },

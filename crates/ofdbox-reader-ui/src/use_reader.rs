@@ -81,8 +81,12 @@ pub struct ReaderHandle {
     /// blob tile 版本号：有新图就绪或内容失效时递增，用来触发重绘。
     pub tile_blob_epoch: Signal<u64>,
     thumbnail_epoch: Signal<u64>,
-    /// 前 N 页已安排生成缩略图（滚动时按批扩大），避免打开大文档时一次性渲染全部。
-    thumbnail_limit: Signal<usize>,
+    /// 待生成的缩略图队列（按离可视区域的距离排序，屏幕上的在前）。
+    thumbnail_queue: Signal<Vec<usize>>,
+    /// 当前缩略图可视区域的中心页，用于优先级排序和缓存淘汰。
+    thumbnail_anchor: Signal<usize>,
+    /// 缩略图后台任务是否在跑（同一时间只跑一个）。
+    thumbnail_running: Signal<bool>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
     font_policy: Signal<FontMatchPolicy>,
@@ -98,12 +102,12 @@ pub const PX_PER_MM: f64 = 96.0 / 25.4;
 /// 高度却出现滚动条」（视觉上不可见）。
 pub const FIT_SLACK: f64 = 2.0;
 
-/// 打开文档时先渲染的缩略图数量（首屏侧栏够用即可）。
+/// 打开文档时先渲染的缩略图数量（以当前页为中心，首屏侧栏够用即可）。
 const THUMBNAIL_INITIAL: usize = 12;
-/// 侧栏滚动时每批追加的缩略图数量。
-const THUMBNAIL_BATCH: usize = 24;
-/// 每批写入信号的页数：避免每页缩略图都触发整表重渲染。
-const THUMBNAIL_FLUSH: usize = 8;
+/// 缩略图缓存上限：超过后淘汰离当前可视区域最远的。
+const THUMBNAIL_CACHE_LIMIT: usize = 60;
+/// 可见范围外额外预取的页数。
+const THUMBNAIL_MARGIN: usize = 3;
 
 /// 缩放倍率限制在 10%–800%。
 pub fn clamp_zoom(zoom: f64) -> f64 {
@@ -258,7 +262,9 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         web_tiles: use_signal(|| false),
         tile_blob_epoch: use_signal(|| 0u64),
         thumbnail_epoch: use_signal(|| 0u64),
-        thumbnail_limit: use_signal(|| 0usize),
+        thumbnail_queue: use_signal(Vec::new),
+        thumbnail_anchor: use_signal(|| 0usize),
+        thumbnail_running: use_signal(|| false),
         generate_thumbnails,
         thumbnail_options: ThumbnailOptions::default(),
         font_policy: use_signal(FontMatchPolicy::default),
@@ -890,119 +896,171 @@ impl ReaderHandle {
         let count = (self.page_count)();
         let epoch = (self.thumbnail_epoch)() + 1;
         self.thumbnail_epoch.set(epoch);
+        self.thumbnail_queue.set(Vec::new());
 
         if !self.generate_thumbnails {
             self.thumbnails.set(Vec::new());
-            self.thumbnail_limit.set(0);
             return;
         }
 
-        // 先只生成首屏所需的缩略图；其余等侧栏滚动或跳页时按需补齐。
-        let initial = count.min(THUMBNAIL_INITIAL);
+        // 以当前页为中心先做首屏，其余等侧栏滚动到可见位置再按需生成。
+        let current = (self.current_page)();
         self.thumbnails.set(vec![None; count]);
-        self.thumbnail_limit.set(initial);
-        self.spawn_thumbnail_range(0, initial, epoch);
+        self.thumbnail_anchor.set(current);
+        let half = THUMBNAIL_INITIAL / 2;
+        let start = current.saturating_sub(half);
+        let end = (start + THUMBNAIL_INITIAL).min(count);
+        for page in start..end {
+            self.enqueue_thumbnail(page);
+        }
+        self.pump_thumbnails();
     }
 
-    /// 侧栏滚动到底部附近时追加下一批缩略图。
-    pub fn load_more_thumbnails(&mut self) {
+    /// 侧栏报告当前可见的缩略图范围（含两端），按需生成并调整优先级。
+    ///
+    /// 只有可见范围（外加少量预取）会进入队列，不再从头按页序补齐。
+    pub fn request_thumbnails(&mut self, first: usize, last: usize) {
         let count = (self.page_count)();
-        if count == 0 || !self.generate_thumbnails {
+        if count == 0 || !self.generate_thumbnails || last < first {
             return;
         }
-        let limit = (self.thumbnail_limit)();
-        if limit >= count {
-            return;
+        let first = first.min(count - 1);
+        let last = last.min(count - 1);
+        self.thumbnail_anchor.set((first + last) / 2);
+        let start = first.saturating_sub(THUMBNAIL_MARGIN);
+        let end = (last + THUMBNAIL_MARGIN).min(count - 1);
+        for page in start..=end {
+            self.enqueue_thumbnail(page);
         }
-        let next = (limit + THUMBNAIL_BATCH).min(count);
-        self.thumbnail_limit.set(next);
-        self.spawn_thumbnail_range(limit, next, (self.thumbnail_epoch)());
+        self.pump_thumbnails();
     }
 
-    /// 确保某一页的缩略图已生成（跳到远处页面时用，不扩大连续生成区间）。
-    fn ensure_thumbnail(&mut self, index: usize) {
-        if !self.generate_thumbnails {
-            return;
-        }
+    /// 把一页加入缩略图队列（按离可视区域中心的距离插入）。
+    fn enqueue_thumbnail(&mut self, page: usize) {
         let count = (self.page_count)();
-        if index >= count {
+        if page >= count {
             return;
         }
-        if index < (self.thumbnail_limit)() {
+        let cached = {
+            let slots = self.thumbnails.read();
+            slots.get(page).is_some_and(|slot| slot.is_some())
+        };
+        if cached {
             return;
         }
-        let already = self
-            .thumbnails
-            .read()
-            .get(index)
-            .is_some_and(|slot| slot.is_some());
-        if already {
+        let anchor = (self.thumbnail_anchor)();
+        let mut queue = self.thumbnail_queue.write();
+        if queue.contains(&page) {
             return;
         }
-        self.spawn_thumbnail_range(index, index + 1, (self.thumbnail_epoch)());
+        let position = queue
+            .iter()
+            .position(|queued| queued.abs_diff(anchor) > page.abs_diff(anchor))
+            .unwrap_or(queue.len());
+        queue.insert(position, page);
     }
 
-    /// 生成 `[first, end)` 区间的缩略图，按 [`THUMBNAIL_FLUSH`] 批量写信号。
-    fn spawn_thumbnail_range(&self, first: usize, end: usize, epoch: u64) {
+    /// 缩略图后台任务：一次生成一张、生成完让出一帧，避免长时间占住主线程。
+    fn pump_thumbnails(&mut self) {
+        if (self.thumbnail_running)() {
+            return;
+        }
+        self.thumbnail_running.set(true);
         let mut handle = *self;
-        if first >= end {
-            return;
-        }
-
         spawn(async move {
-            // 先等一帧：让主页面拿到首帧之后再开始后台缩略图，避免打开大文档时
-            // 首屏被缩略图任务拖住。
+            // 先等一帧：让主页面/当前页 tile 先出，缩略图靠后。
             let _ = document::eval(
                 "await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));",
             )
             .await;
 
-            let mut pending: Vec<(usize, String)> = Vec::with_capacity(THUMBNAIL_FLUSH);
-            for index in first..end {
-                if (handle.thumbnail_epoch)() != epoch {
-                    return;
-                }
+            loop {
+                let next = {
+                    let mut queue = handle.thumbnail_queue.write();
+                    if queue.is_empty() {
+                        None
+                    } else {
+                        Some(queue.remove(0))
+                    }
+                };
+                let Some(page) = next else {
+                    break;
+                };
 
+                let epoch = (handle.thumbnail_epoch)();
                 let thumbnail = {
                     let mut session = handle.session.write();
                     session.as_mut().and_then(|session| {
-                        let thumbnail = session.render_thumbnail(index).ok();
+                        let thumbnail = session.render_thumbnail(page).ok();
                         // 缩略图会把整页内容（图片解码结果）读进缓存；一张小图
                         // 不值得把整页留在内存里，渲染完就释放，按需再解析。
                         session.clear_page_cache();
                         thumbnail
                     })
                 };
-
                 if (handle.thumbnail_epoch)() != epoch {
-                    return;
+                    break;
                 }
 
-                if let Some(page) = thumbnail {
-                    pending.push((index, page.data_url()));
-                }
-
-                if pending.len() >= THUMBNAIL_FLUSH || index + 1 == end {
-                    let mut slots = handle.thumbnails.write();
-                    for (slot_index, url) in pending.drain(..) {
-                        if let Some(slot) = slots.get_mut(slot_index) {
-                            *slot = Some(url);
+                if let Some(thumbnail) = thumbnail {
+                    {
+                        let mut slots = handle.thumbnails.write();
+                        if let Some(slot) = slots.get_mut(page) {
+                            *slot = Some(thumbnail.data_url());
                         }
                     }
-                    drop(slots);
-                    // 让出一次宏任务，保证 UI 有机会重绘。
-                    let _ = document::eval(
-                        "await new Promise((resolve) => setTimeout(resolve, 0));",
-                    )
-                    .await;
+                    let mut handle = handle;
+                    handle.evict_thumbnails();
                 }
+
+                // 每张都让出一帧：tile 渲染和用户交互优先。
+                let _ = document::eval(
+                    "await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));",
+                )
+                .await;
             }
 
-            // 缩略图阶段的图片解码/字体缓存也放掉，回到阅读时按需重建。
-            if let Some(session) = handle.session.write().as_mut() {
+            handle.thumbnail_running.set(false);
+            // 队列可能在本轮结束前又进了新请求，接着跑。
+            if !(handle.thumbnail_queue)().is_empty() {
+                let mut handle = handle;
+                handle.pump_thumbnails();
+            } else if let Some(session) = handle.session.write().as_mut() {
+                // 缩略图阶段的图片解码/字体缓存放掉，回到阅读时按需重建。
                 session.clear_render_caches();
             }
         });
+    }
+
+    /// 缓存超限时淘汰离可视区域中心最远的缩略图。
+    fn evict_thumbnails(&mut self) {
+        let anchor = (self.thumbnail_anchor)();
+        let mut slots = self.thumbnails.write();
+        let mut cached: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(page, slot)| slot.as_ref().map(|_| page))
+            .collect();
+        if cached.len() <= THUMBNAIL_CACHE_LIMIT {
+            return;
+        }
+        // 离可视区域越远越先淘汰；可见范围内的不会被淘汰。
+        cached.sort_by_key(|page| std::cmp::Reverse(page.abs_diff(anchor)));
+        let excess = cached.len() - THUMBNAIL_CACHE_LIMIT;
+        for page in cached.into_iter().take(excess) {
+            if let Some(slot) = slots.get_mut(page) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// 确保某一页的缩略图已生成（跳到远处页面时用）。
+    fn ensure_thumbnail(&mut self, index: usize) {
+        if !self.generate_thumbnails {
+            return;
+        }
+        self.enqueue_thumbnail(index);
+        self.pump_thumbnails();
     }
 }
 
