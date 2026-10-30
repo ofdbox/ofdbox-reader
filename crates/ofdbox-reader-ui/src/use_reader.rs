@@ -108,6 +108,8 @@ const THUMBNAIL_INITIAL: usize = 12;
 const THUMBNAIL_CACHE_LIMIT: usize = 60;
 /// 可见范围外额外预取的页数。
 const THUMBNAIL_MARGIN: usize = 3;
+/// 缩略图队列上限：快速拖动时只保留离可视区域最近的这么多页。
+const THUMBNAIL_QUEUE_LIMIT: usize = 48;
 
 /// 缩放倍率限制在 10%–800%。
 pub fn clamp_zoom(zoom: f64) -> f64 {
@@ -897,6 +899,7 @@ impl ReaderHandle {
         let epoch = (self.thumbnail_epoch)() + 1;
         self.thumbnail_epoch.set(epoch);
         self.thumbnail_queue.set(Vec::new());
+        self.thumbnail_running.set(false);
 
         if !self.generate_thumbnails {
             self.thumbnails.set(Vec::new());
@@ -932,7 +935,18 @@ impl ReaderHandle {
         for page in start..=end {
             self.enqueue_thumbnail(page);
         }
+        // 快速拖动时锚点一直在变，队列里旧顺序已经过时；重新按新锚点排序并裁掉
+        // 远处的页，否则可见的几页会排在队尾、看起来「不更新」。
+        self.reprioritize_thumbnails();
         self.pump_thumbnails();
+    }
+
+    /// 按当前锚点重排队列并裁掉远处的页。
+    fn reprioritize_thumbnails(&mut self) {
+        let anchor = (self.thumbnail_anchor)();
+        let mut queue = self.thumbnail_queue.write();
+        queue.sort_by_key(|page| page.abs_diff(anchor));
+        queue.truncate(THUMBNAIL_QUEUE_LIMIT);
     }
 
     /// 把一页加入缩略图队列（按离可视区域中心的距离插入）。
@@ -967,6 +981,8 @@ impl ReaderHandle {
         }
         self.thumbnail_running.set(true);
         let mut handle = *self;
+        // 用根作用域任务：侧栏面板切换会销毁组件作用域，任务被取消会把
+        // `thumbnail_running` 永久卡在 true，之后再也不生成缩略图。
         spawn(async move {
             // 先等一帧：让主页面/当前页 tile 先出，缩略图靠后。
             let _ = document::eval(
@@ -1059,8 +1075,19 @@ impl ReaderHandle {
         if !self.generate_thumbnails {
             return;
         }
+        // 跳页时以目标页为新锚点：队列里旧的「近处页」已经没意义了。
+        self.thumbnail_anchor.set(index);
         self.enqueue_thumbnail(index);
+        self.reprioritize_thumbnails();
         self.pump_thumbnails();
+    }
+
+    /// 侧栏面板重新挂载时重置后台任务标记。
+    ///
+    /// 任务是在组件作用域里 spawn 的：面板关闭会取消任务，标记可能停在 true；
+    /// 重置后新的可见范围请求才能重新启动任务。
+    pub fn reset_thumbnail_worker(&mut self) {
+        self.thumbnail_running.set(false);
     }
 }
 

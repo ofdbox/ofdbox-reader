@@ -106,6 +106,10 @@ pub fn SidePanelBody(
                     let mut reader = reader;
                     reader.request_thumbnails(first, last);
                 },
+                on_mount: move |_| {
+                    let mut reader = reader;
+                    reader.reset_thumbnail_worker();
+                },
             }
         },
         SidePanelKind::Outline => rsx! {

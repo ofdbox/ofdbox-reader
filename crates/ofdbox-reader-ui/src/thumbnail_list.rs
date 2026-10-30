@@ -13,6 +13,8 @@ pub struct ThumbnailListProps {
     pub on_select: EventHandler<usize>,
     /// 可见范围变化时回调 `(first, last)`（含两端）。
     pub on_visible: EventHandler<(usize, usize)>,
+    /// 组件挂载时回调（面板重新打开时用来重置后台任务标记）。
+    pub on_mount: EventHandler<()>,
 }
 
 /// 跟踪侧栏里当前可见的缩略图范围。
@@ -69,13 +71,17 @@ pub fn ThumbnailList(props: ThumbnailListProps) -> Element {
         thumbnails,
         on_select,
         on_visible,
+        on_mount,
     } = props;
 
     let count = (page_count)();
     let active = (current)();
     let thumbs = thumbnails.read();
 
-    use_hook(move || track_visible(on_visible));
+    use_hook(move || {
+        on_mount.call(());
+        track_visible(on_visible)
+    });
 
     use_effect(move || {
         let active = (current)();
