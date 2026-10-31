@@ -1,4 +1,4 @@
-//! 用显示核心把一页渲染成 PNG（CPU 后端）。
+//! Render one page to PNG with the display core (CPU backend).
 //!
 //! ```text
 //! cargo run -p ofdbox-reader-view --example render_frame -- <input.ofd|pdf> <out.png> [zoom] [width] [height]
@@ -9,7 +9,7 @@ use ofdbox_reader_view::{DisplayMode, TileSource, compose_png};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("用法: render_frame <input.ofd|pdf> <out.png> [zoom] [width] [height]");
+        eprintln!("usage: render_frame <input.ofd|pdf> <out.png> [zoom] [width] [height]");
         std::process::exit(2);
     }
     let input = &args[1];
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let png = compose_png(&frame.plan, source.cache_mut())?;
     std::fs::write(output, png)?;
     println!(
-        "已渲染 {pages} 页文档的第 {} 页: {} (zoom={:.2}, tiles={}, dirty={}, 缓存 {:.1} MB)",
+        "rendered page {} of {pages}: {} (zoom={:.2}, tiles={}, dirty={}, cache {:.1} MB)",
         source.core().current_page() + 1,
         output,
         source.core().zoom(),

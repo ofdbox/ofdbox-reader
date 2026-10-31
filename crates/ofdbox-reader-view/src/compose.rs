@@ -1,25 +1,25 @@
-//! 无窗口合成：把帧计划 + tile 缓存合成为一整张 RGBA 图。
+//! Headless composition: combines a frame plan and the tile cache into one RGBA image.
 //!
-//! 用于 headless 测试、CLI 导出和桌面 webview 的位图协议；canvas2d Presenter
-//! 走的是同样的绘制规则，只是逐块 `putImageData` 而已。
+//! Used by headless tests, CLI export and the desktop bitmap protocol; the canvas2d
+//! presenter follows the same drawing rules, just uploading tile by tile.
 
 use crate::cache::TileCache;
 use crate::frame::{FramePlan, OverlayRect};
 use crate::raster::TileImage;
 
-/// 合成后的一帧。
+/// One composed frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FrameImage {
-    /// 宽（设备像素）。
+    /// Width in device pixels.
     pub width: u32,
-    /// 高（设备像素）。
+    /// Height in device pixels.
     pub height: u32,
-    /// 直通 RGBA8 数据。
+    /// Raw RGBA8 data.
     pub data: Vec<u8>,
 }
 
 impl FrameImage {
-    /// 取像素。
+    /// Read a pixel.
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
         if x >= self.width || y >= self.height {
             return None;
@@ -31,10 +31,10 @@ impl FrameImage {
     }
 }
 
-/// 合成背景（白色，纸张颜色）。
+/// Compose the background (white, the paper color).
 pub const PAPER: [u8; 4] = [255, 255, 255, 255];
 
-/// 把一帧合成为整图；缺 tile 的位置保留背景。
+/// Compose a frame into a full image; missing tiles keep the background.
 pub fn compose_frame(plan: &FramePlan, cache: &mut TileCache) -> FrameImage {
     let (width, height) = plan.viewport_px;
     let mut data = vec![0u8; (width as usize) * (height as usize) * 4];
@@ -111,7 +111,7 @@ fn blend_overlay(data: &mut [u8], width: u32, height: u32, overlay: OverlayRect)
     }
 }
 
-/// 合成并编码成 PNG。
+/// Compose and encode as PNG.
 pub fn compose_png(plan: &FramePlan, cache: &mut TileCache) -> Result<Vec<u8>, png::EncodingError> {
     let image = compose_frame(plan, cache);
     let mut out = Vec::new();
@@ -125,7 +125,7 @@ pub fn compose_png(plan: &FramePlan, cache: &mut TileCache) -> Result<Vec<u8>, p
     Ok(out)
 }
 
-/// 把一张 tile 编码成 PNG（协议图用）。
+/// Encode one tile as PNG (for protocol images).
 pub fn encode_png(tile: &TileImage) -> Result<Vec<u8>, png::EncodingError> {
     let mut out = Vec::new();
     {
@@ -215,8 +215,14 @@ mod tests {
         });
         let frame = compose_frame(&plan, &mut cache);
         let pixel = frame.pixel(2, 2).expect("pixel");
-        assert!(pixel[2] > 100, "蓝色通道应被 overlay 抬高: {pixel:?}");
-        assert!(pixel[0] < 200, "红色通道应被叠加: {pixel:?}");
+        assert!(
+            pixel[2] > 100,
+            "blue channel should be raised by the overlay: {pixel:?}"
+        );
+        assert!(
+            pixel[0] < 200,
+            "red channel should be blended in: {pixel:?}"
+        );
     }
 
     #[test]

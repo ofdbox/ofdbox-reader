@@ -1,4 +1,4 @@
-//! tile 缓存：按 LRU 淘汰的 RGBA tile 表。
+//! Tile cache: an LRU-evicted table of RGBA tiles.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -6,10 +6,10 @@ use std::sync::Arc;
 use crate::raster::TileImage;
 use crate::tiles::TileKey;
 
-/// 默认缓存预算（字节）。512×512×4 ≈ 1MB/块。
+/// Default cache budget in bytes. 512x512x4 is about 1 MB per tile.
 pub const DEFAULT_TILE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
-/// 带字节预算的 tile 缓存。
+/// Tile cache with a byte budget.
 pub struct TileCache {
     entries: HashMap<TileKey, (Arc<TileImage>, u64)>,
     budget_bytes: usize,
@@ -24,7 +24,7 @@ impl Default for TileCache {
 }
 
 impl TileCache {
-    /// 创建缓存。
+    /// Create a cache.
     pub fn new(budget_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -34,27 +34,27 @@ impl TileCache {
         }
     }
 
-    /// 当前缓存占用的字节数。
+    /// Bytes currently used.
     pub fn bytes(&self) -> usize {
         self.bytes
     }
 
-    /// 缓存条目数。
+    /// Number of entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// 是否为空。
+    /// Whether the cache is empty.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// 预算。
+    /// Budget.
     pub fn budget_bytes(&self) -> usize {
         self.budget_bytes
     }
 
-    /// 取 tile，并刷新 LRU 时间戳。
+    /// Get a tile and refresh its LRU stamp.
     pub fn get(&mut self, key: TileKey) -> Option<Arc<TileImage>> {
         self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
@@ -63,12 +63,12 @@ impl TileCache {
         Some(Arc::clone(image))
     }
 
-    /// 是否已有该 tile（不刷新 LRU）。
+    /// Whether the tile is cached (without refreshing LRU).
     pub fn contains(&self, key: TileKey) -> bool {
         self.entries.contains_key(&key)
     }
 
-    /// 插入 tile；超出预算时按最久未用淘汰。
+    /// Insert a tile; evicts the least recently used ones when over budget.
     pub fn insert(&mut self, key: TileKey, image: Arc<TileImage>) {
         self.tick = self.tick.wrapping_add(1);
         let size = image.bytes();
@@ -79,13 +79,13 @@ impl TileCache {
         self.evict_to_budget();
     }
 
-    /// 清空。
+    /// Clear the cache.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.bytes = 0;
     }
 
-    /// 丢弃某一页的所有 tile（字体加载/页面重排后调用）。
+    /// Drop all tiles of one page (after font loading or re-layout).
     pub fn invalidate_page(&mut self, page: usize) {
         let page = page as u32;
         let stale: Vec<TileKey> = self
@@ -132,11 +132,11 @@ mod tests {
 
     #[test]
     fn get_refreshes_lru_order() {
-        // 预算正好两块的字节数：第三块会挤掉最久未用的。
+        // Budget covers exactly two tiles: the third one evicts the least recently used.
         let mut cache = TileCache::new(32);
         cache.insert(TileKey::new(0, 96, 0, 0), tile(1));
         cache.insert(TileKey::new(0, 96, 1, 0), tile(2));
-        // 访问第一块，让第二块变成最久未用。
+        // Touch the first tile so the second becomes the least recently used.
         assert!(cache.get(TileKey::new(0, 96, 0, 0)).is_some());
         cache.insert(TileKey::new(0, 96, 2, 0), tile(3));
         assert!(cache.contains(TileKey::new(0, 96, 0, 0)));

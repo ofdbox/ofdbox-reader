@@ -1,8 +1,8 @@
-//! canvas2d Presenter（Web / 桌面 webview 共用）。
+//! canvas2d presenter (shared by web and desktop webview).
 //!
-//! 显示核心把一帧拆成 tile + overlay，这里逐块 `putImageData`（带脏矩形），
-//! overlay 用 `fillRect` 叠加；等将来 WebGPU 可用时可换成 wgpu canvas Presenter，
-//! 接口保持不变。
+//! The display core splits a frame into tiles plus overlays; this presenter uploads
+//! each tile with `putImageData` (dirty rects) and blends overlays with `fillRect`.
+//! The interface stays the same if a wgpu canvas presenter replaces it later.
 
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
@@ -10,7 +10,7 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 use crate::frame::dirty_intersection;
 use crate::present::{PresentError, Presenter, RenderedFrame};
 
-/// 基于 `<canvas>` 2D 上下文的 Presenter。
+/// Presenter based on a `<canvas>` 2D context.
 pub struct Canvas2dPresenter {
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
@@ -19,16 +19,20 @@ pub struct Canvas2dPresenter {
 }
 
 impl Canvas2dPresenter {
-    /// 从已经挂载的 canvas 创建。
+    /// Create from an already mounted canvas.
     pub fn new(canvas: HtmlCanvasElement) -> Result<Self, PresentError> {
         let context = canvas
             .get_context("2d")
-            .map_err(|error| PresentError::Platform(format!("获取 2d 上下文失败: {error:?}")))?
-            .ok_or_else(|| PresentError::Platform("canvas 没有 2d 上下文".to_owned()))?;
+            .map_err(|error| {
+                PresentError::Platform(format!("failed to get the 2d context: {error:?}"))
+            })?
+            .ok_or_else(|| PresentError::Platform("canvas has no 2d context".to_owned()))?;
         let ctx = context
             .dyn_into::<CanvasRenderingContext2d>()
             .map_err(|_| {
-                PresentError::Platform("canvas 上下文不是 CanvasRenderingContext2d".to_owned())
+                PresentError::Platform(
+                    "canvas context is not a CanvasRenderingContext2d".to_owned(),
+                )
             })?;
         Ok(Self {
             canvas,
@@ -38,7 +42,7 @@ impl Canvas2dPresenter {
         })
     }
 
-    /// canvas 元素（供 UI 设置 CSS 尺寸）。
+    /// Canvas element (the UI sets its CSS size).
     pub fn canvas(&self) -> &HtmlCanvasElement {
         &self.canvas
     }
@@ -51,7 +55,9 @@ impl Canvas2dPresenter {
     ) -> Result<(), PresentError> {
         let array = js_sys::Uint8ClampedArray::from(&tile.data[..]);
         let image = ImageData::new_with_js_u8_clamped_array_and_sh(&array, tile.width, tile.height)
-            .map_err(|error| PresentError::Platform(format!("创建 ImageData 失败: {error:?}")))?;
+            .map_err(|error| {
+                PresentError::Platform(format!("failed to create ImageData: {error:?}"))
+            })?;
         let (dirty_x, dirty_y, dirty_width, dirty_height) =
             dirty.unwrap_or((0.0, 0.0, f64::from(tile.width), f64::from(tile.height)));
         self.ctx
@@ -64,7 +70,7 @@ impl Canvas2dPresenter {
                 dirty_width,
                 dirty_height,
             )
-            .map_err(|error| PresentError::Platform(format!("putImageData 失败: {error:?}")))
+            .map_err(|error| PresentError::Platform(format!("putImageData failed: {error:?}")))
     }
 }
 
@@ -74,7 +80,7 @@ impl Presenter for Canvas2dPresenter {
         self.dpr = dpr;
         self.canvas.set_width(viewport_px.0);
         self.canvas.set_height(viewport_px.1);
-        // CSS 尺寸由 UI 设置（保持与布局一致）；这里只设置物理像素。
+        // The UI sets the CSS size to match the layout; only the physical size is set here.
         let _ = &self.dpr;
     }
 

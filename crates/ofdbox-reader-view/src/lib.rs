@@ -1,17 +1,17 @@
-//! OFDBox Reader 的显示核心。
+//! Display core of OFDBox Reader.
 //!
-//! 设计目标：把「文档内容怎么显示」从 UI 框架里抽出来，外部 UI 只负责：
-//! 1. 给一块可绘制区域（视口 CSS 尺寸 + 设备像素比）；
-//! 2. 设置缩放/显示模式/滚动/当前页/搜索高亮；
-//! 3. 把 [`ViewCore::plan`] 给出的 tile 和脏区交给平台 Presenter 上屏。
+//! Goal: pull "how document content is displayed" out of the UI framework; the UI only:
+//! 1. provides a drawable area (viewport CSS size plus device pixel ratio);
+//! 2. sets zoom, display mode, scroll, current page and search highlights;
+//! 3. hands the tiles and dirty rects from [`ViewCore::plan`] to a platform presenter.
 //!
-//! 核心自身不依赖任何 UI 框架，也不碰 DOM/JS/wgpu 设备：
-//! - Web / 桌面 webview：`present::canvas2d` 逐块 `putImageData`，或用
-//!   `TileSource` 走 `ofdbox://` 自定义协议提供 PNG；
-//! - 未来 native：Presenter 把 tile 纹理交给 dioxus-native / gpui 自绘。
+//! The core depends on no UI framework and touches no DOM/JS/wgpu device:
+//! - Web / desktop webview: `present::canvas2d` uploads tiles with `putImageData`, or
+//!   `TileSource` serves PNGs through the `ofdbox://` custom protocol;
+//! - Future native: a presenter hands tile textures to dioxus-native / gpui.
 //!
-//! 光栅后端通过 [`Rasterizer`] 抽象，目前提供 vello_cpu（[`CpuRasterizer`]）；
-//! wgpu 后端在自己的 crate/feature 里实现同一 trait，即可与 CPU 后端互换。
+//! Raster backends are abstracted by [`Rasterizer`]; vello_cpu ([`CpuRasterizer`]) is built in and
+//! a wgpu backend implements the same trait behind its own feature/crate and is swappable.
 
 pub mod cache;
 pub mod compose;

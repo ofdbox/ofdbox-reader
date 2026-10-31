@@ -1,33 +1,33 @@
-//! webview 过渡 Presenter：把 [`FramePlan`] 变成 webview 可以直接消费的
-//! `<img>` 列表（配合桌面 `ofdbox://` 自定义协议）。
+//! Transitional webview presenter: turns a [`FramePlan`] into a list
+//! of `<img>` elements the webview can consume (desktop `ofdbox://` custom protocol).
 //!
-//! 页面区暂时不换 canvas 时，UI 只需：
+//! While the page area still uses `<img>` instead of a canvas, the UI only needs to:
 //! ```ignore
 //! for tile in webview_tiles(&plan) {
 //!     rsx! { img { src: "{tile.url}", style: "left:{tile.x}px;top:{tile.y}px;width:{tile.width}px;height:{tile.height}px;" } }
 //! }
 //! ```
-//! 之后切换 native / canvas 时，同一份 plan 改交给对应 Presenter 即可。
+//! Switching to native / canvas later only means handing the same plan to another presenter.
 
 use crate::frame::FramePlan;
 use crate::present::tile_uri;
 
-/// 一块需要 webview 加载的 tile。
+/// One tile the webview has to load.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebviewTile {
-    /// `ofdbox://tile/...` URL（指向桌面自定义协议或 web 端服务）。
+    /// `ofdbox://tile/...` URL (desktop custom protocol or web server).
     pub url: String,
-    /// 视口设备像素 x。
+    /// Viewport x in device pixels.
     pub x: i32,
-    /// 视口设备像素 y。
+    /// Viewport y in device pixels.
     pub y: i32,
-    /// 宽（设备像素）。
+    /// Width in device pixels.
     pub width: u32,
-    /// 高（设备像素）。
+    /// Height in device pixels.
     pub height: u32,
 }
 
-/// 把帧计划里的可见 tile 转成 webview `<img>` 列表。
+/// Turn the visible tiles of a frame plan into webview `<img>` entries.
 pub fn webview_tiles(plan: &FramePlan) -> Vec<WebviewTile> {
     plan.placements
         .iter()

@@ -1,27 +1,27 @@
-//! tile 网格与键。
+//! Tile grid and keys.
 //!
-//! 显示核心把页面切成固定设备像素大小的 tile（默认 512×512），
-//! 缓存键 = (页, DPI 桶, 列, 行)。缩放变化只让 DPI 桶变化，滚动只会
-//! 产生新的行列，因此旧 tile 可以继续复用。
+//! The display core cuts a page into fixed device-pixel tiles (512x512 by default);
+//! the cache key is (page, DPI bucket, column, row). Zooming only changes the DPI bucket,
+//! scrolling only produces new columns/rows, so old tiles stay reusable.
 
-/// 默认 tile 边长（设备像素）。
+/// Default tile edge length in device pixels.
 pub const TILE_PX: u32 = 512;
 
-/// tile 缓存键。
+/// Tile cache key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileKey {
-    /// 页索引。
+    /// Page index.
     pub page: u32,
-    /// DPI 桶（整数 DPI）。
+    /// DPI bucket (integer DPI).
     pub dpi: u32,
-    /// 列。
+    /// Column.
     pub col: u32,
-    /// 行。
+    /// Row.
     pub row: u32,
 }
 
 impl TileKey {
-    /// 创建键。
+    /// Create a key.
     pub fn new(page: usize, dpi: u32, col: u32, row: u32) -> Self {
         Self {
             page: page as u32,
@@ -32,33 +32,33 @@ impl TileKey {
     }
 }
 
-/// tile 在视口中的放置位置（设备像素）。
+/// Placement of a tile in the viewport (device pixels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TilePlacement {
-    /// 缓存键。
+    /// Cache key.
     pub key: TileKey,
-    /// 左上角 x（视口设备像素，可为负）。
+    /// Left edge x in viewport device pixels (may be negative).
     pub x: i32,
-    /// 左上角 y。
+    /// Top edge y.
     pub y: i32,
-    /// 绘制宽度（页边 tile 会小于 512）。
+    /// Draw width (edge tiles are smaller than 512).
     pub width: u32,
-    /// 绘制高度。
+    /// Draw height.
     pub height: u32,
 }
 
 impl TilePlacement {
-    /// 右边界（不含）。
+    /// Right edge (exclusive).
     pub fn right(&self) -> i32 {
         self.x.saturating_add(self.width as i32)
     }
 
-    /// 下边界（不含）。
+    /// Bottom edge (exclusive).
     pub fn bottom(&self) -> i32 {
         self.y.saturating_add(self.height as i32)
     }
 
-    /// 与视口是否相交。
+    /// Whether it intersects the viewport.
     pub fn visible(&self, viewport: (u32, u32)) -> bool {
         self.x < viewport.0 as i32
             && self.y < viewport.1 as i32
@@ -67,9 +67,9 @@ impl TilePlacement {
     }
 }
 
-/// 生成一页在设备像素下需要覆盖的 tile 行列范围。
+/// Compute the tile column/row range a page needs to cover at the given device size.
 ///
-/// 返回 `(col0, col1, row0, row1)`，范围为闭区间。
+/// Returns `(col0, col1, row0, row1)`, inclusive.
 pub fn tile_range(
     page_device_size: (u32, u32),
     visible_px: (u32, u32, u32, u32),
@@ -90,7 +90,7 @@ pub fn tile_range(
     ))
 }
 
-/// 单块 tile 在整页设备像素坐标中的尺寸。
+/// Size of one tile in whole-page device pixel coordinates.
 pub fn tile_size(page_device_size: (u32, u32), col: u32, row: u32) -> (u32, u32) {
     let width = TILE_PX
         .min(page_device_size.0.saturating_sub(col * TILE_PX))
