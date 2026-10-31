@@ -9,9 +9,7 @@ use ofdbox_reader_view::{DisplayMode, TileSource, compose_png};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!(
-            "用法: render_frame <input.ofd|pdf> <out.png> [zoom] [width] [height]"
-        );
+        eprintln!("用法: render_frame <input.ofd|pdf> <out.png> [zoom] [width] [height]");
         std::process::exit(2);
     }
     let input = &args[1];

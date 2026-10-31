@@ -31,7 +31,9 @@ const GENERATION_STRIDE: u64 = 1 << 16;
 /// 重复调用会替换当前文档。
 pub fn install(bytes: Vec<u8>) -> Result<usize, String> {
     let mut source = TileSource::new(96 * 1024 * 1024);
-    let pages = source.open_bytes(bytes).map_err(|error| error.to_string())?;
+    let pages = source
+        .open_bytes(bytes)
+        .map_err(|error| error.to_string())?;
     source.set_generation(NEXT_GENERATION.fetch_add(GENERATION_STRIDE, Ordering::Relaxed));
     TILES.with(|slot| {
         *slot.borrow_mut() = Some(Arc::new(RefCell::new(source)));
@@ -114,7 +116,10 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG"), "应返回 PNG");
 
         // 代数不匹配（内容已失效）时返回 None，由调用方回 404。
-        let stale = format!("http://ofdbox.localhost/tile/0/96/0/0.png?g={}", generation + 1);
+        let stale = format!(
+            "http://ofdbox.localhost/tile/0/96/0/0.png?g={}",
+            generation + 1
+        );
         assert!(serve(&stale).is_none());
 
         // 越界的 tile 也返回 None。

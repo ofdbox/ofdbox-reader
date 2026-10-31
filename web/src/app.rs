@@ -201,7 +201,9 @@ fn load_local_fonts(
                 web_sys::Url::revoke_object_url(source).ok();
                 bytes
             } else if let Some((_, encoded)) = source.split_once(',') {
-                base64::engine::general_purpose::STANDARD.decode(encoded).ok()
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .ok()
             } else {
                 None
             };
@@ -362,8 +364,7 @@ fn open_loaded_document(
 
     // 兜底：万一字体流程卡住，20 秒后强制结束加载态，避免界面一直停在 loading。
     spawn(async move {
-        let _ = document::eval("await new Promise((resolve) => setTimeout(resolve, 20000));")
-            .await;
+        let _ = document::eval("await new Promise((resolve) => setTimeout(resolve, 20000));").await;
         let mut guard = reader;
         if (guard.loading_message)().is_some() {
             log::warn!("loading timeout：强制结束加载态");

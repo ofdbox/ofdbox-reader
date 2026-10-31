@@ -9,10 +9,10 @@ pub mod wgpu;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{Page, Size};
-use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderRegion, RenderOptions};
+use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions, RenderRegion};
 
 use crate::geometry::{dpi_bucket, page_device_size};
-use crate::tiles::{TileKey, TILE_PX};
+use crate::tiles::{TILE_PX, TileKey};
 
 /// 一张 tile 的 RGBA8 位图（直通 alpha）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,9 +37,9 @@ impl TileImage {
             return None;
         }
         let index = ((y * self.width + x) * 4) as usize;
-        self.data.get(index..index + 4).map(|slice| {
-            [slice[0], slice[1], slice[2], slice[3]]
-        })
+        self.data
+            .get(index..index + 4)
+            .map(|slice| [slice[0], slice[1], slice[2], slice[3]])
     }
 }
 
@@ -171,11 +171,7 @@ impl Rasterizer for CpuRasterizer {
 }
 
 /// 为一页计算所有 tile 的视图参数。
-pub fn tile_views_for_page(
-    page_index: usize,
-    page_mm: (f64, f64),
-    dpi: f64,
-) -> Vec<TileView> {
+pub fn tile_views_for_page(page_index: usize, page_mm: (f64, f64), dpi: f64) -> Vec<TileView> {
     let device = page_device_size(page_mm, dpi);
     let cols = device.0.div_ceil(TILE_PX);
     let rows = device.1.div_ceil(TILE_PX);

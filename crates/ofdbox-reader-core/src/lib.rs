@@ -282,7 +282,8 @@ struct FontState {
 }
 
 impl SharedFontProvider {
-    fn new() -> Self {        Self {
+    fn new() -> Self {
+        Self {
             state: Arc::new(Mutex::new(FontState {
                 fonts: HashMap::new(),
                 policy: FontMatchPolicy::default(),
@@ -608,10 +609,7 @@ impl ReaderDocument {
     /// 页面内容树。
     ///
     /// 显示核心用它在自己的光栅器上按任意区域/DPI 渲染；页面只解析一次，之后走缓存。
-    pub fn page(
-        &mut self,
-        index: usize,
-    ) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
+    pub fn page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
         self.load_page(index)
     }
 
@@ -827,10 +825,7 @@ impl ReaderSession {
     }
 
     /// 取页面内容树，供显示核心按区域/DPI 自行光栅化。
-    pub fn page(
-        &mut self,
-        index: usize,
-    ) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
+    pub fn page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.page(index)
     }

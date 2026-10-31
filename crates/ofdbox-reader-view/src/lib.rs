@@ -26,12 +26,10 @@ pub mod tiles;
 pub use cache::{DEFAULT_TILE_BUDGET_BYTES, TileCache};
 pub use compose::{FrameImage, PAPER, compose_frame, compose_png, encode_png};
 pub use core::{ViewCore, ViewError, ViewParams, overlay_from_rects, search_hit_positions};
-pub use frame::{
-    DirtyRect, FramePlan, OverlayKind, OverlayRect, PageOverlay, merge_dirty,
-};
+pub use frame::{DirtyRect, FramePlan, OverlayKind, OverlayRect, PageOverlay, merge_dirty};
 pub use geometry::{
-    DisplayMode, PX_PER_MM, actual_size, clamp_zoom, dpi_bucket, dpi_for_zoom,
-    page_device_size, page_display_size, zoom_for_mode,
+    DisplayMode, PX_PER_MM, actual_size, clamp_zoom, dpi_bucket, dpi_for_zoom, page_device_size,
+    page_display_size, zoom_for_mode,
 };
 pub use layout::{DocumentLayout, PAGE_GAP_PX, PageSlot};
 pub use present::{
@@ -39,8 +37,8 @@ pub use present::{
     WebviewTile, parse_tile_uri, tile_uri, tile_uri_at, webview_tiles,
 };
 pub use raster::{
-    BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView,
-    rasterize_page_tiles, tile_views_for_page,
+    BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView, rasterize_page_tiles,
+    tile_views_for_page,
 };
 pub use tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
 

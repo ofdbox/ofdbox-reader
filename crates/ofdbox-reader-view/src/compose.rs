@@ -25,9 +25,9 @@ impl FrameImage {
             return None;
         }
         let index = ((y * self.width + x) * 4) as usize;
-        self.data.get(index..index + 4).map(|slice| {
-            [slice[0], slice[1], slice[2], slice[3]]
-        })
+        self.data
+            .get(index..index + 4)
+            .map(|slice| [slice[0], slice[1], slice[2], slice[3]])
     }
 }
 
@@ -90,12 +90,8 @@ pub fn compose_frame(plan: &FramePlan, cache: &mut TileCache) -> FrameImage {
 fn blend_overlay(data: &mut [u8], width: u32, height: u32, overlay: OverlayRect) {
     let x0 = overlay.x.floor().max(0.0) as u32;
     let y0 = overlay.y.floor().max(0.0) as u32;
-    let x1 = (overlay.x + overlay.width)
-        .ceil()
-        .min(f64::from(width)) as u32;
-    let y1 = (overlay.y + overlay.height)
-        .ceil()
-        .min(f64::from(height)) as u32;
+    let x1 = (overlay.x + overlay.width).ceil().min(f64::from(width)) as u32;
+    let y1 = (overlay.y + overlay.height).ceil().min(f64::from(height)) as u32;
     if x1 <= x0 || y1 <= y0 {
         return;
     }

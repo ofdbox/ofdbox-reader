@@ -27,7 +27,9 @@ impl Canvas2dPresenter {
             .ok_or_else(|| PresentError::Platform("canvas 没有 2d 上下文".to_owned()))?;
         let ctx = context
             .dyn_into::<CanvasRenderingContext2d>()
-            .map_err(|_| PresentError::Platform("canvas 上下文不是 CanvasRenderingContext2d".to_owned()))?;
+            .map_err(|_| {
+                PresentError::Platform("canvas 上下文不是 CanvasRenderingContext2d".to_owned())
+            })?;
         Ok(Self {
             canvas,
             ctx,
@@ -50,12 +52,8 @@ impl Canvas2dPresenter {
         let array = js_sys::Uint8ClampedArray::from(&tile.data[..]);
         let image = ImageData::new_with_js_u8_clamped_array_and_sh(&array, tile.width, tile.height)
             .map_err(|error| PresentError::Platform(format!("创建 ImageData 失败: {error:?}")))?;
-        let (dirty_x, dirty_y, dirty_width, dirty_height) = dirty.unwrap_or((
-            0.0,
-            0.0,
-            f64::from(tile.width),
-            f64::from(tile.height),
-        ));
+        let (dirty_x, dirty_y, dirty_width, dirty_height) =
+            dirty.unwrap_or((0.0, 0.0, f64::from(tile.width), f64::from(tile.height)));
         self.ctx
             .put_image_data_with_dirty_x_and_dirty_y_and_dirty_width_and_dirty_height(
                 &image,

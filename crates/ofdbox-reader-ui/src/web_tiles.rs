@@ -114,8 +114,7 @@ mod imp {
         parts.push(&array.buffer());
         let options = web_sys::BlobPropertyBag::new();
         options.set_type("image/png");
-        let blob =
-            web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;
+        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;
         web_sys::Url::create_object_url_with_blob(&blob).ok()
     }
 
@@ -339,9 +338,9 @@ mod imp {
         fn cached(&self, job: &Job) -> bool {
             match job {
                 Job::Tile(key) => self.urls.contains_key(&key_of(key)),
-                Job::Page { page, dpi } => {
-                    self.pages.contains_key(&page_id(*page as usize, (*dpi).min(PAGE_IMAGE_DPI_CAP)))
-                }
+                Job::Page { page, dpi } => self
+                    .pages
+                    .contains_key(&page_id(*page as usize, (*dpi).min(PAGE_IMAGE_DPI_CAP))),
             }
         }
 
@@ -473,5 +472,5 @@ mod imp {
 }
 
 pub use imp::{
-    generation, install, invalidate, needs_fonts, page_url, set_fonts, step, set_plan, url,
+    generation, install, invalidate, needs_fonts, page_url, set_fonts, set_plan, step, url,
 };

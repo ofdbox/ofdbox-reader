@@ -296,7 +296,10 @@ impl ReaderHandle {
         name: String,
         bytes: Vec<u8>,
         password: Option<String>,
-        fonts: Option<(Vec<(String, std::sync::Arc<[u8]>)>, Option<std::sync::Arc<[u8]>>)>,
+        fonts: Option<(
+            Vec<(String, std::sync::Arc<[u8]>)>,
+            Option<std::sync::Arc<[u8]>>,
+        )>,
     ) {
         self.loading.set(true);
         self.error.set(None);
@@ -314,12 +317,9 @@ impl ReaderHandle {
         session.set_thumbnail_options(self.thumbnail_options);
         session.set_font_policy((self.font_policy)());
         let result = match fonts {
-            Some((fonts, fallback)) => session.open_bytes_with_fonts(
-                bytes.clone(),
-                password.as_deref(),
-                fonts,
-                fallback,
-            ),
+            Some((fonts, fallback)) => {
+                session.open_bytes_with_fonts(bytes.clone(), password.as_deref(), fonts, fallback)
+            }
             None => session.open_bytes_with_password(bytes.clone(), password.as_deref()),
         };
 
@@ -910,7 +910,8 @@ impl ReaderHandle {
             self.refresh();
             self.restart_thumbnails();
         } else {
-            self.error.set(Some("请先打开 OFD、PDF 或 DOCX 文档".to_owned()));
+            self.error
+                .set(Some("请先打开 OFD、PDF 或 DOCX 文档".to_owned()));
         }
     }
 

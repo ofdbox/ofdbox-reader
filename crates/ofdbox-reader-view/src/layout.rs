@@ -33,7 +33,11 @@ impl PageSlot {
     }
 
     /// 与视口（文档坐标）相交的部分；不相交返回 `None`。
-    pub fn visible_local(&self, scroll: (f64, f64), viewport: (f64, f64)) -> Option<(f64, f64, f64, f64)> {
+    pub fn visible_local(
+        &self,
+        scroll: (f64, f64),
+        viewport: (f64, f64),
+    ) -> Option<(f64, f64, f64, f64)> {
         let x0 = (scroll.0 - self.left_px).max(0.0);
         let y0 = (scroll.1 - self.top_px).max(0.0);
         let x1 = (scroll.0 + viewport.0 - self.left_px).min(self.size_px.0);
@@ -60,7 +64,12 @@ pub struct DocumentLayout {
 
 impl DocumentLayout {
     /// 单页：只布局当前页，页面顶部与视口顶部对齐。
-    pub fn single(page_sizes: &[(f64, f64)], current: usize, zoom: f64, viewport: (f64, f64)) -> Self {
+    pub fn single(
+        page_sizes: &[(f64, f64)],
+        current: usize,
+        zoom: f64,
+        viewport: (f64, f64),
+    ) -> Self {
         let page = page_sizes.get(current).copied().unwrap_or((210.0, 297.0));
         let size_px = page_display_size(zoom, page);
         let left = ((viewport.0 - size_px.0) / 2.0).max(0.0);

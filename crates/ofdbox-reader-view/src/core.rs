@@ -19,12 +19,9 @@ use std::sync::Arc;
 use ofdbox_folio::ir::{Page, Rect, TextPosition};
 use ofdbox_reader_core::{ReaderError, ReaderSession, SearchHitInfo};
 
-use crate::frame::{
-    DirtyRect, FramePlan, OverlayKind, OverlayRect, PageOverlay, merge_dirty,
-};
+use crate::frame::{DirtyRect, FramePlan, OverlayKind, OverlayRect, PageOverlay, merge_dirty};
 use crate::geometry::{
-    DisplayMode, PX_PER_MM, clamp_zoom, dpi_bucket, dpi_for_zoom, page_device_size,
-    zoom_for_mode,
+    DisplayMode, PX_PER_MM, clamp_zoom, dpi_bucket, dpi_for_zoom, page_device_size, zoom_for_mode,
 };
 use crate::layout::{DocumentLayout, PAGE_GAP_PX};
 use crate::raster::{TileView, tile_views_for_page};
@@ -478,10 +475,7 @@ impl ViewCore {
         Some(TileView {
             key,
             size_px: tile_size(device, key.col, key.row),
-            origin_px: (
-                f64::from(key.col * TILE_PX),
-                f64::from(key.row * TILE_PX),
-            ),
+            origin_px: (f64::from(key.col * TILE_PX), f64::from(key.row * TILE_PX)),
             dpi,
         })
     }
@@ -676,9 +670,12 @@ impl ViewCore {
         let push_css = |dirty: &mut Vec<DirtyRect>, x: f64, y: f64, w: f64, h: f64| {
             let x = (x - nx) * dpr;
             let y = (y - ny) * dpr;
-            if let Some(rect) =
-                DirtyRect::new(x.round() as i32, y.round() as i32, (w * dpr).round() as u32, (h * dpr).round() as u32)
-            {
+            if let Some(rect) = DirtyRect::new(
+                x.round() as i32,
+                y.round() as i32,
+                (w * dpr).round() as u32,
+                (h * dpr).round() as u32,
+            ) {
                 dirty.push(rect);
             }
         };
@@ -748,7 +745,9 @@ mod tests {
         let view = core.tile_view(TileKey::new(0, 96, 0, 0)).expect("tile");
         assert_eq!(view.size_px, (512, 512));
         assert_eq!(view.origin_px, (0.0, 0.0));
-        let last = core.tile_view(TileKey::new(0, 96, 1, 2)).expect("last tile");
+        let last = core
+            .tile_view(TileKey::new(0, 96, 1, 2))
+            .expect("last tile");
         assert_eq!(last.size_px, (282, 99));
     }
 

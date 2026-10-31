@@ -161,7 +161,10 @@ mod tests {
         let first = page_display_size(zoom, pages[0]);
         let second = page_display_size(zoom, pages[1]);
         assert!((second.0 - 798.0).abs() < 1.0, "最宽页应铺满: {second:?}");
-        assert!((first.0 * 2.0 - second.0).abs() < 2.0, "窄页按同一倍率: {first:?}");
+        assert!(
+            (first.0 * 2.0 - second.0).abs() < 2.0,
+            "窄页按同一倍率: {first:?}"
+        );
     }
 
     #[test]

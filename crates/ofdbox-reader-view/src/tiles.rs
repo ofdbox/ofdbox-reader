@@ -92,8 +92,12 @@ pub fn tile_range(
 
 /// 单块 tile 在整页设备像素坐标中的尺寸。
 pub fn tile_size(page_device_size: (u32, u32), col: u32, row: u32) -> (u32, u32) {
-    let width = TILE_PX.min(page_device_size.0.saturating_sub(col * TILE_PX)).max(1);
-    let height = TILE_PX.min(page_device_size.1.saturating_sub(row * TILE_PX)).max(1);
+    let width = TILE_PX
+        .min(page_device_size.0.saturating_sub(col * TILE_PX))
+        .max(1);
+    let height = TILE_PX
+        .min(page_device_size.1.saturating_sub(row * TILE_PX))
+        .max(1);
     (width, height)
 }
 

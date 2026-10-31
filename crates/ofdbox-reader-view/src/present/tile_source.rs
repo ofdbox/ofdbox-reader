@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-
 use crate::cache::{DEFAULT_TILE_BUDGET_BYTES, TileCache};
 use crate::compose::encode_png;
 use crate::core::{ViewCore, ViewError};
@@ -180,12 +179,9 @@ impl TileSource {
                     let page = self.core.page(placement.key.page as usize)?;
                     let image = Arc::new(self.rasterizer.rasterize(&page, &view)?);
                     self.cache.insert(placement.key, Arc::clone(&image));
-                    if let Some(rect) = DirtyRect::new(
-                        placement.x,
-                        placement.y,
-                        placement.width,
-                        placement.height,
-                    ) {
+                    if let Some(rect) =
+                        DirtyRect::new(placement.x, placement.y, placement.width, placement.height)
+                    {
                         missing_dirty.push(rect);
                     }
                     image
@@ -244,7 +240,9 @@ impl TileSource {
     ) -> Result<TileImage, TileSourceError> {
         self.touch_page(page as u32);
         let page = self.core.page(page)?;
-        Ok(self.cpu_thumbnail.rasterize_thumbnail(&page, max_dimension)?)
+        Ok(self
+            .cpu_thumbnail
+            .rasterize_thumbnail(&page, max_dimension)?)
     }
 }
 
@@ -362,7 +360,19 @@ mod tests {
     fn generation_mismatch_returns_none() {
         let mut source = TileSource::new(1 << 20);
         // 没打开文档，页尺寸为空；generation=0 但 tile_view 返回 None。
-        assert!(source.tile_png(TileKey::new(0, 96, 0, 0), 0).ok().flatten().is_none());
-        assert!(source.tile_png(TileKey::new(0, 96, 0, 0), 1).ok().flatten().is_none());
+        assert!(
+            source
+                .tile_png(TileKey::new(0, 96, 0, 0), 0)
+                .ok()
+                .flatten()
+                .is_none()
+        );
+        assert!(
+            source
+                .tile_png(TileKey::new(0, 96, 0, 0), 1)
+                .ok()
+                .flatten()
+                .is_none()
+        );
     }
 }

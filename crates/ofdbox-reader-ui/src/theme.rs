@@ -977,8 +977,14 @@ mod tests {
     #[test]
     fn layout_constants_match_css() {
         // tile 渲染按这些数值算可视区域，和样式表脱节会让首/末行 tile 缺失。
-        assert!(READER_CSS.contains(&format!("padding: {STAGE_PAD}px")), "stage 内边距");
-        assert!(READER_CSS.contains(&format!("gap: {PAGE_GAP}px")), "页面间距");
+        assert!(
+            READER_CSS.contains(&format!("padding: {STAGE_PAD}px")),
+            "stage 内边距"
+        );
+        assert!(
+            READER_CSS.contains(&format!("gap: {PAGE_GAP}px")),
+            "页面间距"
+        );
         assert!(
             READER_CSS.contains(&format!("padding: {COLUMN_PAD}px 0")),
             "page-column 内边距"

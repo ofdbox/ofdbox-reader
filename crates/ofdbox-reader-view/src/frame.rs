@@ -31,8 +31,14 @@ impl DirtyRect {
     pub fn clamp_to(self, viewport: (u32, u32)) -> Option<Self> {
         let x0 = self.x.max(0);
         let y0 = self.y.max(0);
-        let x1 = self.x.saturating_add(self.width as i32).min(viewport.0 as i32);
-        let y1 = self.y.saturating_add(self.height as i32).min(viewport.1 as i32);
+        let x1 = self
+            .x
+            .saturating_add(self.width as i32)
+            .min(viewport.0 as i32);
+        let y1 = self
+            .y
+            .saturating_add(self.height as i32)
+            .min(viewport.1 as i32);
         Self::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
     }
 
@@ -164,7 +170,9 @@ pub struct FramePlan {
 impl FramePlan {
     /// 某个 tile 的放置位置。
     pub fn placement(&self, key: TileKey) -> Option<&TilePlacement> {
-        self.placements.iter().find(|placement| placement.key == key)
+        self.placements
+            .iter()
+            .find(|placement| placement.key == key)
     }
 }
 
@@ -216,7 +224,11 @@ mod tests {
     #[test]
     fn dirty_rects_merge_when_overlapping() {
         let merged = merge_dirty(
-            vec![rect(0, 0, 100, 100), rect(50, 50, 100, 100), rect(400, 0, 10, 10)],
+            vec![
+                rect(0, 0, 100, 100),
+                rect(50, 50, 100, 100),
+                rect(400, 0, 10, 10),
+            ],
             (800, 800),
         );
         assert_eq!(merged.len(), 2);

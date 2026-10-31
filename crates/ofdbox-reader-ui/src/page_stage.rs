@@ -276,10 +276,9 @@ fn plan_web_jobs(ctx: &TileContext<'_>, boxes: &[PageBox]) -> Vec<crate::web_til
         };
         for row in row0..=row1 {
             for col in col0..=col1 {
-                let cx = page.left
-                    + (f64::from(col * TILE_PX) + f64::from(TILE_PX) / 2.0) / ctx.dpr;
-                let cy = page.top
-                    + (f64::from(row * TILE_PX) + f64::from(TILE_PX) / 2.0) / ctx.dpr;
+                let cx =
+                    page.left + (f64::from(col * TILE_PX) + f64::from(TILE_PX) / 2.0) / ctx.dpr;
+                let cy = page.top + (f64::from(row * TILE_PX) + f64::from(TILE_PX) / 2.0) / ctx.dpr;
                 jobs.push((
                     distance(cx, cy, center_x, center_y),
                     Job::Tile(TileKey::new(page.page, ctx.dpi, col, row)),
@@ -287,10 +286,7 @@ fn plan_web_jobs(ctx: &TileContext<'_>, boxes: &[PageBox]) -> Vec<crate::web_til
             }
         }
     }
-    jobs.sort_by(|a, b| {
-        b.0.partial_cmp(&a.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    jobs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     jobs.into_iter().map(|(_, job)| job).collect()
 }
 
@@ -454,7 +450,15 @@ pub fn PageStage(props: PageStageProps) -> Element {
     });
 
     // 每页在滚动内容里的位置：渲染和 Web 端 tile 光栅化共用这一份。
-    let boxes = page_boxes(&page_sizes, zoom, client, continuous, current, page_size, display);
+    let boxes = page_boxes(
+        &page_sizes,
+        zoom,
+        client,
+        continuous,
+        current,
+        page_size,
+        display,
+    );
 
     // Web 端：低倍率下整页渲染，放大后再退回 tile。
     let web_dpi = tile_ctx.as_ref().map(|ctx| ctx.dpi);
@@ -561,7 +565,15 @@ pub fn PageStage(props: PageStageProps) -> Element {
         let (scroll_left, scroll_top) = (scroll)();
         let client = (stage.0 + 2.0 * STAGE_PAD, stage.1 + 2.0 * STAGE_PAD);
         let display = page_display_size(zoom, page_size);
-        let boxes = page_boxes(&page_sizes, zoom, client, continuous, current, page_size, display);
+        let boxes = page_boxes(
+            &page_sizes,
+            zoom,
+            client,
+            continuous,
+            current,
+            page_size,
+            display,
+        );
         let ctx = TileContext {
             scroll_left,
             scroll_top,
@@ -868,7 +880,14 @@ mod tests {
     #[test]
     fn tiles_cover_the_visible_part_of_a_page() {
         // A4 在 96 DPI 下是 794×1123 设备像素，视口只露出左上 800×600。
-        let tiles = page_tiles(&ctx("ofdbox://tile"), 0, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
+        let tiles = page_tiles(
+            &ctx("ofdbox://tile"),
+            0,
+            (210.0, 297.0),
+            (794.0, 1123.0),
+            0.0,
+            0.0,
+        );
         // 512 一列/一行 → 2 列 × 2 行（预取边距让第二行也进来）。
         assert_eq!(tiles.len(), 4, "{tiles:?}");
         assert_eq!(tiles[0].key, "0/96/0/0");
@@ -876,7 +895,10 @@ mod tests {
         assert_eq!((tiles[0].left, tiles[0].top), (0.0, 0.0));
         assert_eq!((tiles[0].width, tiles[0].height), (512.0, 512.0));
         // 最后一列的 tile 贴着页面右边缘，宽度是余量。
-        let last = tiles.iter().find(|tile| tile.key == "0/96/1/0").expect("第二列");
+        let last = tiles
+            .iter()
+            .find(|tile| tile.key == "0/96/1/0")
+            .expect("第二列");
         assert_eq!(last.left, 512.0);
         assert_eq!(last.width, 282.0);
     }
@@ -904,7 +926,10 @@ mod tests {
         assert_eq!(first.url, "http://ofdbox.localhost/tile/1/192/0/0.png?g=3");
         // 设备像素 512 / dpr 2 = 256 CSS px。
         assert_eq!((first.width, first.height), (256.0, 256.0));
-        let second = tiles.iter().find(|tile| tile.key == "1/192/1/0").expect("第二列");
+        let second = tiles
+            .iter()
+            .find(|tile| tile.key == "1/192/1/0")
+            .expect("第二列");
         assert_eq!(second.left, 256.0);
     }
 
@@ -916,7 +941,10 @@ mod tests {
         ctx.scroll_top = 1024.0;
         let tiles = page_tiles(&ctx, 0, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
         assert!(tiles.iter().any(|tile| tile.key == "0/96/0/2"), "{tiles:?}");
-        assert!(!tiles.iter().any(|tile| tile.key == "0/96/0/0"), "{tiles:?}");
+        assert!(
+            !tiles.iter().any(|tile| tile.key == "0/96/0/0"),
+            "{tiles:?}"
+        );
     }
 
     #[test]

@@ -10,9 +10,7 @@ use std::sync::Arc;
 use ofdbox_folio::ir::{Element, Group, Page, Paint, Scene};
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
 
-use crate::raster::{
-    BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView,
-};
+use crate::raster::{BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView};
 
 /// wgpu 光栅器。
 pub struct WgpuRasterizer {
@@ -30,7 +28,10 @@ impl WgpuRasterizer {
     }
 
     /// 复用外部设备（dioxus-native `DeviceHandle` 等）。
-    pub fn with_device_queue(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, RasterError> {
+    pub fn with_device_queue(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    ) -> Result<Self, RasterError> {
         Self::from_shared(Arc::new(WgpuContext::from_device_queue(device, queue)))
     }
 
@@ -112,8 +113,7 @@ fn group_supported(group: &Group) -> bool {
 mod tests {
     use super::*;
     use ofdbox_folio::ir::{
-        FillRule, Group, Matrix, Path, PathElement, Point, Rgba, Scene, Size, TextElement,
-        GlyphRun,
+        FillRule, GlyphRun, Group, Matrix, Path, PathElement, Point, Rgba, Scene, Size, TextElement,
     };
 
     fn rect_scene() -> Scene {
