@@ -23,7 +23,7 @@ use ofdbox_folio::{Document, OpenOptions};
 #[command(
     name = "ofdbox",
     version,
-    about = "OFD / PDF / DOCX / PNG 批量转换工具"
+    about = "OFD / PDF / DOCX / PNG batch converter"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -32,7 +32,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// 批量转换文件或目录。
+    /// Convert files or directories in batch.
     Convert(ConvertArgs),
 }
 
@@ -40,7 +40,7 @@ enum Command {
 enum InputFormat {
     Ofd,
     Pdf,
-    /// Word 文档：先读成 Flow IR，再排版，最后写出目标格式。
+    /// Word documents: read into Flow IR, lay out, then write the target format.
     Docx,
 }
 
@@ -49,53 +49,53 @@ enum OutputFormat {
     Ofd,
     Pdf,
     Png,
-    /// DOCX 归一化：DOCX → Flow IR → DOCX（只支持 DOCX 输入）。
+    /// DOCX normalization: DOCX -> Flow IR -> DOCX (DOCX input only).
     Docx,
 }
 
 #[derive(Parser)]
 struct ConvertArgs {
-    /// 输入文件或目录，可重复。
+    /// Input files or directories; repeatable.
     #[arg(required = true)]
     inputs: Vec<PathBuf>,
 
-    /// 目标格式。
+    /// Target format.
     #[arg(short = 't', long, value_enum)]
     to: OutputFormat,
 
-    /// 输入格式；不填时按扩展名识别。
+    /// Input format; detected from the extension when omitted.
     #[arg(short = 'f', long, value_enum)]
     from: Option<InputFormat>,
 
-    /// 输出目录。
+    /// Output directory.
     #[arg(short = 'o', long, default_value = "converted")]
     output: PathBuf,
 
-    /// 页码，例如 1-3,5；默认全部。
+    /// Page range, e.g. 1-3,5; all pages by default.
     #[arg(long, default_value = "1-")]
     pages: String,
 
-    /// PNG 渲染 DPI。
+    /// PNG render DPI.
     #[arg(long, default_value_t = 144.0)]
     dpi: f64,
 
-    /// PDF 转 OFD 时保留矢量内容；默认按 144 DPI 栅格化（DOCX 输入不适用）。
+    /// Keep vector content when converting PDF to OFD; rasterizes at 144 DPI by default (not applicable to DOCX input).
     #[arg(long)]
     vector: bool,
 
-    /// 已存在文件直接覆盖；默认自动改名。
+    /// Overwrite existing files; by default a new name is chosen automatically.
     #[arg(long)]
     force: bool,
 
-    /// 不递归子目录。
+    /// Do not recurse into subdirectories.
     #[arg(long)]
     no_recursive: bool,
 
-    /// 只输出错误和汇总。
+    /// Print only errors and the summary.
     #[arg(long)]
     quiet: bool,
 
-    /// 将汇总和失败明细写入文件。
+    /// Write the summary and failure details to a file.
     #[arg(long)]
     report: Option<PathBuf>,
 }
@@ -106,17 +106,17 @@ struct Stats {
     failed: usize,
     skipped: Vec<String>,
     diagnostics: BTreeMap<String, usize>,
-    /// 渲染期诊断明细，写进 `--report`，例如跳过的图片与降级的蒙版。
+    /// Render diagnostics written to `--report` (skipped images, degraded masks).
     render_notes: Vec<String>,
-    /// DOCX 读入与排版诊断明细，写进 `--report`。
+    /// DOCX read/layout diagnostics written to `--report`.
     layout_notes: Vec<String>,
-    /// 族名 → 实际字体文件，写进 `--report`。
+    /// Family name -> actual font file, written to `--report`.
     fonts: BTreeMap<String, String>,
 }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("错误: {error:#}");
+        eprintln!("error: {error:#}");
         std::process::exit(1);
     }
 }
@@ -126,11 +126,15 @@ fn run() -> Result<()> {
         command: Command::Convert(args),
     } = Cli::parse();
     if !(args.dpi.is_finite() && args.dpi > 0.0) {
-        anyhow::bail!("--dpi 必须是正数");
+        anyhow::bail!("--dpi must be a positive number");
     }
     let pages = PageSpec::parse(&args.pages)?;
-    fs::create_dir_all(&args.output)
-        .with_context(|| format!("无法创建输出目录 {}", args.output.display()))?;
+    fs::create_dir_all(&args.output).with_context(|| {
+        format!(
+            "failed to create output directory {}",
+            args.output.display()
+        )
+    })?;
     let mut files = Vec::new();
     for input in &args.inputs {
         if input.is_file() {
@@ -138,13 +142,13 @@ fn run() -> Result<()> {
         } else if input.is_dir() {
             collect_files(input, input, args.from, args.no_recursive, &mut files);
         } else {
-            anyhow::bail!("输入不存在: {}", input.display());
+            anyhow::bail!("input does not exist: {}", input.display());
         }
     }
     files.sort();
     files.dedup();
     if files.is_empty() {
-        anyhow::bail!("没有找到可转换的输入文件");
+        anyhow::bail!("no convertible input files found");
     }
 
     let mut stats = Stats {
@@ -170,7 +174,7 @@ fn run() -> Result<()> {
                 _ => {
                     stats
                         .skipped
-                        .push(format!("{}: 无法识别格式", file.display()));
+                        .push(format!("{}: unrecognized format", file.display()));
                     continue;
                 }
             },
@@ -196,9 +200,9 @@ fn run() -> Result<()> {
                 stats.pages += page_count;
                 if !args.quiet {
                     let unit = if matches!(args.to, OutputFormat::Docx) {
-                        "块"
+                        "blocks"
                     } else {
-                        "页"
+                        "pages"
                     };
                     println!(
                         "{label}: {page_count} {unit} -> {}/{} ({:.2}s)",
@@ -219,7 +223,7 @@ fn run() -> Result<()> {
     }
     let elapsed = started.elapsed().as_secs_f64();
     let summary = format!(
-        "完成: 文档={} 页={} 失败={} 跳过={} 耗时={elapsed:.2}s 文档/s={:.2} 页/s={:.2}",
+        "done: documents={} pages={} failed={} skipped={} elapsed={elapsed:.2}s docs/s={:.2} pages/s={:.2}",
         stats.docs,
         stats.pages,
         stats.failed,
@@ -230,7 +234,7 @@ fn run() -> Result<()> {
     eprintln!("{summary}");
     if !stats.diagnostics.is_empty() {
         eprintln!(
-            "诊断: {}",
+            "diagnostics: {}",
             stats
                 .diagnostics
                 .iter()
@@ -256,7 +260,8 @@ fn run() -> Result<()> {
         for item in &stats.skipped {
             text.push_str(&format!("FAILED {item}\n"));
         }
-        fs::write(&report, text).with_context(|| format!("无法写报告 {}", report.display()))?;
+        fs::write(&report, text)
+            .with_context(|| format!("failed to write report {}", report.display()))?;
     }
     if stats.failed > 0 {
         std::process::exit(1);
@@ -280,7 +285,7 @@ fn convert(
 ) -> Result<usize> {
     if matches!(to, OutputFormat::Docx) {
         if !matches!(from, InputFormat::Docx) {
-            anyhow::bail!("只有 DOCX 输入能写出 DOCX");
+            anyhow::bail!("only DOCX input can be written as DOCX");
         }
         return normalize_docx(file, output, relative, stem, force, stats);
     }
@@ -298,18 +303,18 @@ fn convert(
             convert_pdf_to_ofd(file, output, relative, stem, pages, vector, force, stats)
         }
         (InputFormat::Ofd, OutputFormat::Ofd) | (InputFormat::Pdf, OutputFormat::Pdf) => {
-            anyhow::bail!("输入和输出格式相同")
+            anyhow::bail!("input and output formats are identical")
         }
         (InputFormat::Ofd, OutputFormat::Docx) | (InputFormat::Pdf, OutputFormat::Docx) => {
-            anyhow::bail!("只有 DOCX 输入能写出 DOCX")
+            anyhow::bail!("only DOCX input can be written as DOCX")
         }
-        (InputFormat::Docx, _) => unreachable!("DOCX 在上一行提前返回"),
+        (InputFormat::Docx, _) => unreachable!("DOCX returns early on the previous line"),
     }
 }
 
-/// DOCX 输入：读成 Flow IR → 排版 → 写出 OFD / PDF / PNG。
+/// DOCX input: read into Flow IR -> lay out -> write OFD / PDF / PNG.
 ///
-/// 与其它输入的区别在于版式是**算出来的**：这里先排版，再像普通文档一样导出。
+/// Unlike other inputs the layout is **computed**: lay out first, then export like a normal document.
 #[allow(clippy::too_many_arguments)]
 fn convert_docx(
     file: &Path,
@@ -332,13 +337,15 @@ fn convert_docx(
                 &ofdbox_folio::ofd::OfdWriteOptions::default(),
             )?;
             let path = target_path(output, relative, stem, "ofd", force);
-            fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+            fs::write(&path, bytes)
+                .with_context(|| format!("failed to write {}", path.display()))?;
         }
         OutputFormat::Pdf => {
             let bytes =
                 ofdbox_folio::pdf::write_fixed(&fixed, &ofdbox_folio::pdf::PdfOptions::default())?;
             let path = target_path(output, relative, stem, "pdf", force);
-            fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+            fs::write(&path, bytes)
+                .with_context(|| format!("failed to write {}", path.display()))?;
         }
         OutputFormat::Png => {
             let mut renderer = CpuRenderer::new(RenderOptions::default());
@@ -348,12 +355,12 @@ fn convert_docx(
                 record_render_diagnostics(stats, file, index, renderer.take_report());
             }
         }
-        OutputFormat::Docx => unreachable!("DOCX 输出已在 convert 入口处理"),
+        OutputFormat::Docx => unreachable!("DOCX output is handled at the convert entry point"),
     }
     Ok(page_count)
 }
 
-/// DOCX 归一化：读成 Flow IR 再写回 DOCX（不排版）。
+/// DOCX normalization: read into Flow IR and write back as DOCX (no layout).
 fn normalize_docx(
     file: &Path,
     output: &Path,
@@ -363,25 +370,25 @@ fn normalize_docx(
     stats: &mut Stats,
 ) -> Result<usize> {
     let flow = read_flow_path(file, &DocxReadOptions::default())
-        .with_context(|| format!("无法读取 DOCX {}", file.display()))?;
+        .with_context(|| format!("failed to read DOCX {}", file.display()))?;
     for diagnostic in &flow.report.diagnostics {
         let name = format!("{:?}", diagnostic.code);
         *stats.diagnostics.entry(name).or_insert(0) += 1;
         stats
             .layout_notes
-            .push(format!("{} 读入: {}", file.display(), diagnostic.message));
+            .push(format!("{} read: {}", file.display(), diagnostic.message));
     }
     let (bytes, report) = write_flow_with_report(&flow, &DocxWriteOptions::default())
-        .with_context(|| format!("无法写出 DOCX {}", file.display()))?;
+        .with_context(|| format!("failed to write DOCX {}", file.display()))?;
     for diagnostic in &report.diagnostics {
         let name = format!("{:?}", diagnostic.code);
         *stats.diagnostics.entry(name).or_insert(0) += 1;
         stats
             .layout_notes
-            .push(format!("{} 写出: {}", file.display(), diagnostic.message));
+            .push(format!("{} write: {}", file.display(), diagnostic.message));
     }
     let path = target_path(output, relative, stem, "docx", force);
-    fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+    fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(flow
         .sections
         .iter()
@@ -389,21 +396,21 @@ fn normalize_docx(
         .sum())
 }
 
-/// 读取 DOCX 并排版成 Fixed IR，同时把两级诊断记进统计。
+/// Read DOCX, lay it out into Fixed IR and record both levels of diagnostics.
 fn create_fixed(file: &Path, stats: &mut Stats) -> Result<FixedDocument> {
     let flow = read_flow_path(file, &DocxReadOptions::default())
-        .with_context(|| format!("无法读取 DOCX {}", file.display()))?;
+        .with_context(|| format!("failed to read DOCX {}", file.display()))?;
     for diagnostic in &flow.report.diagnostics {
         let name = format!("{:?}", diagnostic.code);
         *stats.diagnostics.entry(name).or_insert(0) += 1;
         stats
             .layout_notes
-            .push(format!("{} 读入: {}", file.display(), diagnostic.message));
+            .push(format!("{} read: {}", file.display(), diagnostic.message));
     }
     let mut fonts = SystemFonts::new();
     let mut fixed = layout_with(&flow, &mut fonts, LayoutOptions::default())
-        .with_context(|| format!("排版失败 {}", file.display()))?;
-    // 记录实际用到的字体文件：页数与断行都由它决定，报告里要能解释。
+        .with_context(|| format!("layout failed {}", file.display()))?;
+    // Record the font files actually used: they decide pagination and line breaks, so report them.
     for font in fonts.used_fonts() {
         stats
             .fonts
@@ -415,7 +422,7 @@ fn create_fixed(file: &Path, stats: &mut Stats) -> Result<FixedDocument> {
         *stats.diagnostics.entry(name).or_insert(0) += 1;
         stats
             .layout_notes
-            .push(format!("{} 排版: {}", file.display(), diagnostic.message));
+            .push(format!("{} layout: {}", file.display(), diagnostic.message));
     }
     fixed.metadata.title = flow
         .metadata
@@ -425,12 +432,12 @@ fn create_fixed(file: &Path, stats: &mut Stats) -> Result<FixedDocument> {
     Ok(fixed)
 }
 
-/// 按页码子集裁剪排版结果；大纲跟着重映射。
+/// Trim the layout to the page subset; the outline is remapped.
 fn select_fixed_pages(mut fixed: FixedDocument, pages: &PageSpec) -> Result<FixedDocument> {
     let total = fixed.pages.len();
     let selected = pages.select(total);
     if selected.is_empty() {
-        anyhow::bail!("页码超出范围（共 {total} 页）");
+        anyhow::bail!("page out of range (total {total} pages)");
     }
     if selected.len() == total {
         return Ok(fixed);
@@ -451,7 +458,7 @@ fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
             format: Some(match format {
                 InputFormat::Ofd => SourceFormat::Ofd,
                 InputFormat::Pdf => SourceFormat::Pdf,
-                InputFormat::Docx => anyhow::bail!("DOCX 不走 Document 打开路径"),
+                InputFormat::Docx => anyhow::bail!("DOCX does not use the Document open path"),
             }),
             font_provider: Some(Box::new(SystemFonts::new())),
             ..OpenOptions::default()
@@ -462,7 +469,7 @@ fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
 fn select_pages(document: &Document, pages: &PageSpec) -> Result<Vec<usize>> {
     let selected = pages.select(document.info().page_count);
     if selected.is_empty() {
-        anyhow::bail!("页码超出范围");
+        anyhow::bail!("page out of range");
     }
     Ok(selected)
 }
@@ -492,14 +499,14 @@ fn convert_to_pdf(
         record_diagnostics(stats, &page);
         fixed.pages.push((*page).clone());
     }
-    // 优先沿用源文档大纲；源文档没有大纲（或一条都没落在导出范围内）时退回逐页书签。
+    // Prefer the source outline; fall back to per-page bookmarks when it is missing or out of range.
     fixed.outline = remap_outline(&source_outline, &index_map);
     if fixed.outline.is_empty() {
         fixed.outline = selected
             .iter()
             .enumerate()
             .map(|(output_index, index)| OutlineItem {
-                title: format!("第 {} 页", index + 1),
+                title: format!("Page {}", index + 1),
                 destination: Destination {
                     page: output_index,
                     point: Point::new(0.0, 0.0),
@@ -510,11 +517,11 @@ fn convert_to_pdf(
     }
     let bytes = ofdbox_folio::pdf::write_fixed(&fixed, &ofdbox_folio::pdf::PdfOptions::default())?;
     let path = target_path(output, relative, stem, "pdf", force);
-    fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+    fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(selected.len())
 }
 
-/// 源页索引 → 导出页索引。
+/// Source page index -> exported page index.
 fn output_index_map(selected: &[usize]) -> HashMap<usize, usize> {
     selected
         .iter()
@@ -523,7 +530,7 @@ fn output_index_map(selected: &[usize]) -> HashMap<usize, usize> {
         .collect()
 }
 
-/// 把大纲重映射到导出页码；页码不在导出范围内时保留其子节点。
+/// Remap the outline to exported pages; entries outside the range keep their children.
 fn remap_outline(items: &[OutlineItem], map: &HashMap<usize, usize>) -> Vec<OutlineItem> {
     let mut output = Vec::new();
     for item in items {
@@ -605,7 +612,7 @@ fn convert_pdf_to_ofd(
     let bytes =
         ofdbox_folio::ofd::write_fixed(&fixed, &ofdbox_folio::ofd::OfdWriteOptions::default())?;
     let path = target_path(output, relative, stem, "ofd", force);
-    fs::write(&path, bytes).with_context(|| format!("无法写 {}", path.display()))?;
+    fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(selected.len())
 }
 
@@ -624,7 +631,7 @@ fn rasterize_page(renderer: &mut CpuRenderer, page: &Page) -> Result<Page> {
     let image = store
         .image(id)
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("无法创建页面图像"))?;
+        .ok_or_else(|| anyhow::anyhow!("failed to create page image"))?;
     let element = ImageElement {
         image,
         rect: Rect::default(),
@@ -652,7 +659,7 @@ fn render_png(renderer: &mut CpuRenderer, page: &Page, path: &Path, dpi: f64) ->
     let mut target = RasterTarget::from_size(page.display_size(), dpi)?;
     renderer.render_page(page, &mut target)?;
     let png = encode_png(&target)?;
-    fs::write(path, png).with_context(|| format!("无法写 {}", path.display()))?;
+    fs::write(path, png).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(())
 }
 
@@ -679,13 +686,13 @@ fn record_diagnostics(stats: &mut Stats, page: &Page) {
     }
 }
 
-/// 记录渲染器返回的诊断：计入汇总分类，并保留一条带文件与页码的明细。
+/// Record renderer diagnostics: count them in the summary and keep a per-file, per-page detail.
 fn record_render_diagnostics(stats: &mut Stats, file: &Path, page: usize, report: Report) {
     for diagnostic in report.diagnostics {
         let name = format!("{:?}", diagnostic.code);
         *stats.diagnostics.entry(name).or_insert(0) += 1;
         stats.render_notes.push(format!(
-            "{} 第{}页: {}",
+            "{} page {}: {}",
             file.display(),
             page + 1,
             diagnostic.message
@@ -835,12 +842,12 @@ impl PageSpec {
                 None => (part.parse::<usize>()?, Some(part.parse::<usize>()?)),
             };
             if start == 0 || end.is_some_and(|end| end < start) {
-                anyhow::bail!("页码无效: {part}");
+                anyhow::bail!("invalid page: {part}");
             }
             ranges.push((start, end));
         }
         if ranges.is_empty() {
-            anyhow::bail!("页码不能为空");
+            anyhow::bail!("page range must not be empty");
         }
         Ok(Self { ranges })
     }

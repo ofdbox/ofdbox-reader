@@ -1,13 +1,13 @@
-//! Web 端远程字体：HTTP（非安全上下文）拿不到本机字体时，按需下载内置中文子集。
+//! Web remote fonts: when HTTP (no secure context) cannot read local fonts, download built-in CJK subsets on demand.
 //!
-//! 只在 wasm 上编译；桌面端用系统字体，不参与这里。
+//! Compiled on wasm only; the desktop uses system fonts.
 //!
-//! 字体来源（均为 SIL OFL 1.1，见 `tools/subset_font.py` 与 `fonts/OFL.txt`）：
-//! - 宋体：Noto Serif SC → `ofdbox-song-gb2312.ttf`
-//! - 黑体：Noto Sans SC  → `ofdbox-hei-gb2312.ttf`
-//! - 楷体：霞鹜文楷（LXGW WenKai）→ `ofdbox-kai-gb2312.ttf`
+//! Font sources (all SIL OFL 1.1; see `tools/subset_font.py` and `fonts/OFL.txt`):
+//! - Song (serif): Noto Serif SC -> `ofdbox-song-gb2312.ttf`
+//! - Hei (sans): Noto Sans SC -> `ofdbox-hei-gb2312.ttf`
+//! - Kai (script): LXGW WenKai -> `ofdbox-kai-gb2312.ttf`
 //!
-//! 按需加载：只下载文档真正声明、且本机字体里没有的那几种。
+//! Loaded on demand: only the families the document declares and local fonts do not cover.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
-/// 内置字体种类。
+/// Built-in font preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Preset {
     Song,
@@ -46,7 +46,7 @@ impl Preset {
         }
     }
 
-    /// 状态提示用的中文名。
+    /// Display name used in status messages.
     pub fn label(self) -> &'static str {
         match self {
             Self::Song => "宋体",
@@ -56,10 +56,10 @@ impl Preset {
     }
 }
 
-/// 已下载的字体字节（同一次会话里每种只下载一次）。
+/// Downloaded font bytes (each preset is fetched once per session).
 static CACHE: Mutex<Option<HashMap<Preset, Arc<[u8]>>>> = Mutex::new(None);
 
-/// 按 URL 拉取二进制（内置字体、本机字体的 blob URL 都走这里）。
+/// Fetch bytes by URL (built-in fonts and local-font blob URLs both go through here).
 pub async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     let window = web_sys::window()?;
     let response = JsFuture::from(window.fetch_with_str(url)).await.ok()?;
@@ -95,9 +95,9 @@ async fn load_one(preset: Preset) -> Option<Arc<[u8]>> {
     Some(bytes)
 }
 
-/// 根据文档声明的字体名决定需要哪些内置字体。
+/// Decide which built-in presets are needed from the document's declared font names.
 ///
-/// 文档打开后、渲染前就能拿到 `font_names()`，所以不需要先渲染一遍再补字体。
+/// `font_names()` is available right after opening, so fonts do not need a render pass first.
 pub fn needed_presets(names: &[String]) -> Vec<Preset> {
     let mut needed: Vec<Preset> = Vec::new();
     for name in names {
@@ -129,13 +129,13 @@ pub fn needed_presets(names: &[String]) -> Vec<Preset> {
         }
     }
     if needed.is_empty() {
-        // 文档没声明可识别字体时，至少给一份宋体兜底。
+        // Fall back to at least the Song preset when no known family is declared.
         needed.push(Preset::Song);
     }
     needed
 }
 
-/// 状态提示用：「宋体/黑体」。
+/// Status message text: "Song/Hei".
 pub fn describe(presets: &[Preset]) -> String {
     presets
         .iter()
@@ -144,7 +144,7 @@ pub fn describe(presets: &[Preset]) -> String {
         .join("/")
 }
 
-/// 按需下载指定字体；返回 `(别名 + 字节, 兜底字体字节)`。
+/// Download the given presets on demand; returns `(aliases + bytes, fallback bytes)`.
 pub async fn load_presets(
     presets: &[Preset],
 ) -> Option<(Vec<(String, Arc<[u8]>)>, Option<Arc<[u8]>>)> {
@@ -157,7 +157,7 @@ pub async fn load_presets(
     if fonts.is_empty() {
         return None;
     }
-    // 兜底优先用宋体（中文通用），没下载宋体就用第一个。
+    // Prefer the Song preset as fallback; otherwise use the first downloaded one.
     let fallback = presets
         .iter()
         .position(|preset| *preset == Preset::Song)
