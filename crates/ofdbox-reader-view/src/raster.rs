@@ -9,7 +9,7 @@ pub mod wgpu;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{Page, Scene, Size};
-use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions, RenderRegion};
+use ofdbox_folio::render::{CpuRenderer, PixelRect, RasterTarget, RenderOptions, RenderRegion};
 
 use crate::geometry::{dpi_bucket, page_device_size};
 use crate::tiles::{TILE_PX, TileKey};
@@ -29,6 +29,27 @@ impl TileImage {
     /// Number of bytes used.
     pub fn bytes(&self) -> usize {
         self.data.len()
+    }
+
+    /// Copy a sub-rectangle into a new image.
+    pub fn crop(&self, rect: PixelRect) -> Option<Self> {
+        if rect.is_empty() || rect.right() > self.width || rect.bottom() > self.height {
+            return None;
+        }
+        let width = rect.width;
+        let height = rect.height;
+        let stride = self.width as usize * 4;
+        let row_bytes = width as usize * 4;
+        let mut data = Vec::with_capacity(row_bytes * height as usize);
+        for row in 0..height as usize {
+            let start = (rect.y as usize + row) * stride + rect.x as usize * 4;
+            data.extend_from_slice(&self.data[start..start + row_bytes]);
+        }
+        Some(Self {
+            width,
+            height,
+            data,
+        })
     }
 
     /// Top-left pixel (for tests).
@@ -84,6 +105,25 @@ pub trait Rasterizer {
     /// Rasterize a region of a (possibly compacted) scene.
     fn rasterize_scene(&mut self, scene: &Scene, view: &TileView)
     -> Result<TileImage, RasterError>;
+
+    /// Rasterize a union rectangle of a scene in one traversal, for later cropping.
+    ///
+    /// The default implementation renders the rectangle as one region; backends can
+    /// override it with a faster union path.
+    fn rasterize_union(
+        &mut self,
+        scene: &Scene,
+        dpi: f64,
+        rect: PixelRect,
+    ) -> Result<TileImage, RasterError> {
+        let view = TileView {
+            key: TileKey::new(0, dpi.round().max(1.0) as u32, 0, 0),
+            size_px: (rect.width, rect.height),
+            origin_px: (f64::from(rect.x), f64::from(rect.y)),
+            dpi,
+        };
+        self.rasterize_scene(scene, &view)
+    }
 
     /// Backend kind.
     fn backend(&self) -> BackendKind;
@@ -239,6 +279,21 @@ impl Rasterizer for CpuRasterizer {
         })
     }
 
+    fn rasterize_union(
+        &mut self,
+        scene: &Scene,
+        dpi: f64,
+        rect: PixelRect,
+    ) -> Result<TileImage, RasterError> {
+        let target = self.renderer.render_union(scene, dpi, rect)?;
+        self.last_diagnostics = self.renderer.take_report().diagnostics.len();
+        Ok(TileImage {
+            width: u32::from(target.width()),
+            height: u32::from(target.height()),
+            data: target.into_data(),
+        })
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Cpu
     }
@@ -360,6 +415,62 @@ mod tests {
             );
             let image = cpu.rasterize_scene(&compacted, &view).expect("compacted");
             assert_eq!(original.data, image.data, "level {level:?} changed pixels");
+        }
+    }
+
+    #[test]
+    fn union_crop_matches_region_rendering() {
+        use std::sync::Arc;
+
+        use ofdbox_folio::ir::{
+            Element, FillRule, Group, Matrix, Paint, Path, PathElement, Point, Rgba, Scene, Size,
+        };
+
+        fn square(x: f64, y: f64, size: f64, rgb: (u8, u8, u8)) -> Element {
+            let mut path = Path::new();
+            path.move_to(Point::new(x, y));
+            path.line_to(Point::new(x + size, y));
+            path.line_to(Point::new(x + size, y + size));
+            path.line_to(Point::new(x, y + size));
+            path.close();
+            Element::Path(PathElement {
+                path: Arc::new(path),
+                transform: Matrix::IDENTITY,
+                fill: Some(Paint::Color(Rgba::from_rgb(rgb.0, rgb.1, rgb.2))),
+                stroke: None,
+                rule: FillRule::NonZero,
+            })
+        }
+
+        let scene = Scene {
+            size: Size::new(40.0, 40.0),
+            root: Group {
+                children: vec![
+                    square(2.0, 2.0, 10.0, (20, 40, 200)),
+                    square(20.0, 18.0, 12.0, (200, 40, 20)),
+                ],
+                ..Group::default()
+            },
+            diagnostics: Vec::new(),
+        };
+
+        let dpi = 96.0_f64;
+        let mut cpu = CpuRasterizer::new();
+        let union = cpu
+            .rasterize_union(&scene, dpi, PixelRect::new(0, 0, 128, 128))
+            .expect("union");
+        for (col, row) in [(0_u32, 0_u32), (1, 0), (0, 1), (1, 1)] {
+            let view = TileView {
+                key: TileKey::new(0, 96, col, row),
+                size_px: (64, 64),
+                origin_px: (f64::from(col) * 64.0, f64::from(row) * 64.0),
+                dpi,
+            };
+            let single = cpu.rasterize_scene(&scene, &view).expect("single");
+            let crop = union
+                .crop(PixelRect::new(col * 64, row * 64, 64, 64))
+                .expect("crop");
+            assert_eq!(single.data, crop.data, "tile {col},{row} differs");
         }
     }
 }

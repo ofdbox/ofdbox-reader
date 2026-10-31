@@ -4,16 +4,18 @@
 //! `ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={generation}` from the wry protocol callback;
 //! the web build can also use it as an on-demand rasterize + cache entry point.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::CompactLevel;
+use ofdbox_folio::render::PixelRect;
 
 use crate::cache::{DEFAULT_TILE_BUDGET_BYTES, TileCache};
 use crate::compose::encode_png;
 use crate::core::{ViewCore, ViewError};
 use crate::frame::{DirtyRect, merge_dirty};
 use crate::present::RenderedFrame;
-use crate::raster::{CpuRasterizer, RasterError, Rasterizer, TileImage};
+use crate::raster::{CpuRasterizer, RasterError, Rasterizer, TileImage, TileView};
 use crate::tiles::TileKey;
 
 /// Tile service error.
@@ -236,6 +238,124 @@ impl TileSource {
         Ok(Some(encode_png(&image)?))
     }
 
+    /// PNGs of several tiles, rendered with one scene traversal (union + crop).
+    ///
+    /// Cached tiles are skipped. Batches are split so a single union bitmap stays
+    /// within [`MAX_UNION_PIXELS`].
+    pub fn tile_png_batch(
+        &mut self,
+        keys: &[TileKey],
+        generation: u64,
+    ) -> Result<Vec<(TileKey, Vec<u8>)>, TileSourceError> {
+        if generation != self.core.generation() {
+            return Ok(Vec::new());
+        }
+        let mut output = Vec::new();
+        let mut groups: HashMap<(u32, u32), Vec<(TileKey, TileView)>> = HashMap::new();
+        for key in keys {
+            if self.cache.get(*key).is_some() {
+                continue;
+            }
+            let Some(view) = self.core.tile_view(*key) else {
+                continue;
+            };
+            groups
+                .entry((key.page, key.dpi))
+                .or_default()
+                .push((*key, view));
+        }
+        for ((page, _dpi), mut group) in groups {
+            group.sort_by_key(|(key, _)| (key.row, key.col));
+            let mut chunk: Vec<(TileKey, TileView)> = Vec::new();
+            let mut flushed = false;
+            for entry in group {
+                if !chunk.is_empty() {
+                    let bounds = union_bounds(
+                        chunk
+                            .iter()
+                            .map(|(_, view)| view)
+                            .chain(std::iter::once(&entry.1)),
+                    );
+                    if union_area(bounds) > MAX_UNION_PIXELS {
+                        self.render_union_chunk(page, &chunk, &mut output)?;
+                        chunk.clear();
+                        flushed = true;
+                    }
+                }
+                chunk.push(entry);
+            }
+            if !chunk.is_empty() {
+                self.render_union_chunk(page, &chunk, &mut output)?;
+            }
+            let _ = flushed;
+        }
+        Ok(output)
+    }
+
+    /// Render one union rectangle and crop the requested tiles out of it.
+    fn render_union_chunk(
+        &mut self,
+        page: u32,
+        chunk: &[(TileKey, TileView)],
+        output: &mut Vec<(TileKey, Vec<u8>)>,
+    ) -> Result<(), TileSourceError> {
+        let (x0, y0, x1, y1) = union_bounds(chunk.iter().map(|(_, view)| view));
+        let rect = PixelRect::new(
+            x0.max(0.0).floor() as u32,
+            y0.max(0.0).floor() as u32,
+            (x1 - x0).ceil().max(1.0) as u32,
+            (y1 - y0).ceil().max(1.0) as u32,
+        );
+        let dpi = chunk[0].1.dpi;
+        self.touch_page(page);
+        let scene = self.core.scene(page as usize)?;
+        let union = self.rasterizer.rasterize_union(&scene, dpi, rect)?;
+        for (key, view) in chunk {
+            let x = (view.origin_px.0 - f64::from(rect.x)).round().max(0.0) as u32;
+            let y = (view.origin_px.1 - f64::from(rect.y)).round().max(0.0) as u32;
+            let Some(crop) = union.crop(PixelRect::new(x, y, view.size_px.0, view.size_px.1))
+            else {
+                continue;
+            };
+            let image = Arc::new(crop);
+            self.cache.insert(*key, Arc::clone(&image));
+            output.push((*key, encode_png(&image)?));
+        }
+        Ok(())
+    }
+
+    /// PNG of one tile, prefetching the surrounding band in the same traversal.
+    pub fn tile_png_band(
+        &mut self,
+        key: TileKey,
+        generation: u64,
+        radius: u32,
+    ) -> Result<Option<Vec<u8>>, TileSourceError> {
+        if generation != self.core.generation() {
+            return Ok(None);
+        }
+        if let Some(image) = self.cache.get(key) {
+            return Ok(Some(encode_png(&image)?));
+        }
+        let mut keys = Vec::new();
+        let row_end = key.row.saturating_add(radius);
+        let col_end = key.col.saturating_add(radius);
+        for row in key.row.saturating_sub(radius)..=row_end {
+            for col in key.col.saturating_sub(radius)..=col_end {
+                let band_key = TileKey { col, row, ..key };
+                if self.core.tile_view(band_key).is_some() {
+                    keys.push(band_key);
+                }
+            }
+        }
+        self.tile_png_batch(&keys, generation)?;
+        self.cache
+            .get(key)
+            .map(|image| encode_png(&image))
+            .transpose()
+            .map_err(TileSourceError::from)
+    }
+
     /// Render a whole page to a bitmap.
     ///
     /// At low zoom the web build renders the whole page with one scene traversal, which is
@@ -258,6 +378,30 @@ impl TileSource {
             .cpu_thumbnail
             .rasterize_scene_thumbnail(&scene, max_dimension)?)
     }
+}
+
+/// Upper bound for one union bitmap; larger batches are split.
+const MAX_UNION_PIXELS: u64 = 4 * 1024 * 1024;
+
+/// Bounding box of the given tile views in whole-page device pixels.
+fn union_bounds<'a>(views: impl Iterator<Item = &'a TileView>) -> (f64, f64, f64, f64) {
+    let mut x0 = f64::INFINITY;
+    let mut y0 = f64::INFINITY;
+    let mut x1 = f64::NEG_INFINITY;
+    let mut y1 = f64::NEG_INFINITY;
+    for view in views {
+        x0 = x0.min(view.origin_px.0);
+        y0 = y0.min(view.origin_px.1);
+        x1 = x1.max(view.origin_px.0 + f64::from(view.size_px.0));
+        y1 = y1.max(view.origin_px.1 + f64::from(view.size_px.1));
+    }
+    (x0, y0, x1, y1)
+}
+
+fn union_area(bounds: (f64, f64, f64, f64)) -> u64 {
+    let width = (bounds.2 - bounds.0).ceil().max(0.0);
+    let height = (bounds.3 - bounds.1).ceil().max(0.0);
+    (width * height) as u64
 }
 
 /// Default tile URL prefix (custom protocol form).

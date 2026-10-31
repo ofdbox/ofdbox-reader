@@ -48,6 +48,9 @@ mod imp {
 
     use super::{CompactLevel, Job, job_id};
 
+    /// Maximum tiles rendered by one batch step.
+    const BATCH_TILES: usize = 32;
+
     /// Maximum blob URLs kept (each PNG is tens of KB; old positions are re-rasterized).
     ///
     /// Must cover one screen of visible tiles: at high zoom an A4 page can need 100+ tiles,
@@ -327,7 +330,7 @@ mod imp {
                 if store.cached(&job) {
                     continue;
                 }
-                return store.render(job);
+                return store.render_with_batch(job);
             }
             false
         })
@@ -342,6 +345,45 @@ mod imp {
                     .pages
                     .contains_key(&page_id(*page as usize, (*dpi).min(PAGE_IMAGE_DPI_CAP))),
             }
+        }
+
+        /// Rasterize a task; tile jobs batch the other wanted tiles of the same page/DPI.
+        fn render_with_batch(&mut self, job: Job) -> bool {
+            let Job::Tile(key) = job else {
+                return self.render(job);
+            };
+            let mut keys = vec![key];
+            while keys.len() < BATCH_TILES {
+                let next = match self.queue.last() {
+                    Some(Job::Tile(next)) => *next,
+                    _ => break,
+                };
+                if next.page != key.page || next.dpi != key.dpi {
+                    break;
+                }
+                let id = job_id(&Job::Tile(next));
+                if !self.wanted.contains(&id) || self.urls.contains_key(&key_of(&next)) {
+                    self.queue.pop();
+                    self.queued.remove(&id);
+                    continue;
+                }
+                self.queue.pop();
+                self.queued.remove(&id);
+                keys.push(next);
+            }
+            let Ok(batch) = self.source.tile_png_batch(&keys, self.generation) else {
+                return false;
+            };
+            for (tile_key, png) in batch {
+                let Some(url) = blob_url(&png) else {
+                    continue;
+                };
+                let id = key_of(&tile_key);
+                self.urls.insert(id.clone(), url);
+                self.order.push_back(id);
+            }
+            self.evict_tiles();
+            true
         }
 
         /// Rasterize one task and store it in the cache.

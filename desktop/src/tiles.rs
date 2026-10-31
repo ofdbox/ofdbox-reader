@@ -87,7 +87,7 @@ pub fn serve(uri: &str) -> Option<Vec<u8>> {
         let source = slot.borrow();
         let source = source.as_ref()?;
         let mut source = source.borrow_mut();
-        source.tile_png(key, generation).ok().flatten()
+        source.tile_png_band(key, generation, 1).ok().flatten()
     })
 }
 
