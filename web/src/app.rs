@@ -150,8 +150,8 @@ fn load_local_fonts(
         };
 
         if count == -1 {
-            log::debug!("local fonts: queryLocalFonts is not supported");
-            status.set(Some("当前浏览器不支持 queryLocalFonts".to_owned()));
+            log::debug!("local fonts: queryLocalFonts is not supported（HTTP 环境），改用内置字体");
+            apply_remote_font(reader, status);
             return;
         }
 
@@ -166,6 +166,8 @@ fn load_local_fonts(
             } else {
                 format!("读取本机字体失败: {error_name}")
             }));
+            // 拿不到本机字体时用内置宋体兜底，至少保证文字能显示。
+            apply_remote_font(reader, status);
             return;
         }
 
@@ -196,9 +198,9 @@ fn load_local_fonts(
         }
 
         if fonts.is_empty() {
-            log::debug!("local fonts: no matching local font found");
+            log::debug!("local fonts: no matching local font found，改用内置字体");
             prompt.set(false);
-            status.set(Some("没有匹配到可用的本机字体".to_owned()));
+            apply_remote_font(reader, status);
             return;
         }
 
@@ -296,6 +298,37 @@ fn apply_cached_fallback(reader: &mut ReaderHandle) {
         reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
         reader.bump_tile_blobs();
     }
+}
+
+/// 下载内置 GB2312 宋体并注入。
+///
+/// HTTP（非安全上下文）下拿不到本机字体，用它兜底；DOCX 排版在打开时完成，
+/// 所以要用字体重开一次文本会话。
+fn apply_remote_font(mut reader: ReaderHandle, mut status: Signal<Option<String>>) {
+    spawn(async move {
+        status.set(Some("正在下载内置宋体…".to_owned()));
+        let Some(bytes) = crate::remote_fonts::load().await else {
+            status.set(Some("内置字体下载失败，部分文字可能缺失".to_owned()));
+            return;
+        };
+        let (fonts, fallback) = crate::remote_fonts::payload(bytes);
+        // 显示核心（tile）：DOCX 会用字体重开。
+        ofdbox_reader_ui::web_tiles::set_fonts(fonts.clone(), fallback.clone());
+        reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
+        reader.bump_tile_blobs();
+        // 文本会话：DOCX 排版在打开时完成，必须重开；其它文档注入后失效缓存即可。
+        let last = LAST_DOC.lock().expect("last doc").clone();
+        match last {
+            Some((name, doc_bytes)) if is_docx(&doc_bytes) => {
+                log::debug!("remote font: 重开 DOCX 以使用内置宋体");
+                reader.reopen_with_fonts(name, doc_bytes, fonts, fallback);
+                reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
+                reader.bump_tile_blobs();
+            }
+            _ => reader.load_local_fonts_with_fallback_shared(fonts, fallback),
+        }
+        status.set(Some("已加载内置 GB2312 宋体".to_owned()));
+    });
 }
 
 fn open_loaded_document(
