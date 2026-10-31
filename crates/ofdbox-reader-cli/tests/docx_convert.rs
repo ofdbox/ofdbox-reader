@@ -1,6 +1,7 @@
-//! `ofdbox convert` 对 DOCX 输入的端到端测试。
+//! End-to-end tests for `ofdbox convert` with DOCX input.
 //!
-//! 用库把一份 Flow IR 写成 DOCX，再跑真正的可执行文件转成 OFD / PNG，最后读回校验。
+//! Writes a Flow IR to DOCX with the library, runs the real binary to convert it to
+//! OFD / PNG, then reads the result back for verification.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,7 +11,8 @@ use ofdbox_folio::Document;
 use ofdbox_folio::docx::{DocxWriteOptions, write_flow};
 use ofdbox_folio::ir::{
     Align, Block, Cell, Column, ColumnWidth, FlowDocument, ImageAsset, ImageBlock, ImageFormat,
-    Inline, Metadata, PageSetup, ParaStyle, Paragraph, Row, Table, TextRun, TextStyle, Twips,
+    Inline, Metadata, PageSetup, ParaStyle, Paragraph, Row, RowHeightRule, Table, TextRun,
+    TextStyle, Twips,
 };
 
 const TINY_PNG: &[u8] = &[
@@ -24,7 +26,7 @@ const TINY_PNG: &[u8] = &[
 fn workspace(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ofdbox-cli-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("创建临时目录");
+    std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
 }
 
@@ -35,16 +37,16 @@ fn body_style() -> TextStyle {
     }
 }
 
-/// 构造一份带标题、表格、图片和页脚的 Flow IR，并写成 DOCX。
+/// Build a Flow IR with a heading, table, image and footer, and write it to DOCX.
 fn sample_docx(path: &Path) {
     let mut flow = FlowDocument::new(Metadata {
-        title: Some("CLI 样本".to_owned()),
+        title: Some("CLI sample".to_owned()),
         ..Metadata::default()
     });
     flow.sections[0].setup = PageSetup::a4();
 
     let mut heading = Paragraph::plain(
-        "DOCX 转 OFD",
+        "DOCX to OFD",
         TextStyle {
             size: Twips::from_pt(18.0),
             bold: true,
@@ -58,8 +60,9 @@ fn sample_docx(path: &Path) {
         align: Align::Justify,
         ..ParaStyle::default()
     });
-    body.runs
-        .push(inline_text("这一段正文用来确认转换后的文字还在。"));
+    body.runs.push(inline_text(
+        "This body text checks that the text survives the conversion.",
+    ));
     flow.push(Block::Paragraph(body));
 
     let mut table = Table::new(vec![
@@ -72,11 +75,13 @@ fn sample_docx(path: &Path) {
     ]);
     table.rows = vec![
         Row {
-            cells: vec![cell("甲"), cell("乙")],
+            cells: vec![cell("A"), cell("B")],
             height: None,
+            height_rule: RowHeightRule::AtLeast,
+            cant_split: false,
             is_header: true,
         },
-        Row::new(vec![cell("单元一"), cell("单元二")]),
+        Row::new(vec![cell("Cell 1"), cell("Cell 2")]),
     ];
     flow.push(Block::Table(table));
 
@@ -88,12 +93,12 @@ fn sample_docx(path: &Path) {
     flow.push(Block::Image(image));
     flow.push(Block::PageBreak);
     flow.push(Block::Paragraph(Paragraph::plain(
-        "第二页的文字",
+        "Text on the second page",
         body_style(),
     )));
 
     let mut footer = Paragraph::plain(
-        "第 ",
+        "Page ",
         TextStyle {
             size: Twips::from_pt(9.0),
             ..TextStyle::default()
@@ -106,8 +111,8 @@ fn sample_docx(path: &Path) {
         blocks: vec![Block::Paragraph(footer)],
     });
 
-    let bytes = write_flow(&flow, &DocxWriteOptions::default()).expect("写 DOCX");
-    std::fs::write(path, bytes).expect("保存 DOCX");
+    let bytes = write_flow(&flow, &DocxWriteOptions::default()).expect("write DOCX");
+    std::fs::write(path, bytes).expect("save DOCX");
 }
 
 fn inline_text(text: &str) -> ofdbox_folio::ir::Inline {
@@ -122,7 +127,7 @@ fn run(args: &[&std::ffi::OsStr]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_ofdbox"))
         .args(args)
         .output()
-        .expect("运行 ofdbox")
+        .expect("run ofdbox")
 }
 
 #[test]
@@ -142,26 +147,28 @@ fn converts_docx_to_ofd() {
     ]);
     assert!(
         output.status.success(),
-        "退出码 {:?}\nstdout: {}\nstderr: {}",
+        "exit code {:?}\nstdout: {}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
 
     let ofd = out.join("sample.ofd");
-    assert!(ofd.is_file(), "应生成 {}", ofd.display());
+    assert!(ofd.is_file(), "should create {}", ofd.display());
 
-    let mut document = Document::open_path(&ofd, Default::default()).expect("打开 OFD");
-    assert!(document.info().page_count >= 1, "至少一页");
-    let page = document.page(0).expect("第一页");
+    let mut document = Document::open_path(&ofd, Default::default()).expect("open OFD");
+    assert!(document.info().page_count >= 1, "at least one page");
+    let page = document.page(0).expect("first page");
     let text: String = page
         .text
         .items
         .iter()
         .map(|item| item.run.text.clone())
         .collect();
-    assert!(text.contains("DOCX") && text.contains("转"), "文字: {text}");
-    assert!(text.contains("这一段正文"), "文字: {text}");
+    // OFD text extraction joins runs without spaces, so compare on a compact form.
+    let compact: String = text.split_whitespace().collect();
+    assert!(compact.contains("DOCXtoOFD"), "text: {text}");
+    assert!(compact.contains("Thisbodytext"), "text: {text}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -190,16 +197,17 @@ fn page_subset_applies_to_created_pages() {
     );
 
     let mut document =
-        Document::open_path(out.join("sample.ofd"), Default::default()).expect("打开");
-    assert_eq!(document.info().page_count, 1, "只保留第 2 页");
-    let page = document.page(0).expect("第一页");
+        Document::open_path(out.join("sample.ofd"), Default::default()).expect("open");
+    assert_eq!(document.info().page_count, 1, "only page 2 is kept");
+    let page = document.page(0).expect("first page");
     let text: String = page
         .text
         .items
         .iter()
         .map(|item| item.run.text.clone())
         .collect();
-    assert!(text.contains("第二页的文字"), "文字: {text}");
+    let compact: String = text.split_whitespace().collect();
+    assert!(compact.contains("Textonthesecondpage"), "text: {text}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -223,16 +231,16 @@ fn converts_docx_to_png_with_page_subset() {
     ]);
     assert!(
         output.status.success(),
-        "退出码 {:?}\nstderr: {}",
+        "exit code {:?}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
 
     for page in 1..=2 {
         let png = out.join("sample").join(format!("page_{page:04}.png"));
-        assert!(png.is_file(), "应生成 {}", png.display());
-        let bytes = std::fs::read(&png).expect("读 PNG");
-        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "应是合法 PNG");
+        assert!(png.is_file(), "should create {}", png.display());
+        let bytes = std::fs::read(&png).expect("read PNG");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "should be a valid PNG");
     }
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -259,13 +267,17 @@ fn normalizes_docx_to_docx() {
         String::from_utf8_lossy(&output.stderr)
     );
     let normalized = out.join("sample.docx");
-    assert!(normalized.is_file(), "应生成 {}", normalized.display());
-    // 归一化后的文件仍能被读入器解析，且文字保留。
+    assert!(
+        normalized.is_file(),
+        "should create {}",
+        normalized.display()
+    );
+    // The normalized file can still be read back and keeps its text.
     let back = ofdbox_folio::docx::read_flow_path(
         &normalized,
         &ofdbox_folio::docx::DocxReadOptions::default(),
     )
-    .expect("回读");
+    .expect("read back");
     let text: String = back.sections[0]
         .blocks
         .iter()
@@ -279,7 +291,7 @@ fn normalizes_docx_to_docx() {
             _ => None,
         })
         .collect();
-    assert!(text.contains("DOCX 转 OFD"), "文字: {text}");
+    assert!(text.contains("DOCX to OFD"), "text: {text}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -291,7 +303,7 @@ fn docx_output_requires_docx_input() {
     let out = dir.join("out");
     sample_docx(&input);
 
-    // 先转成 OFD，再用 OFD 输入尝试输出 DOCX。
+    // Convert to OFD first, then try to write DOCX from OFD input.
     let ofd = run(&[
         "convert".as_ref(),
         "-t".as_ref(),
@@ -309,9 +321,12 @@ fn docx_output_requires_docx_input() {
         out.as_os_str(),
         out.join("sample.ofd").as_os_str(),
     ]);
-    assert!(!output.status.success(), "OFD 输入不应能写 DOCX");
+    assert!(
+        !output.status.success(),
+        "OFD input must not be writable as DOCX"
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("只有 DOCX 输入"), "stderr: {stderr}");
+    assert!(stderr.contains("only DOCX input"), "stderr: {stderr}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -340,13 +355,13 @@ fn writes_layout_diagnostics_into_report() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let text = std::fs::read_to_string(&report).expect("读报告");
-    assert!(text.contains("完成: 文档=1"), "报告: {text}");
-    assert!(text.contains("页="), "报告: {text}");
-    // 排版结果依赖字体，报告里要能看出实际用了哪个字体文件。
+    let text = std::fs::read_to_string(&report).expect("read report");
+    assert!(text.contains("done: documents=1"), "report: {text}");
+    assert!(text.contains("pages="), "report: {text}");
+    // Layout depends on fonts; the report should show which font file was used.
     assert!(
         text.lines().any(|line| line.starts_with("FONT ")),
-        "报告应记录实际字体: {text}"
+        "the report should record the actual font: {text}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
