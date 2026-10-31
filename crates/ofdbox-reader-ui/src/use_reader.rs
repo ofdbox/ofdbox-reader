@@ -281,6 +281,19 @@ impl ReaderHandle {
 
     /// 用密码打开内存中的文档；密码错误时保留待打开的字节。
     pub fn open_with_password(&mut self, name: String, bytes: Vec<u8>, password: Option<String>) {
+        self.open_with_password_fonts(name, bytes, password, None);
+    }
+
+    /// 打开文档并可在打开前注入字体。
+    ///
+    /// DOCX 在打开时就要排版，Web 端必须先拿到本机字体再打开，否则排版结果是缺字形的。
+    pub fn open_with_password_fonts(
+        &mut self,
+        name: String,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        fonts: Option<(Vec<(String, std::sync::Arc<[u8]>)>, Option<std::sync::Arc<[u8]>>)>,
+    ) {
         self.loading.set(true);
         self.error.set(None);
         self.search_results.set(Vec::new());
@@ -296,7 +309,15 @@ impl ReaderHandle {
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
         session.set_font_policy((self.font_policy)());
-        let result = session.open_bytes_with_password(bytes.clone(), password.as_deref());
+        let result = match fonts {
+            Some((fonts, fallback)) => session.open_bytes_with_fonts(
+                bytes.clone(),
+                password.as_deref(),
+                fonts,
+                fallback,
+            ),
+            None => session.open_bytes_with_password(bytes.clone(), password.as_deref()),
+        };
 
         match result {
             Ok(count) => {
@@ -351,6 +372,31 @@ impl ReaderHandle {
     pub fn cancel_password(&mut self) {
         self.password_pending.set(None);
         self.password_error.set(None);
+    }
+
+    /// 字体晚到后重新打开文档（DOCX 排版需要重来一次），尽量保留阅读位置。
+    pub fn reopen_with_fonts(
+        &mut self,
+        name: String,
+        bytes: Vec<u8>,
+        fonts: Vec<(String, std::sync::Arc<[u8]>)>,
+        fallback: Option<std::sync::Arc<[u8]>>,
+    ) {
+        let page = (self.current_page)();
+        let zoom = (self.zoom)();
+        let mode = (self.mode)();
+        let continuous = (self.continuous)();
+        self.open_with_password_fonts(name, bytes, None, Some((fonts, fallback)));
+        let count = (self.page_count)();
+        if count == 0 {
+            return;
+        }
+        self.current_page.set(page.min(count - 1));
+        self.zoom.set(zoom);
+        self.mode.set(mode);
+        self.continuous.set(continuous);
+        self.refresh();
+        self.restart_thumbnails();
     }
 
     /// 启用/关闭 tile 渲染。`base` 是 tile URL 前缀，由平台决定。

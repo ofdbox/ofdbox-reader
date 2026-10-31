@@ -112,6 +112,19 @@ impl TileSource {
         Ok(count)
     }
 
+    /// 用已有字体打开文档（DOCX 排版需要字体在打开前就位）。
+    pub fn open_bytes_with_fonts(
+        &mut self,
+        bytes: Vec<u8>,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<usize, TileSourceError> {
+        let count = self.core.open_bytes_with_fonts(bytes, fonts, fallback)?;
+        self.cache.clear();
+        self.recent_pages.clear();
+        Ok(count)
+    }
+
     /// 当前缓存。
     pub fn cache(&self) -> &TileCache {
         &self.cache

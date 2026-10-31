@@ -252,6 +252,24 @@ struct SharedFontProvider {
     state: Arc<Mutex<FontState>>,
 }
 
+/// 把「换行分隔的别名 + 字节」整理成字体提供器用的映射。
+fn font_map(fonts: Vec<(String, Arc<[u8]>)>) -> HashMap<String, Arc<[u8]>> {
+    let mut map = HashMap::new();
+    for (names, bytes) in fonts {
+        for name in names
+            .split('\n')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        {
+            let key = FontMatchPolicy::normalize(name);
+            if !key.is_empty() {
+                map.insert(key, Arc::clone(&bytes));
+            }
+        }
+    }
+    map
+}
+
 struct FontState {
     fonts: HashMap<String, Arc<[u8]>>,
     policy: FontMatchPolicy,
@@ -264,8 +282,7 @@ struct FontState {
 }
 
 impl SharedFontProvider {
-    fn new() -> Self {
-        Self {
+    fn new() -> Self {        Self {
             state: Arc::new(Mutex::new(FontState {
                 fonts: HashMap::new(),
                 policy: FontMatchPolicy::default(),
@@ -351,11 +368,36 @@ impl ReaderDocument {
         bytes: Vec<u8>,
         password: Option<&str>,
     ) -> Result<Self, ReaderError> {
-        let fonts = SharedFontProvider::new();
+        Self::open_with_fonts(bytes, password, None)
+    }
+
+    /// 用已有字体打开文档。
+    ///
+    /// DOCX 在打开时就要排版（Flow → Fixed），字体必须在那之前注入；否则排版结果
+    /// 里就是缺字形的，事后注入字体也不会重新排版。
+    pub fn open_bytes_with_fonts(
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<Self, ReaderError> {
+        Self::open_with_fonts(bytes, password, Some((fonts, fallback)))
+    }
+
+    fn open_with_fonts(
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        fonts: Option<(Vec<(String, Arc<[u8]>)>, Option<Arc<[u8]>>)>,
+    ) -> Result<Self, ReaderError> {
+        let provider = SharedFontProvider::new();
+        if let Some((fonts, fallback)) = fonts {
+            provider.set_fonts(font_map(fonts));
+            provider.set_fallback(fallback);
+        }
         let text = TextDocument::open_bytes(
             bytes,
             OpenOptions {
-                font_provider: Some(Box::new(fonts.clone())),
+                font_provider: Some(Box::new(provider.clone())),
                 password: password.map(str::to_owned),
                 ..OpenOptions::default()
             },
@@ -366,7 +408,7 @@ impl ReaderDocument {
         Ok(Self {
             text,
             renderer: CpuRenderer::with_defaults(),
-            fonts,
+            fonts: provider,
             font_policy: FontMatchPolicy::default(),
             missing_fonts: false,
         })
@@ -392,22 +434,7 @@ impl ReaderDocument {
     /// 桌面端同时存在「文本会话」和「tile 显示核心」两份文档，字体字节用
     /// [`Arc`] 共享后只占一份内存，不必为了两边都能渲染而复制整套 CJK 字体。
     pub fn set_local_fonts_shared(&mut self, fonts: Vec<(String, Arc<[u8]>)>) {
-        let mut map = HashMap::new();
-
-        for (names, bytes) in fonts {
-            for name in names
-                .split('\n')
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            {
-                let key = FontMatchPolicy::normalize(name);
-                if !key.is_empty() {
-                    map.insert(key, Arc::clone(&bytes));
-                }
-            }
-        }
-
-        self.fonts.set_fonts(map);
+        self.fonts.set_fonts(font_map(fonts));
         self.text.clear_cache();
         self.missing_fonts = false;
     }
@@ -740,6 +767,22 @@ impl ReaderSession {
         password: Option<&str>,
     ) -> Result<usize, ReaderError> {
         let mut document = ReaderDocument::open_bytes_with_password(bytes, password)?;
+        let count = document.page_count();
+        document.set_font_policy(self.font_policy.clone());
+        self.document = Some(document);
+        self.current = 0;
+        Ok(count)
+    }
+
+    /// 用已有字体打开文档（DOCX 排版需要字体在打开前就位）。
+    pub fn open_bytes_with_fonts(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<usize, ReaderError> {
+        let mut document = ReaderDocument::open_bytes_with_fonts(bytes, password, fonts, fallback)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
         self.document = Some(document);

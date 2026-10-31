@@ -32,10 +32,23 @@ mod imp {
         page_order: VecDeque<String>,
         fonts: Vec<(String, Arc<[u8]>)>,
         fallback: Option<Arc<[u8]>>,
+        /// 原始字节：DOCX 排版在打开时完成，字体变化时要重开一次。
+        bytes: Option<Vec<u8>>,
+        /// 是否是 DOCX（打开时就排版，字体必须在那之前就位）。
+        docx: bool,
     }
 
     thread_local! {
         static STORE: RefCell<Option<Store>> = const { RefCell::new(None) };
+    }
+
+    /// 判断是不是 DOCX（zip 里有 `word/document.xml`）。
+    ///
+    /// DOCX 没有内嵌字体，打开时就要排版；Web 端必须先拿到本机字体再打开。
+    fn is_docx(bytes: &[u8]) -> bool {
+        bytes
+            .windows(b"word/document.xml".len())
+            .any(|window| window == b"word/document.xml")
     }
 
     fn key_of(key: &TileKey) -> String {
@@ -66,8 +79,6 @@ mod imp {
 
     /// 装载文档；返回内容代数（0 表示失败）。
     pub fn install(bytes: Vec<u8>) -> Result<u64, String> {
-        let mut source = TileSource::new(64 * 1024 * 1024);
-        source.open_bytes(bytes).map_err(|error| error.to_string())?;
         // 换文档时保留已注入的本机字体，避免重新授权/重新读取。
         let (fonts, fallback) = STORE.with(|slot| {
             slot.borrow()
@@ -75,6 +86,19 @@ mod imp {
                 .map(|store| (store.fonts.clone(), store.fallback.clone()))
                 .unwrap_or_default()
         });
+        let docx = is_docx(&bytes);
+        let has_fonts = !fonts.is_empty();
+        let mut source = TileSource::new(64 * 1024 * 1024);
+        if docx && has_fonts {
+            // 字体已经就位：打开时就把排版做对。
+            source
+                .open_bytes_with_fonts(bytes.clone(), fonts.clone(), fallback.clone())
+                .map_err(|error| error.to_string())?;
+        } else {
+            source
+                .open_bytes(bytes.clone())
+                .map_err(|error| error.to_string())?;
+        }
         let mut store = Store {
             source,
             generation: 0,
@@ -84,6 +108,9 @@ mod imp {
             page_order: VecDeque::new(),
             fonts,
             fallback,
+            bytes: Some(bytes),
+            // DOCX 且还没有字体：等 set_fonts 时用字体重开。
+            docx,
         };
         apply_fonts(&mut store);
         let generation = store.generation;
@@ -117,6 +144,8 @@ mod imp {
     }
 
     /// 注入本机字体（Local Font Access 读到的），并让已有 tile 失效。
+    ///
+    /// DOCX 是打开时就排版的，字体晚到必须用字体重开一次；OFD/PDF 只需要失效缓存。
     pub fn set_fonts(fonts: Vec<(String, Arc<[u8]>)>, fallback: Option<Arc<[u8]>>) {
         STORE.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -125,7 +154,24 @@ mod imp {
             };
             store.fonts = fonts;
             store.fallback = fallback;
-            apply_fonts(store);
+            if store.docx {
+                // DOCX 排版在打开时完成：字体变了就重开一次。
+                let reopened = store.bytes.clone().map(|bytes| {
+                    let mut source = TileSource::new(64 * 1024 * 1024);
+                    source
+                        .open_bytes_with_fonts(bytes, store.fonts.clone(), store.fallback.clone())
+                        .map(|_| source)
+                });
+                match reopened {
+                    Some(Ok(source)) => {
+                        store.source = source;
+                        store.generation = store.source.core().generation();
+                    }
+                    _ => apply_fonts(store),
+                }
+            } else {
+                apply_fonts(store);
+            }
             revoke(store);
         });
     }

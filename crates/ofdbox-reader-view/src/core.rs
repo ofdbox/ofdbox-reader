@@ -121,6 +121,25 @@ impl ViewCore {
         Ok(count)
     }
 
+    /// 用已有字体打开文档（DOCX 排版需要字体在打开前就位）。
+    pub fn open_bytes_with_fonts(
+        &mut self,
+        bytes: Vec<u8>,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<usize, ViewError> {
+        let count = self
+            .session
+            .open_bytes_with_fonts(bytes, None, fonts, fallback)?;
+        self.page_sizes = self.session.page_sizes()?;
+        self.current = 0;
+        self.scroll = (0.0, 0.0);
+        self.search_overlays.clear();
+        self.selection_overlays.clear();
+        self.invalidate();
+        Ok(count)
+    }
+
     /// 只读会话（供 UI 取大纲、附件、文本等）。
     pub fn session(&self) -> &ReaderSession {
         &self.session

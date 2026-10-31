@@ -234,9 +234,18 @@ fn load_local_fonts(
             .collect();
         let fallback: Option<std::sync::Arc<[u8]>> = fallback.map(std::sync::Arc::from);
         reader.load_local_fonts_with_fallback_shared(shared.clone(), fallback.clone());
-        ofdbox_reader_ui::web_tiles::set_fonts(shared, fallback);
+        ofdbox_reader_ui::web_tiles::set_fonts(shared.clone(), fallback.clone());
         reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
         reader.bump_tile_blobs();
+        // DOCX 排版在打开时完成：字体晚到要重开一次，保留当前阅读位置。
+        if let Some((name, bytes)) = LAST_DOC.lock().expect("last doc").clone()
+            && is_docx(&bytes)
+        {
+            log::debug!("local fonts: 重开 DOCX 以使用本机字体");
+            reader.reopen_with_fonts(name, bytes, shared, fallback);
+            reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
+            reader.bump_tile_blobs();
+        }
         prompt.set(false);
         status.set(Some(format!("已加载 {count} 个本机字体")));
         if let Some(bytes) = cache_bytes {
@@ -268,6 +277,16 @@ fn select_fallback(fonts: &[(String, Vec<u8>)], policy: &FontMatchPolicy) -> Opt
 
 static CACHED_FALLBACK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
+/// 最近一次打开的文档字节：DOCX 排版在打开时完成，字体晚到要重开一次。
+static LAST_DOC: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
+
+/// 判断是不是 DOCX（zip 里有 `word/document.xml`）。
+fn is_docx(bytes: &[u8]) -> bool {
+    bytes
+        .windows(b"word/document.xml".len())
+        .any(|window| window == b"word/document.xml")
+}
+
 fn apply_cached_fallback(reader: &mut ReaderHandle) {
     if let Some(bytes) = CACHED_FALLBACK.lock().expect("fallback cache").as_ref() {
         let fallback = std::sync::Arc::<[u8]>::from(bytes.clone());
@@ -291,6 +310,10 @@ fn open_loaded_document(
     let mut status = font_status;
     status.set(None);
 
+    // DOCX 没有内嵌字体，打开时就要排版；Web 端必须先拿到本机字体。
+    let docx = is_docx(&bytes);
+    *LAST_DOC.lock().expect("last doc") = Some((name.clone(), bytes.clone()));
+
     // 先给显示核心装一份文档：Web 端没有自定义协议，tile 由 wasm 侧光栅化成 blob。
     match ofdbox_reader_ui::web_tiles::install(bytes.clone()) {
         Ok(generation) => {
@@ -306,9 +329,9 @@ fn open_loaded_document(
 
     reader.open_bytes(name, bytes);
     // tile 模式下文本会话不整页渲染，`has_missing_fonts` 不会更新，缺字体要看
-    // 显示核心构建出来的页面诊断（wasm 上没有系统字体兜底）。
+    // 显示核心构建出来的页面诊断（wasm 上没有系统字体兜底）；DOCX 则一定要字体。
     let needs_local_fonts =
-        reader.has_missing_fonts() || ofdbox_reader_ui::web_tiles::needs_fonts(0);
+        docx || reader.has_missing_fonts() || ofdbox_reader_ui::web_tiles::needs_fonts(0);
     apply_cached_fallback(&mut reader);
     if needs_local_fonts {
         load_local_fonts(reader, font_status, font_prompt);
