@@ -245,21 +245,28 @@ fn web_page_image_ok(page_mm: (f64, f64), dpi: u32) -> bool {
     u64::from(width) * u64::from(height) <= WEB_PAGE_PIXEL_LIMIT
 }
 
-/// Web 端：把当前可见的页/ tile 交给 wasm 侧光栅化。
+/// Web 端：把当前可见的页 / tile 规划成任务，按「离视口中心距离」排好序。
 ///
-/// 返回是否新产生了 blob（调用方据此触发重绘）。
-fn ensure_web_tiles(ctx: &TileContext<'_>, boxes: &[PageBox]) -> bool {
+/// 排序是「远的在前、近的在后」：任务压栈后后进先出，所以出栈时最近的先光栅化。
+fn plan_web_jobs(ctx: &TileContext<'_>, boxes: &[PageBox]) -> Vec<crate::web_tiles::Job> {
+    use crate::web_tiles::Job;
     if !matches!(ctx.url_source, TileUrlSource::Blob) {
-        return false;
+        return Vec::new();
     }
-    let mut changed = false;
-    // 注意：不能从 `page_tiles` 取 key —— blob 模式下它只返回已经有 URL 的 tile。
-    let mut keys = Vec::new();
+    let center_x = ctx.scroll_left + ctx.client.0 / 2.0;
+    let center_y = ctx.scroll_top + ctx.client.1 / 2.0;
+    let mut jobs: Vec<(f64, Job)> = Vec::new();
     for page in boxes {
         if web_page_image_ok(page.mm, ctx.dpi) {
-            if crate::web_tiles::ensure_page(page.page, ctx.dpi, ctx.generation) {
-                changed = true;
-            }
+            let cx = page.left + page.size.0 / 2.0;
+            let cy = page.top + page.size.1 / 2.0;
+            jobs.push((
+                distance(cx, cy, center_x, center_y),
+                Job::Page {
+                    page: page.page as u32,
+                    dpi: ctx.dpi,
+                },
+            ));
             continue;
         }
         let Some((_, (col0, col1, row0, row1))) =
@@ -269,14 +276,26 @@ fn ensure_web_tiles(ctx: &TileContext<'_>, boxes: &[PageBox]) -> bool {
         };
         for row in row0..=row1 {
             for col in col0..=col1 {
-                keys.push(TileKey::new(page.page, ctx.dpi, col, row));
+                let cx = page.left
+                    + (f64::from(col * TILE_PX) + f64::from(TILE_PX) / 2.0) / ctx.dpr;
+                let cy = page.top
+                    + (f64::from(row * TILE_PX) + f64::from(TILE_PX) / 2.0) / ctx.dpr;
+                jobs.push((
+                    distance(cx, cy, center_x, center_y),
+                    Job::Tile(TileKey::new(page.page, ctx.dpi, col, row)),
+                ));
             }
         }
     }
-    if !keys.is_empty() && crate::web_tiles::ensure(&keys, ctx.generation) {
-        changed = true;
-    }
-    changed
+    jobs.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    jobs.into_iter().map(|(_, job)| job).collect()
+}
+
+fn distance(x: f64, y: f64, center_x: f64, center_y: f64) -> f64 {
+    ((x - center_x).powi(2) + (y - center_y).powi(2)).sqrt()
 }
 
 /// 当前页尺寸（毫米）：优先用渲染结果，拿不到时退回页尺寸表。
@@ -554,7 +573,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
         };
         // 防死循环：同一视口（滚动/缩放/翻页没变）下连续光栅化超过上限就停手，
         // 避免「生成→淘汰→再生成」把主线程卡死。
-        const MAX_TILE_PASSES: u32 = 24;
+        const MAX_TILE_PASSES: u32 = 512;
         let key = (
             (scroll_left * 2.0) as i64,
             (scroll_top * 2.0) as i64,
@@ -565,7 +584,11 @@ pub fn PageStage(props: PageStageProps) -> Element {
             tile_pass_key.set(key);
             tile_passes.set(0);
         }
-        if ensure_web_tiles(&ctx, &boxes) {
+        // 只把「当前可见计划」交给队列；真正光栅化由 step 一次做一个，
+        // 出栈时先检查任务是否已经过期（滚动过程中大量任务会失效）。
+        let jobs = plan_web_jobs(&ctx, &boxes);
+        crate::web_tiles::set_plan(jobs, ctx.generation);
+        if crate::web_tiles::step(ctx.generation) {
             let passes = tile_passes.get() + 1;
             tile_passes.set(passes);
             if passes <= MAX_TILE_PASSES {

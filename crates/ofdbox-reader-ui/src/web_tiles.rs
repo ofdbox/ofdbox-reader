@@ -4,15 +4,49 @@
 //! 浏览器没有这个通道，所以这里把显示核心搬到 wasm 里：页面可见区域的 tile 由
 //! [`TileSource`] 光栅化成 PNG，转成 blob URL 后和桌面端共用同一套 `<img>` 渲染。
 //!
+//! 任务调度：
+//! - `PageStage` 每次渲染把「当前可见计划」交给 [`set_plan`]；
+//! - 队列是**栈**（后进先出）：滚动/缩放后新视口的任务最先执行；
+//! - [`step`] 每次只光栅化一个任务，执行前检查它是否仍在当前计划里，
+//!   不在就丢弃（滑动过程中大量任务会过期）；
+//! - 调用方根据返回值触发一次重绘，下一轮再 `step`。
+//!
 //! 只在 wasm 上生效；其它平台编译成空实现，方便 `PageStage` 无分支调用。
+
+use ofdbox_reader_view::TileKey;
+
+/// 一个待光栅化任务。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Job {
+    /// 整页渲染（低倍率时比逐块 tile 快得多）。
+    Page {
+        /// 页索引。
+        page: u32,
+        /// 渲染 DPI（内部会再限幅）。
+        dpi: u32,
+    },
+    /// 一块 tile。
+    Tile(TileKey),
+}
+
+/// 任务 id（用于去重、判断是否过期）。
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn job_id(job: &Job) -> String {
+    match job {
+        Job::Tile(key) => format!("t/{}/{}/{}/{}", key.page, key.dpi, key.col, key.row),
+        Job::Page { page, dpi } => format!("p/{page}/{dpi}"),
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use std::cell::RefCell;
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::sync::Arc;
 
     use ofdbox_reader_view::{TileKey, TileSource};
+
+    use super::{Job, job_id};
 
     /// 同时保留的 blob URL 上限（每块 PNG 几十 KB，滚回旧位置时重新光栅化）。
     ///
@@ -45,6 +79,12 @@ mod imp {
         bytes: Option<Vec<u8>>,
         /// 是否是 DOCX（打开时就排版，字体必须在那之前就位）。
         docx: bool,
+        /// 待光栅化任务（栈：后进先出，最新视口的请求最先做）。
+        queue: Vec<Job>,
+        /// 队列里已有的任务 id（去重）。
+        queued: HashSet<String>,
+        /// 当前视口真正需要的任务 id（执行前据此丢弃过期任务）。
+        wanted: HashSet<String>,
     }
 
     thread_local! {
@@ -62,6 +102,10 @@ mod imp {
 
     fn key_of(key: &TileKey) -> String {
         format!("{}/{}/{}/{}", key.page, key.dpi, key.col, key.row)
+    }
+
+    fn page_id(page: usize, dpi: u32) -> String {
+        format!("{page}/{dpi}")
     }
 
     fn blob_url(png: &[u8]) -> Option<String> {
@@ -84,6 +128,9 @@ mod imp {
             web_sys::Url::revoke_object_url(&url).ok();
         }
         store.page_order.clear();
+        store.queue.clear();
+        store.queued.clear();
+        store.wanted.clear();
     }
 
     /// 装载文档；返回内容代数（0 表示失败）。
@@ -120,6 +167,9 @@ mod imp {
             bytes: Some(bytes),
             // DOCX 且还没有字体：等 set_fonts 时用字体重开。
             docx,
+            queue: Vec::new(),
+            queued: HashSet::new(),
+            wanted: HashSet::new(),
         };
         apply_fonts(&mut store);
         let generation = store.generation;
@@ -197,60 +247,10 @@ mod imp {
     /// 取某一页整页图的 blob URL；还没渲染时返回 `None`。
     pub fn page_url(page: usize, dpi: u32) -> Option<String> {
         let dpi = dpi.min(PAGE_IMAGE_DPI_CAP);
-        let id = format!("{page}/{dpi}");
         STORE.with(|slot| {
             slot.borrow()
                 .as_ref()
-                .and_then(|store| store.pages.get(&id).cloned())
-        })
-    }
-
-    /// 确保某一页的整页图已渲染；返回是否新产生了图片。
-    ///
-    /// 整页只遍历一次场景，比逐块 tile 快好几倍，低倍率时优先走这条路。
-    pub fn ensure_page(page: usize, dpi: u32, generation: u64) -> bool {
-        let dpi = dpi.min(PAGE_IMAGE_DPI_CAP);
-        STORE.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            let Some(store) = slot.as_mut() else {
-                return false;
-            };
-            if store.generation != generation {
-                return false;
-            }
-            let id = format!("{page}/{dpi}");
-            if store.pages.contains_key(&id) {
-                store.page_order.retain(|item| item != &id);
-                store.page_order.push_back(id);
-                return false;
-            }
-            let Ok(image) = store.source.render_page(page, f64::from(dpi)) else {
-                return false;
-            };
-            let Ok(png) = ofdbox_reader_view::encode_png(&image) else {
-                return false;
-            };
-            let Some(url) = blob_url(&png) else {
-                return false;
-            };
-            store.pages.insert(id.clone(), url);
-            store.page_order.push_back(id.clone());
-            // 淘汰旧页；刚生成的这一页不淘汰。
-            let mut guard = 0usize;
-            while store.page_order.len() > MAX_BLOB_PAGES && guard <= store.page_order.len() {
-                let Some(oldest) = store.page_order.pop_front() else {
-                    break;
-                };
-                if oldest == id {
-                    store.page_order.push_back(oldest);
-                    guard += 1;
-                    continue;
-                }
-                if let Some(url) = store.pages.remove(&oldest) {
-                    web_sys::Url::revoke_object_url(&url).ok();
-                }
-            }
-            true
+                .and_then(|store| store.pages.get(&page_id(page, dpi)).cloned())
         })
     }
 
@@ -264,11 +264,46 @@ mod imp {
         })
     }
 
-    /// 每次最多光栅化几块：wasm 是单线程，一次做太多会让页面卡住。
-    const MAX_TILES_PER_CALL: usize = 3;
+    /// 更新「当前可见计划」：记录哪些任务还有效，并把新任务压栈。
+    ///
+    /// 栈是后进先出：`jobs` 由调用方按「远的在前、近的在后」排好序，
+    /// 于是出栈时最近的 tile 最先光栅化。
+    pub fn set_plan(jobs: Vec<Job>, generation: u64) {
+        STORE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(store) = slot.as_mut() else {
+                return;
+            };
+            if store.generation != generation {
+                return;
+            }
+            let mut wanted = HashSet::with_capacity(jobs.len());
+            for job in jobs {
+                let id = job_id(&job);
+                if !wanted.insert(id.clone()) {
+                    continue;
+                }
+                if store.queued.contains(&id) || store.cached(&job) {
+                    continue;
+                }
+                store.queued.insert(id);
+                store.queue.push(job);
+            }
+            store.wanted = wanted;
+            // 过期任务太多时清理一次，避免队列无限增长。
+            if store.queue.len() > store.wanted.len() * 4 + 64 {
+                let wanted = &store.wanted;
+                store.queue.retain(|job| wanted.contains(&job_id(job)));
+                store.queued = store.queue.iter().map(job_id).collect();
+            }
+        });
+    }
 
-    /// 确保这些 tile 已光栅化；返回是否新产生了图片（用于触发重绘）。
-    pub fn ensure(keys: &[TileKey], generation: u64) -> bool {
+    /// 光栅化一个任务；返回是否新产生了 blob（调用方据此触发重绘）。
+    ///
+    /// 出栈的任务先检查是否还在当前计划里：滑动过程中大量任务已经过期，
+    /// 直接丢弃，不做无用光栅化。
+    pub fn step(generation: u64) -> bool {
         STORE.with(|slot| {
             let mut slot = slot.borrow_mut();
             let Some(store) = slot.as_mut() else {
@@ -277,49 +312,110 @@ mod imp {
             if store.generation != generation {
                 return false;
             }
-            let mut changed = false;
-            let mut rasterized = 0usize;
-            for key in keys {
-                let id = key_of(key);
-                if store.urls.contains_key(&id) {
-                    // 刷新 LRU。
-                    store.order.retain(|item| item != &id);
-                    store.order.push_back(id);
+            let limit = store.queue.len();
+            let mut scanned = 0usize;
+            while scanned <= limit {
+                let Some(job) = store.queue.pop() else {
+                    return false;
+                };
+                scanned += 1;
+                let id = job_id(&job);
+                store.queued.remove(&id);
+                // 过期任务：当前视口已经不需要它了。
+                if !store.wanted.contains(&id) {
                     continue;
                 }
-                if rasterized >= MAX_TILES_PER_CALL {
-                    // 剩下的留给下一帧（调用方会因 changed 触发重绘并再次进入）。
+                if store.cached(&job) {
                     continue;
                 }
-                let Ok(Some(png)) = store.source.tile_png(*key, generation) else {
-                    continue;
-                };
-                let Some(url) = blob_url(&png) else {
-                    continue;
-                };
-                store.urls.insert(id.clone(), url);
-                store.order.push_back(id);
-                rasterized += 1;
-                changed = true;
+                return store.render(job);
             }
-            // LRU 淘汰；当前请求里的 tile 不淘汰，否则会「刚生成就被淘汰」死循环。
-            let requested: std::collections::HashSet<String> = keys.iter().map(key_of).collect();
+            false
+        })
+    }
+
+    impl Store {
+        /// 任务结果是否已经在缓存里。
+        fn cached(&self, job: &Job) -> bool {
+            match job {
+                Job::Tile(key) => self.urls.contains_key(&key_of(key)),
+                Job::Page { page, dpi } => {
+                    self.pages.contains_key(&page_id(*page as usize, (*dpi).min(PAGE_IMAGE_DPI_CAP)))
+                }
+            }
+        }
+
+        /// 光栅化一个任务并写入缓存。
+        fn render(&mut self, job: Job) -> bool {
+            match job {
+                Job::Tile(key) => {
+                    let Ok(Some(png)) = self.source.tile_png(key, self.generation) else {
+                        return false;
+                    };
+                    let Some(url) = blob_url(&png) else {
+                        return false;
+                    };
+                    let id = key_of(&key);
+                    self.urls.insert(id.clone(), url);
+                    self.order.push_back(id);
+                    self.evict_tiles();
+                    true
+                }
+                Job::Page { page, dpi } => {
+                    let dpi = dpi.min(PAGE_IMAGE_DPI_CAP);
+                    let Ok(image) = self.source.render_page(page as usize, f64::from(dpi)) else {
+                        return false;
+                    };
+                    let Ok(png) = ofdbox_reader_view::encode_png(&image) else {
+                        return false;
+                    };
+                    let Some(url) = blob_url(&png) else {
+                        return false;
+                    };
+                    let id = page_id(page as usize, dpi);
+                    self.pages.insert(id.clone(), url);
+                    self.page_order.push_back(id.clone());
+                    self.evict_pages(&id);
+                    true
+                }
+            }
+        }
+
+        /// LRU 淘汰；当前计划里的 tile 不淘汰（否则会「刚生成就被淘汰」死循环）。
+        fn evict_tiles(&mut self) {
             let mut guard = 0usize;
-            while store.order.len() > MAX_BLOB_TILES && guard <= store.order.len() {
-                let Some(oldest) = store.order.pop_front() else {
+            while self.order.len() > MAX_BLOB_TILES && guard <= self.order.len() {
+                let Some(oldest) = self.order.pop_front() else {
                     break;
                 };
-                if requested.contains(&oldest) {
-                    store.order.push_back(oldest);
+                if self.wanted.contains(&format!("t/{oldest}")) {
+                    self.order.push_back(oldest);
                     guard += 1;
                     continue;
                 }
-                if let Some(url) = store.urls.remove(&oldest) {
+                if let Some(url) = self.urls.remove(&oldest) {
                     web_sys::Url::revoke_object_url(&url).ok();
                 }
             }
-            changed
-        })
+        }
+
+        /// 整页图淘汰；刚生成的这一页不淘汰。
+        fn evict_pages(&mut self, keep: &str) {
+            let mut guard = 0usize;
+            while self.page_order.len() > MAX_BLOB_PAGES && guard <= self.page_order.len() {
+                let Some(oldest) = self.page_order.pop_front() else {
+                    break;
+                };
+                if oldest == keep {
+                    self.page_order.push_back(oldest);
+                    guard += 1;
+                    continue;
+                }
+                if let Some(url) = self.pages.remove(&oldest) {
+                    web_sys::Url::revoke_object_url(&url).ok();
+                }
+            }
+        }
     }
 
     /// 内容失效（换文档/注入字体后由外部调用）。
@@ -342,6 +438,8 @@ mod imp {
 
     use ofdbox_reader_view::TileKey;
 
+    use super::Job;
+
     /// 非 wasm 平台没有 blob 通道（桌面走自定义协议），一律返回空实现。
     pub fn install(_bytes: Vec<u8>) -> Result<u64, String> {
         Err("当前平台不支持 blob tile".to_owned())
@@ -361,15 +459,13 @@ mod imp {
         None
     }
 
-    pub fn ensure_page(_page: usize, _dpi: u32, _generation: u64) -> bool {
-        false
-    }
-
     pub fn needs_fonts(_page: usize) -> bool {
         false
     }
 
-    pub fn ensure(_keys: &[TileKey], _generation: u64) -> bool {
+    pub fn set_plan(_jobs: Vec<Job>, _generation: u64) {}
+
+    pub fn step(_generation: u64) -> bool {
         false
     }
 
@@ -377,5 +473,5 @@ mod imp {
 }
 
 pub use imp::{
-    ensure, ensure_page, generation, install, invalidate, needs_fonts, page_url, set_fonts, url,
+    generation, install, invalidate, needs_fonts, page_url, set_fonts, step, set_plan, url,
 };
