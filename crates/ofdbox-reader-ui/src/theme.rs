@@ -1,18 +1,18 @@
 use dioxus::prelude::*;
 
-/// 页面区（`.stage`）四周留白，单位 CSS px。
+/// Padding around the page area (`.stage`), in CSS px.
 ///
-/// tile 渲染要按滚动位置算可视区域，必须和 CSS 里的实际留白一致；改样式时
-/// 这个常量要跟着改，下面的单测会检查两者是否还对得上。
+/// Tile rendering computes the visible area from the scroll position, so this padding must
+/// match the CSS. Update this constant with the stylesheet; tests check they agree.
 pub const STAGE_PAD: f64 = 20.0;
 
-/// 连续滚动时两页之间的间距，单位 CSS px。
+/// Gap between pages in continuous mode, in CSS px.
 pub const PAGE_GAP: f64 = 16.0;
 
-/// `.page-column` 的上下留白，单位 CSS px。
+/// Vertical padding of `.page-column`, in CSS px.
 pub const COLUMN_PAD: f64 = 16.0;
 
-/// 阅读器全局样式。
+/// Global reader styles.
 pub const READER_CSS: &str = r#"
 :root {
     color-scheme: dark;
@@ -438,14 +438,14 @@ button:disabled {
     overflow: auto;
     display: flex;
     align-items: flex-start;
-    /* 用子项的 auto 边距居中：放大到超出容器时左右两侧都能滚到，不会被裁掉。 */
+    /* Center with child auto margins: when zoomed beyond the container both sides stay scrollable. */
     justify-content: flex-start;
     padding: 20px;
 }
 
 .page {
     display: block;
-    /* 尺寸由外层 .page-wrap 的像素宽高决定，图片铺满外框（height:auto 会多出 1px）。 */
+    /* Sized by the outer .page-wrap; the image fills the box (height:auto adds 1px). */
     width: 100%;
     max-width: none;
     height: 100%;
@@ -453,7 +453,7 @@ button:disabled {
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
 }
 
-/* 阅读模式按钮（工具栏）。 */
+/* Reading-mode buttons (toolbar). */
 .toolbar-mode {
     min-width: 72px;
 }
@@ -479,11 +479,11 @@ button:disabled {
 .page-wrap {
     position: relative;
     display: inline-flex;
-    /* 宽高由阅读模式算出的像素值决定，这里不能再限制 100%，否则放大不生效。 */
+    /* Size comes from the reading-mode pixel values; a 100% limit here would break zoom-in. */
     margin: 0 auto;
 }
 
-/* tile 渲染：页面框里逐块铺图，图片不接事件（指针事件落在页面框上）。 */
+/* Tile rendering: images laid out in the page box; images ignore pointer events. */
 .page-wrap.tiled {
     background: #fff;
     box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
@@ -497,7 +497,7 @@ button:disabled {
     user-select: none;
 }
 
-/* 连续滚动里还没渲染的页：按页面比例占位，避免滚动位置跳动。 */
+/* Pages not rendered yet in continuous mode: reserve space by page ratio to avoid jumps. */
 .page-placeholder {
     margin: 0 auto;
     background: #fff;
@@ -568,7 +568,7 @@ button:disabled {
     text-align: center;
 }
 
-/* 加载遮罩：文档/字体就绪前盖住页面区，避免先显示缺字的半成品。 */
+/* Loading overlay: covers the page area until the document and fonts are ready. */
 .loading-overlay {
     position: fixed;
     inset: 0;
@@ -962,7 +962,7 @@ button:disabled {
 }
 "#;
 
-/// 注入阅读器样式。
+/// Inject the reader styles.
 #[component]
 pub fn ReaderStyles() -> Element {
     rsx! {
@@ -976,18 +976,18 @@ mod tests {
 
     #[test]
     fn layout_constants_match_css() {
-        // tile 渲染按这些数值算可视区域，和样式表脱节会让首/末行 tile 缺失。
+        // Tile rendering uses these values for the visible area; a mismatch drops edge-row tiles.
         assert!(
             READER_CSS.contains(&format!("padding: {STAGE_PAD}px")),
-            "stage 内边距"
+            "stage padding"
         );
         assert!(
             READER_CSS.contains(&format!("gap: {PAGE_GAP}px")),
-            "页面间距"
+            "page gap"
         );
         assert!(
             READER_CSS.contains(&format!("padding: {COLUMN_PAD}px 0")),
-            "page-column 内边距"
+            "page-column padding"
         );
     }
 }
