@@ -579,8 +579,13 @@ pub fn PageStage(props: PageStageProps) -> Element {
                     }
                 }
             } else if let Some(message) = loading_message {
-                // 文档/字体还在加载：只显示提示，避免先渲染出缺字的半成品。
-                div { class: "stage-message", "{message}" }
+                // 文档/字体还在加载：用遮罩 + 转圈，避免先渲染出缺字的半成品。
+                div { class: "loading-overlay",
+                    div { class: "loading-card",
+                        div { class: "loading-spinner" }
+                        div { class: "loading-text", "{message}" }
+                    }
+                }
             } else if loading && !tiles_on {
                 div { class: "stage-message", "正在渲染…" }
             } else if continuous && count > 0 {

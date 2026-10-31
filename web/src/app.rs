@@ -61,9 +61,14 @@ fn load_local_fonts(
         if CACHED_FALLBACK.lock().expect("fallback cache").is_none()
             && let Some(bytes) = read_cached_fallback().await
         {
-            *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
-            reader.load_local_fonts_with_fallback(Vec::new(), Some(bytes));
-            status.set(Some("使用缓存字体，正在读取本机字体…".to_owned()));
+            // 兜底字体可能是十几 MB 的完整字库，读取/注入都很慢，过大的忽略。
+            if bytes.len() <= 4 * 1024 * 1024 {
+                *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
+                reader.load_local_fonts_with_fallback(Vec::new(), Some(bytes));
+                status.set(Some("使用缓存字体，正在读取本机字体…".to_owned()));
+            } else {
+                log::debug!("local fonts: 缓存兜底字体 {} 字节过大，忽略", bytes.len());
+            }
         }
 
         status.set(Some("正在读取本机字体…".to_owned()));
@@ -253,15 +258,22 @@ fn load_local_fonts(
             reader.reopen_with_fonts(name, bytes, shared, fallback);
             reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
             reader.bump_tile_blobs();
+            log::debug!("local fonts: DOCX 重开完成");
         }
         prompt.set(false);
         status.set(Some(format!("已加载 {count} 个本机字体")));
+        // 字体就绪，先恢复渲染；缓存写入等慢操作放后台，不能挡住界面。
+        log::debug!("local fonts: 结束加载态");
+        reader.finish_loading();
         if let Some(bytes) = cache_bytes {
             *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
-            let _ = write_cached_fallback(&bytes).await;
+            // 兜底字体可能有十几 MB，转 base64 写 IndexedDB 很慢；小字体才缓存。
+            if bytes.len() <= 4 * 1024 * 1024 {
+                spawn(async move { write_cached_fallback(&bytes).await });
+            } else {
+                log::debug!("local fonts: 兜底字体 {} 字节过大，跳过缓存", bytes.len());
+            }
         }
-        // 字体就绪，开始渲染页面与缩略图。
-        reader.finish_loading();
     });
 }
 
@@ -366,6 +378,17 @@ fn open_loaded_document(
 
     // 进入加载态：文档和字体都就绪后才渲染，避免先显示缺字的半成品。
     reader.set_loading_message(Some("正在加载文档…".to_owned()));
+
+    // 兜底：万一字体流程卡住，20 秒后强制结束加载态，避免界面一直停在 loading。
+    spawn(async move {
+        let _ = document::eval("await new Promise((resolve) => setTimeout(resolve, 20000));")
+            .await;
+        let mut guard = reader;
+        if (guard.loading_message)().is_some() {
+            log::warn!("loading timeout：强制结束加载态");
+            guard.finish_loading();
+        }
+    });
 
     // 先给显示核心装一份文档：Web 端没有自定义协议，tile 由 wasm 侧光栅化成 blob。
     match ofdbox_reader_ui::web_tiles::install(bytes.clone()) {

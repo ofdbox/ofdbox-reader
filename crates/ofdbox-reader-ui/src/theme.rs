@@ -568,6 +568,50 @@ button:disabled {
     text-align: center;
 }
 
+/* 加载遮罩：文档/字体就绪前盖住页面区，避免先显示缺字的半成品。 */
+.loading-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(12, 15, 20, 0.55);
+    backdrop-filter: blur(2px);
+}
+
+.loading-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 26px 34px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+
+.loading-spinner {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 3px solid rgba(91, 157, 255, 0.25);
+    border-top-color: var(--accent);
+    animation: ofdbox-spin 0.9s linear infinite;
+}
+
+.loading-text {
+    color: var(--text);
+    font-size: 14px;
+}
+
+@keyframes ofdbox-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 .reader.mobile {
     flex-direction: column;
     height: 100dvh;
