@@ -300,18 +300,18 @@ fn apply_cached_fallback(reader: &mut ReaderHandle) {
     }
 }
 
-/// 下载内置 GB2312 宋体并注入。
+/// 下载内置中文字体（宋体/黑体/楷体）并注入。
 ///
 /// HTTP（非安全上下文）下拿不到本机字体，用它兜底；DOCX 排版在打开时完成，
 /// 所以要用字体重开一次文本会话。
 fn apply_remote_font(mut reader: ReaderHandle, mut status: Signal<Option<String>>) {
     spawn(async move {
-        status.set(Some("正在下载内置宋体…".to_owned()));
-        let Some(bytes) = crate::remote_fonts::load().await else {
+        status.set(Some("正在下载内置中文字体…".to_owned()));
+        let Some(loaded) = crate::remote_fonts::load().await else {
             status.set(Some("内置字体下载失败，部分文字可能缺失".to_owned()));
             return;
         };
-        let (fonts, fallback) = crate::remote_fonts::payload(bytes);
+        let (fonts, fallback) = crate::remote_fonts::payload(loaded);
         // 显示核心（tile）：DOCX 会用字体重开。
         ofdbox_reader_ui::web_tiles::set_fonts(fonts.clone(), fallback.clone());
         reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
@@ -320,14 +320,14 @@ fn apply_remote_font(mut reader: ReaderHandle, mut status: Signal<Option<String>
         let last = LAST_DOC.lock().expect("last doc").clone();
         match last {
             Some((name, doc_bytes)) if is_docx(&doc_bytes) => {
-                log::debug!("remote font: 重开 DOCX 以使用内置宋体");
+                log::debug!("remote font: 重开 DOCX 以使用内置字体");
                 reader.reopen_with_fonts(name, doc_bytes, fonts, fallback);
                 reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
                 reader.bump_tile_blobs();
             }
             _ => reader.load_local_fonts_with_fallback_shared(fonts, fallback),
         }
-        status.set(Some("已加载内置 GB2312 宋体".to_owned()));
+        status.set(Some("已加载内置中文字体".to_owned()));
     });
 }
 

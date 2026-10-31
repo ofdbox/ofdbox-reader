@@ -1,22 +1,30 @@
 #!/usr/bin/env python3
-"""把开源宋体裁剪成 GB2312 子集，供 Web 端在 HTTP 环境下按需下载。
+"""把开源中文字体裁剪成 GB2312 子集，供 Web 端在 HTTP 环境下按需下载。
 
 用法:
-    python tools/subset_font.py --input target/NotoSerifSC[wght].ttf \
+    python tools/subset_font.py --preset song \
+        --input target/NotoSerifSC[wght].ttf \
         --output web/public/fonts/ofdbox-song-gb2312.ttf
+
+    python tools/subset_font.py --preset hei \
+        --input target/NotoSansSC[wght].ttf \
+        --output web/public/fonts/ofdbox-hei-gb2312.ttf
+
+    python tools/subset_font.py --preset kai \
+        --input target/LXGWWenKai-Regular.ttf \
+        --output web/public/fonts/ofdbox-kai-gb2312.ttf
 
 依赖:
     python -m pip install fonttools
 
-产物:
-    - web/public/fonts/ofdbox-song-gb2312.ttf  （GB2312 + ASCII + 常用标点）
-    - 字体族名改成 "OFDBox Song"，避免与上游字体混淆（OFL 要求）
+说明:
+    - 字体族名改成 OFDBox 系列，避免与上游字体混淆（OFL 要求）；
+    - 注入时使用的别名写在 PRESETS 里，和 web/src/remote_fonts.rs 保持一致。
 """
 
 from __future__ import annotations
 
 import argparse
-import io
 import os
 import sys
 
@@ -24,20 +32,55 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
-# 注入到阅读器时使用的别名：文档里常见的宋体名字都指向这份子集。
-FAMILY = "OFDBox Song"
-ALIASES = [
-    "宋体",
-    "SimSun",
-    "新宋体",
-    "NSimSun",
-    "宋体-简",
-    "Songti SC",
-    "Source Han Serif SC",
-    "Noto Serif CJK SC",
-    "Noto Serif SC",
-    FAMILY,
-]
+# 每种字体：族名、注入别名、上游来源（写进 name 表）。
+PRESETS: dict[str, dict[str, object]] = {
+    "song": {
+        "family": "OFDBox Song",
+        "source": "Noto Serif SC (OFL 1.1)",
+        "aliases": [
+            "宋体",
+            "SimSun",
+            "新宋体",
+            "NSimSun",
+            "宋体-简",
+            "Songti SC",
+            "Source Han Serif SC",
+            "Noto Serif CJK SC",
+            "Noto Serif SC",
+        ],
+    },
+    "hei": {
+        "family": "OFDBox Hei",
+        "source": "Noto Sans SC (OFL 1.1)",
+        "aliases": [
+            "黑体",
+            "SimHei",
+            "微软雅黑",
+            "Microsoft YaHei",
+            "苹方",
+            "PingFang SC",
+            "Source Han Sans SC",
+            "Noto Sans CJK SC",
+            "Noto Sans SC",
+            "等线",
+            "DengXian",
+            "黑体-简",
+        ],
+    },
+    "kai": {
+        "family": "OFDBox Kai",
+        "source": "LXGW WenKai (OFL 1.1)",
+        "aliases": [
+            "楷体",
+            "KaiTi",
+            "楷体_GB2312",
+            "Kaiti SC",
+            "LXGW WenKai",
+            "霞鹜文楷",
+            "Klee One",
+        ],
+    },
+}
 
 
 def gb2312_chars() -> str:
@@ -63,39 +106,38 @@ def instance_regular(font: TTFont) -> TTFont:
     return instancer.instantiateVariableFont(font, {"wght": 400}, inplace=False)
 
 
-def rename(font: TTFont, version: str) -> None:
+def rename(font: TTFont, family: str, source: str, version: str) -> None:
     """改字体族名/全名/PostScript 名，并写入子集说明。"""
     name = font["name"]
-    postscript = FAMILY.replace(" ", "")
+    postscript = family.replace(" ", "")
     for name_id, value in [
-        (1, FAMILY),  # family
-        (3, f"{FAMILY};{version}"),  # unique id
-        (4, FAMILY),  # full name
+        (1, family),  # family
+        (3, f"{family};{version}"),  # unique id
+        (4, family),  # full name
         (6, postscript),  # postscript name
-        (16, FAMILY),  # typographic family
+        (16, family),  # typographic family
     ]:
         name.setName(value, name_id, 3, 1, 0x409)  # Windows / Unicode BMP / en-US
         name.setName(value, name_id, 1, 0, 0)  # Mac / Roman / en
 
-    # 中文名也写成同样的别名，方便识别。
-    for name_id, value in [(1, FAMILY), (4, FAMILY)]:
+    # 中文名也写成同样的族名，方便识别。
+    for name_id, value in [(1, family), (4, family)]:
         name.setName(value, name_id, 3, 1, 0x804)  # 简体中文
 
-    name.setName(
-        f"{FAMILY} GB2312 subset (built from Noto Serif SC, OFL 1.1)",
-        10,
-        3,
-        1,
-        0x409,
-    )
+    name.setName(f"{family} GB2312 subset (built from {source})", 10, 3, 1, 0x409)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--preset", required=True, choices=sorted(PRESETS))
     parser.add_argument("--input", required=True, help="上游 TTF（可变或静态）")
     parser.add_argument("--output", required=True, help="输出子集 TTF")
     parser.add_argument("--version", default="1", help="子集版本号，写进字体名和 URL")
     args = parser.parse_args()
+
+    preset = PRESETS[args.preset]
+    family = str(preset["family"])
+    source = str(preset["source"])
 
     font = TTFont(args.input)
     print(f"输入: {args.input}（{os.path.getsize(args.input) / 1048576:.2f} MB）")
@@ -118,13 +160,13 @@ def main() -> int:
     subsetter.populate(text=chars)
     subsetter.subset(font)
 
-    rename(font, args.version)
+    rename(font, family, source, args.version)
 
     font.save(args.output)
     size = os.path.getsize(args.output)
     print(f"输出: {args.output}（{size / 1048576:.2f} MB）")
     print(f"字形数: {len(font.getGlyphOrder())}")
-    print(f"别名: {' / '.join(ALIASES)}")
+    print(f"别名: {' / '.join(str(alias) for alias in preset['aliases'])}")
     return 0
 
 
