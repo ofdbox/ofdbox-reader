@@ -1,4 +1,4 @@
-//! 大纲树：递归展示层级、页码，点击跳页并高亮当前页。
+//! Outline tree: recursive hierarchy with page numbers, click to jump, current page highlighted.
 
 use dioxus::prelude::*;
 
@@ -6,7 +6,7 @@ use ofdbox_reader_core::OutlineItem;
 
 use crate::ReaderHandle;
 
-/// 大纲树组件，供侧栏与浮动面板共用。
+/// Outline tree component shared by the sidebar and the floating panel.
 #[component]
 pub fn OutlineTree(reader: ReaderHandle) -> Element {
     let outline = (reader.outline)();
@@ -22,7 +22,7 @@ pub fn OutlineTree(reader: ReaderHandle) -> Element {
     }
 }
 
-/// 递归渲染大纲节点。
+/// Render outline nodes recursively.
 fn outline_nodes(
     items: &[OutlineItem],
     reader: ReaderHandle,

@@ -1,26 +1,26 @@
 use dioxus::prelude::*;
 
-/// 左侧页码缩略图列表的 props。
+/// Props of the left page-thumbnail list.
 #[derive(Props, Clone, PartialEq)]
 pub struct ThumbnailListProps {
-    /// 总页数。
+    /// Page count.
     pub page_count: Signal<usize>,
-    /// 当前页索引。
+    /// Current page index.
     pub current: Signal<usize>,
-    /// 每页缩略图。
+    /// Thumbnail per page.
     pub thumbnails: Signal<Vec<Option<String>>>,
-    /// 点击缩略图时回调页码。
+    /// Called with the page number when a thumbnail is clicked.
     pub on_select: EventHandler<usize>,
-    /// 可见范围变化时回调 `(first, last)`（含两端）。
+    /// Called with `(first, last)` when the visible range changes (inclusive).
     pub on_visible: EventHandler<(usize, usize)>,
-    /// 组件挂载时回调（面板重新打开时用来重置后台任务标记）。
+    /// Called when the component mounts (resets the worker flag when the panel reopens).
     pub on_mount: EventHandler<()>,
 }
 
-/// 跟踪侧栏里当前可见的缩略图范围。
+/// Track the thumbnail range visible in the sidebar.
 ///
-/// 用长驻 eval 在 JS 侧监听滚动，rAF 合并后只在范围变化时回传；生成任务据此
-/// 只做屏幕上看得见的那几页，而不是从头按页序补齐。
+/// A long-lived eval watches scrolling in JS and reports after rAF merging only when the range
+/// changes, so generation only covers on-screen pages instead of backfilling in page order.
 fn track_visible(on_visible: EventHandler<(usize, usize)>) {
     spawn(async move {
         let mut eval = document::eval(
@@ -62,7 +62,7 @@ if (!list) { dioxus.send(''); } else {
     });
 }
 
-/// 固定 A4 宽高比的竖向滚动缩略图列表。
+/// Vertically scrolling thumbnail list with a fixed A4 aspect ratio.
 #[component]
 pub fn ThumbnailList(props: ThumbnailListProps) -> Element {
     let ThumbnailListProps {

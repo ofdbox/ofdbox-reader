@@ -1,13 +1,13 @@
-//! 顶部工具栏：翻页、显示模式、缩放与连续滚动开关。
+//! Top toolbar: page turning, display mode, zoom and continuous-scroll toggle.
 //!
-//! 桌面端和 Web 端共用同一份实现，避免两边按钮不一致。
+//! Shared by desktop and web so both button sets stay consistent.
 
 use dioxus::prelude::*;
 
 use crate::ReaderHandle;
 use crate::use_reader::DisplayMode;
 
-/// 阅读器工具栏。
+/// Reader toolbar.
 #[component]
 pub fn ReaderToolbar(reader: ReaderHandle) -> Element {
     let count = (reader.page_count)();

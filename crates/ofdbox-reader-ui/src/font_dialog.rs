@@ -1,21 +1,21 @@
-//! 字体加载提示弹框。
+//! Font loading prompt dialog.
 
 use dioxus::prelude::*;
 
-/// 字体提示弹框 props。
+/// Font prompt dialog props.
 #[derive(Props, Clone, PartialEq)]
 pub struct FontDialogProps {
-    /// 是否需要用户授权访问本机字体。
+    /// Whether user permission is needed to access local fonts.
     pub prompt: bool,
-    /// 当前字体加载状态。
+    /// Current font loading status.
     pub status: Option<String>,
-    /// 用户选择加载字体。
+    /// The user chose to load fonts.
     pub on_load: EventHandler<()>,
-    /// 关闭弹框。
+    /// Close the dialog.
     pub on_close: EventHandler<()>,
 }
 
-/// 显示字体权限请求和加载结果。
+/// Show the font permission request and loading result.
 #[component]
 pub fn FontDialog(props: FontDialogProps) -> Element {
     let prompt = props.prompt;
@@ -23,7 +23,7 @@ pub fn FontDialog(props: FontDialogProps) -> Element {
     let on_load = props.on_load;
     let on_close = props.on_close;
 
-    // 只有真正需要授权时才弹框；已授权后的成功/未匹配结果保持静默。
+    // Prompt only when permission is required; later success/no-match results stay silent.
     if !prompt {
         return rsx! {};
     }

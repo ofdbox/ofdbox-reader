@@ -1,22 +1,22 @@
-﻿//! 浮动面板：全文搜索、选中文本、渲染诊断与跨页选择验证。
+﻿//! Floating panel: full-text search, selected text, render diagnostics and cross-page selection check.
 //!
-//! 大纲与附件改由侧栏图标进入，这里只保留与当前页强相关的信息。
+//! Outline and attachments live behind sidebar icons; this panel keeps page-related info only.
 //!
-//! 面板以固定定位覆盖在阅读区之上，不参与主框架布局；关闭时只留右下角的
-//! 悬浮入口按钮，有渲染诊断时在入口上显示数量角标。
+//! The panel is fixed-position over the reading area and does not take part in the main layout;
+//! when closed it leaves a floating button in the bottom-right, badged when diagnostics exist.
 
 use dioxus::prelude::*;
 
 use crate::ReaderHandle;
 
-/// 浮动面板 props。
+/// Floating panel props.
 #[derive(Props, Clone, PartialEq)]
 pub struct FloatingPanelProps {
-    /// 阅读器状态。
+    /// Reader state.
     pub reader: ReaderHandle,
 }
 
-/// 右下角浮动入口与面板。
+/// Floating launcher and panel in the bottom-right corner.
 #[component]
 pub fn FloatingPanel(props: FloatingPanelProps) -> Element {
     let reader = props.reader;
@@ -68,7 +68,7 @@ pub fn FloatingPanel(props: FloatingPanelProps) -> Element {
     }
 }
 
-/// 拖拽选中的文本；没有选中时不显示这一节。
+/// Text selected by dragging; the section is hidden when nothing is selected.
 #[component]
 fn SelectionSection(reader: ReaderHandle) -> Element {
     let selected = (reader.selected_text)();
@@ -115,7 +115,7 @@ fn SelectionSection(reader: ReaderHandle) -> Element {
     }
 }
 
-/// 把字符串转成可嵌入 JS 的双引号字面量。
+/// Turn a string into a double-quoted literal embeddable in JS.
 fn js_literal(value: &str) -> String {
     let mut out = String::from("\"");
     for ch in value.chars() {
@@ -132,7 +132,7 @@ fn js_literal(value: &str) -> String {
     out
 }
 
-/// 跨页全文搜索。
+/// Cross-page full-text search.
 #[component]
 fn SearchSection(reader: ReaderHandle) -> Element {
     let query = (reader.search_query)();
@@ -197,7 +197,7 @@ fn SearchSection(reader: ReaderHandle) -> Element {
     }
 }
 
-/// 当前页渲染诊断列表。
+/// Render diagnostics of the current page.
 #[component]
 fn DiagnosticsSection(diagnostics: Vec<String>) -> Element {
     let count = diagnostics.len();
@@ -223,7 +223,7 @@ fn DiagnosticsSection(diagnostics: Vec<String>) -> Element {
     }
 }
 
-/// 调试构建中的跨页选择验证区。
+/// Cross-page selection check section (debug builds).
 #[cfg(debug_assertions)]
 #[component]
 fn SelectionDebugSection(reader: ReaderHandle) -> Element {
@@ -304,7 +304,7 @@ fn SelectionDebugSection(reader: ReaderHandle) -> Element {
     }
 }
 
-/// release 构建不渲染跨页选择验证区。
+/// Release builds omit the cross-page selection section.
 #[cfg(not(debug_assertions))]
 #[component]
 fn SelectionDebugSection(reader: ReaderHandle) -> Element {

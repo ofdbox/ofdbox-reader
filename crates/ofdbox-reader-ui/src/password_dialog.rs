@@ -1,19 +1,19 @@
-//! 加密文档的密码输入弹框。
+//! Password dialog for encrypted documents.
 
 use dioxus::prelude::*;
 
-/// 密码输入弹框 props。
+/// Password dialog props.
 #[derive(Props, Clone, PartialEq)]
 pub struct PasswordDialogProps {
-    /// 上一次密码错误的提示。
+    /// Message from the previous wrong password attempt.
     pub message: Option<String>,
-    /// 提交密码。
+    /// Submit the password.
     pub on_submit: EventHandler<String>,
-    /// 取消打开。
+    /// Cancel opening.
     pub on_cancel: EventHandler<()>,
 }
 
-/// 请求打开密码。
+/// Prompt for the open password.
 #[component]
 pub fn PasswordDialog(props: PasswordDialogProps) -> Element {
     let mut value = use_signal(String::new);

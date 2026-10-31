@@ -4,7 +4,7 @@ use ofdbox_reader_ui::{
     PageStage, PasswordDialog, ReaderHandle, ReaderStyles, use_reader_with_thumbnails,
 };
 
-/// 绕过 Dioxus 的 Android 文件输入实现，直接让 WebView 弹出系统文件选择器。
+/// Bypass Dioxus' Android file input and let the WebView open the system file picker.
 fn pick_file(mut reader: ReaderHandle) {
     spawn(async move {
         let mut eval = document::eval(
@@ -61,9 +61,9 @@ fn pick_file(mut reader: ReaderHandle) {
         match status.as_str() {
             "ok" => {}
             "timeout" => {
-                reader
-                    .error
-                    .set(Some("系统文件选择没有响应，请重试".to_owned()));
+                reader.error.set(Some(
+                    "system file picker did not respond, please retry".to_owned(),
+                ));
                 return;
             }
             _ => return,
@@ -80,23 +80,25 @@ fn pick_file(mut reader: ReaderHandle) {
         if !(lower.ends_with(".ofd") || lower.ends_with(".pdf") || lower.ends_with(".docx")) {
             reader
                 .error
-                .set(Some("请选择 OFD、PDF 或 DOCX 文件".to_owned()));
+                .set(Some("please choose an OFD, PDF or DOCX file".to_owned()));
             return;
         }
 
         let Some((_, payload)) = data_url.split_once(',') else {
-            reader.error.set(Some("文件数据格式无效".to_owned()));
+            reader.error.set(Some("invalid file data".to_owned()));
             return;
         };
 
         match base64::engine::general_purpose::STANDARD.decode(payload) {
             Ok(bytes) => reader.open_bytes(name, bytes),
-            Err(error) => reader.error.set(Some(format!("文件解码失败: {error}"))),
+            Err(error) => reader
+                .error
+                .set(Some(format!("failed to decode file: {error}"))),
         }
     });
 }
 
-/// 手机版布局：顶部标题/打开按钮，中间全屏页面，底部翻页栏。
+/// Mobile layout: title/open button on top, full-screen page in the middle, pager at the bottom.
 #[component]
 pub fn App() -> Element {
     let mut reader = use_reader_with_thumbnails(false);

@@ -1,18 +1,18 @@
 use dioxus::prelude::*;
 
-/// 文件选择按钮的 props。
+/// File picker button props.
 #[derive(Props, Clone, PartialEq)]
 pub struct OpenFileButtonProps {
-    /// 按钮文案。
+    /// Button label.
     #[props(default = "打开文档")]
     pub label: &'static str,
-    /// 读取到文件后回调 `(文件名, 字节)`。
+    /// Called with `(file name, bytes)` once a file is read.
     pub on_load: EventHandler<(String, Vec<u8>)>,
 }
 
-/// 跨桌面/移动端的文件选择按钮。
+/// File picker button shared by desktop and mobile.
 ///
-/// 内部使用隐藏的 `<input type="file">`，点击 label 打开系统文件选择器。
+/// Uses a hidden `<input type="file">`; clicking the label opens the system picker.
 #[component]
 pub fn OpenFileButton(props: OpenFileButtonProps) -> Element {
     rsx! {

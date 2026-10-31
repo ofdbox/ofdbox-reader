@@ -1,22 +1,22 @@
-//! 侧栏面板：缩略图、大纲与附件的统一入口。
+//! Sidebar panel: single entry for thumbnails, outline and attachments.
 
 use dioxus::prelude::*;
 
 use crate::{AttachmentList, OutlineTree, ReaderHandle, ThumbnailList};
 
-/// 侧栏面板的种类。
+/// Sidebar panel kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SidePanelKind {
-    /// 页面缩略图。
+    /// Page thumbnails.
     Thumbnails,
-    /// 文档大纲。
+    /// Document outline.
     Outline,
-    /// 附件列表。
+    /// Attachment list.
     Attachments,
 }
 
 impl SidePanelKind {
-    /// 面板标题。
+    /// Panel title.
     pub fn title(self) -> &'static str {
         match self {
             Self::Thumbnails => "缩略图",
@@ -26,7 +26,7 @@ impl SidePanelKind {
     }
 }
 
-/// 侧栏图标按钮；点击切换面板，再次点击收起。
+/// Sidebar icon button; clicking switches the panel, clicking again collapses it.
 #[component]
 pub fn SidePanelButton(kind: SidePanelKind, active: bool, on_click: EventHandler<()>) -> Element {
     rsx! {
@@ -40,7 +40,7 @@ pub fn SidePanelButton(kind: SidePanelKind, active: bool, on_click: EventHandler
 }
 
 impl SidePanelKind {
-    /// 面板图标。
+    /// Panel icon.
     pub fn icon(self) -> Element {
         match self {
             Self::Thumbnails => rsx! {
@@ -85,7 +85,7 @@ impl SidePanelKind {
     }
 }
 
-/// 面板正文；切换种类时只替换内容，侧栏框架保持不变。
+/// Panel body; switching kinds only replaces the content, the frame stays.
 #[component]
 pub fn SidePanelBody(
     kind: SidePanelKind,

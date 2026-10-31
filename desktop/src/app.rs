@@ -4,11 +4,11 @@ use ofdbox_reader_ui::{
     SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions, use_reader,
 };
 
-/// tile URL 前缀。
+/// Tile URL prefix.
 ///
-/// wry 在 Windows 上只拦截被改写成 `http(s)://<scheme>.localhost` 的自定义协议
-/// 请求，页面里写 `ofdbox://tile/...` 根本不会进入协议回调；macOS/Linux 支持
-/// 原生自定义协议，用默认形式即可。
+/// wry on Windows only intercepts custom protocols rewritten as `http(s)://<scheme>.localhost`;
+/// a raw `ofdbox://tile/...` page request never reaches the callback. macOS/Linux support
+/// native custom protocols, so the default form works there.
 #[cfg(target_os = "windows")]
 const TILE_BASE: &str = "http://ofdbox.localhost/tile";
 #[cfg(not(target_os = "windows"))]
@@ -19,7 +19,7 @@ const DESKTOP_THUMBNAIL_OPTIONS: ThumbnailOptions = ThumbnailOptions {
     max_dpi: 30.0,
 };
 
-/// 把文档交给显示核心（tile 服务）；失败时退回整页渲染。
+/// Hand the document to the display core (tile service); fall back to whole-page rendering on failure.
 fn install_tiles(reader: &mut ReaderHandle, bytes: &[u8]) {
     match crate::tiles::install(bytes.to_vec()) {
         Ok(_) => {
@@ -27,7 +27,9 @@ fn install_tiles(reader: &mut ReaderHandle, bytes: &[u8]) {
             reader.set_tile_generation(crate::tiles::generation());
         }
         Err(error) => {
-            eprintln!("[tile] 显示核心装载失败，退回整页渲染: {error}");
+            eprintln!(
+                "[tile] display core install failed, falling back to whole-page rendering: {error}"
+            );
             reader.set_tile_base(None);
         }
     }
@@ -36,12 +38,12 @@ fn install_tiles(reader: &mut ReaderHandle, bytes: &[u8]) {
 fn open_loaded_document(mut reader: ReaderHandle, name: String, bytes: Vec<u8>) {
     install_tiles(&mut reader, &bytes);
     reader.open_bytes(name, bytes);
-    // 字体由文档会话按需向系统解析（见 ofdbox-reader-core 的 SharedFontProvider）：
-    // 内嵌字体的文档不读任何系统字体，缺字体的文档只读真正用到的那几个文件。
+    // Fonts are resolved from the system on demand by the session (see SharedFontProvider):
+    // documents with embedded fonts read nothing; missing fonts read only the used files.
     reader.set_tile_generation(crate::tiles::generation());
 }
 
-/// 启动参数里带文件时直接打开（便于命令行/自动化使用）。
+/// Open the file passed on the command line (handy for scripting/automation).
 fn open_initial_document(reader: ReaderHandle) {
     let Some(path) = std::env::args().skip(1).find(|arg| !arg.starts_with("--")) else {
         return;
@@ -79,16 +81,18 @@ fn pick_and_open(mut reader: ReaderHandle, mut panel: Signal<Option<SidePanelKin
 
     match std::fs::read(&path) {
         Ok(bytes) => {
-            // 显示核心装载、字体注入都在 open_loaded_document 里完成；
-            // 之后 webview 通过 ofdbox:// 协议按需取 tile，不再走整页 data URL。
+            // Display-core install and font injection happen in open_loaded_document;
+            // afterwards the webview fetches tiles through the ofdbox:// protocol instead of data URLs.
             open_loaded_document(reader, name, bytes);
             panel.set(Some(SidePanelKind::Thumbnails));
         }
-        Err(error) => reader.error.set(Some(format!("读取文件失败: {error}"))),
+        Err(error) => reader
+            .error
+            .set(Some(format!("failed to read file: {error}"))),
     }
 }
 
-/// 点击图标：同一种面板再次点击时收起。
+/// Clicking the icon toggles the panel: clicking the same one again collapses it.
 fn toggle_panel(mut panel: Signal<Option<SidePanelKind>>, kind: SidePanelKind) {
     if panel() == Some(kind) {
         panel.set(None);
@@ -96,7 +100,7 @@ fn toggle_panel(mut panel: Signal<Option<SidePanelKind>>, kind: SidePanelKind) {
         panel.set(Some(kind));
     }
 }
-/// 桌面版布局：左侧栏（标题/打开/文件名 + 图标按钮 + panel），右侧页面。
+/// Desktop layout: left sidebar (title/open/filename + icon buttons + panel), page on the right.
 #[component]
 pub fn App() -> Element {
     let mut reader = use_reader();
@@ -181,7 +185,7 @@ pub fn App() -> Element {
                                     };
                                     if let Err(error) = std::fs::write(&path, &bytes) {
                                         let mut reader = reader;
-                                        reader.error.set(Some(format!("保存附件失败: {error}")));
+                                        reader.error.set(Some(format!("failed to save attachment: {error}")));
                                     }
                                 },
                             }

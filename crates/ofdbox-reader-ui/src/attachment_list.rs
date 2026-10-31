@@ -1,10 +1,10 @@
-//! 附件列表：名称、格式、大小与另存。
+//! Attachment list: name, format, size and save-as.
 
 use dioxus::prelude::*;
 
 use crate::ReaderHandle;
 
-/// 附件列表组件，供侧栏与浮动面板共用。
+/// Attachment list component shared by the sidebar and the floating panel.
 #[component]
 pub fn AttachmentList(reader: ReaderHandle, on_save: EventHandler<(String, Vec<u8>)>) -> Element {
     let attachments = (reader.attachments)();
@@ -54,7 +54,7 @@ pub fn AttachmentList(reader: ReaderHandle, on_save: EventHandler<(String, Vec<u
     }
 }
 
-/// 按字节数格式化附件大小。
+/// Format an attachment size from bytes.
 fn format_size(size: u64) -> String {
     if size == 0 {
         "大小未知".to_owned()
