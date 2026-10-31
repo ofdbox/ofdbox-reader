@@ -382,6 +382,10 @@ pub fn PageStage(props: PageStageProps) -> Element {
     let mut drag = use_signal(|| None::<Drag>);
     let dpr = use_signal(|| None::<f64>);
     let scroll = use_signal(|| (0.0_f64, 0.0_f64));
+    // tile 光栅化的防死循环计数：同一视口下连续光栅化次数有上限。
+    let tile_passes = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u32)));
+    let tile_pass_key =
+        use_hook(|| std::rc::Rc::new(std::cell::Cell::new((0i64, 0i64, 0usize, 0i64))));
     use_hook(move || measure_stage(reader, dpr));
     use_hook(move || track_scroll(scroll));
 
@@ -548,9 +552,28 @@ pub fn PageStage(props: PageStageProps) -> Element {
             url_source: TileUrlSource::Blob,
             generation: (reader.tile_generation)(),
         };
+        // 防死循环：同一视口（滚动/缩放/翻页没变）下连续光栅化超过上限就停手，
+        // 避免「生成→淘汰→再生成」把主线程卡死。
+        const MAX_TILE_PASSES: u32 = 24;
+        let key = (
+            (scroll_left * 2.0) as i64,
+            (scroll_top * 2.0) as i64,
+            current,
+            (zoom * 1000.0) as i64,
+        );
+        if tile_pass_key.get() != key {
+            tile_pass_key.set(key);
+            tile_passes.set(0);
+        }
         if ensure_web_tiles(&ctx, &boxes) {
-            let mut reader = reader;
-            reader.bump_tile_blobs();
+            let passes = tile_passes.get() + 1;
+            tile_passes.set(passes);
+            if passes <= MAX_TILE_PASSES {
+                let mut reader = reader;
+                reader.bump_tile_blobs();
+            }
+        } else {
+            tile_passes.set(0);
         }
     });
 

@@ -15,10 +15,13 @@ mod imp {
     use ofdbox_reader_view::{TileKey, TileSource};
 
     /// 同时保留的 blob URL 上限（每块 PNG 几十 KB，滚回旧位置时重新光栅化）。
-    const MAX_BLOB_TILES: usize = 64;
+    ///
+    /// 要能覆盖「一屏可见 tile」：高倍率下 A4 一屏可能有 100+ 块，上限太小会
+    /// 反复「光栅化 → 淘汰 → 再光栅化」，把主线程卡死。
+    const MAX_BLOB_TILES: usize = 256;
 
     /// 同时保留的整页 blob 上限（低倍率整页渲染比逐块 tile 快得多）。
-    const MAX_BLOB_PAGES: usize = 3;
+    const MAX_BLOB_PAGES: usize = 6;
 
     /// 整页图的 DPI 上限。
     ///
@@ -231,11 +234,18 @@ mod imp {
                 return false;
             };
             store.pages.insert(id.clone(), url);
-            store.page_order.push_back(id);
-            while store.page_order.len() > MAX_BLOB_PAGES {
+            store.page_order.push_back(id.clone());
+            // 淘汰旧页；刚生成的这一页不淘汰。
+            let mut guard = 0usize;
+            while store.page_order.len() > MAX_BLOB_PAGES && guard <= store.page_order.len() {
                 let Some(oldest) = store.page_order.pop_front() else {
                     break;
                 };
+                if oldest == id {
+                    store.page_order.push_back(oldest);
+                    guard += 1;
+                    continue;
+                }
                 if let Some(url) = store.pages.remove(&oldest) {
                     web_sys::Url::revoke_object_url(&url).ok();
                 }
@@ -255,7 +265,7 @@ mod imp {
     }
 
     /// 每次最多光栅化几块：wasm 是单线程，一次做太多会让页面卡住。
-    const MAX_TILES_PER_CALL: usize = 6;
+    const MAX_TILES_PER_CALL: usize = 3;
 
     /// 确保这些 tile 已光栅化；返回是否新产生了图片（用于触发重绘）。
     pub fn ensure(keys: &[TileKey], generation: u64) -> bool {
@@ -292,11 +302,18 @@ mod imp {
                 rasterized += 1;
                 changed = true;
             }
-            // LRU 淘汰。
-            while store.order.len() > MAX_BLOB_TILES {
+            // LRU 淘汰；当前请求里的 tile 不淘汰，否则会「刚生成就被淘汰」死循环。
+            let requested: std::collections::HashSet<String> = keys.iter().map(key_of).collect();
+            let mut guard = 0usize;
+            while store.order.len() > MAX_BLOB_TILES && guard <= store.order.len() {
                 let Some(oldest) = store.order.pop_front() else {
                     break;
                 };
+                if requested.contains(&oldest) {
+                    store.order.push_back(oldest);
+                    guard += 1;
+                    continue;
+                }
                 if let Some(url) = store.urls.remove(&oldest) {
                     web_sys::Url::revoke_object_url(&url).ok();
                 }
