@@ -1,18 +1,18 @@
-//! 视图几何：显示模式、缩放换算。
+//! View geometry: display modes and zoom math.
 //!
-//! 这里的数学与 UI 无关，Web / 桌面 webview / 将来的 native 共用同一套，
-//! 保证三端缩放、贴合方式一致。
+//! The math is UI agnostic: web, desktop webview and future native share it,
+//! keeping zoom and fit behavior consistent across platforms.
 
-/// 1 毫米在 96 dpi 下的 CSS 像素数。
+/// CSS pixels per millimeter at 96 dpi.
 pub const PX_PER_MM: f64 = 96.0 / 25.4;
 
-/// 自适应类模式预留的像素余量。
+/// Pixel slack reserved by the fit modes.
 ///
-/// 页面正好等于可用区域时，浏览器/布局引擎的整数取整会顶出一条多余的滚动条，
-/// 留 2px 余量避免「自适应高度却出现滚动条」。
+/// When a page exactly fills the available area, integer rounding can produce a stray scrollbar,
+/// so 2px of slack avoids it.
 pub const FIT_SLACK: f64 = 2.0;
 
-/// 缩放倍率限制在 10%–800%。
+/// Zoom is clamped to 10%-800%.
 pub fn clamp_zoom(zoom: f64) -> f64 {
     if zoom.is_finite() {
         zoom.clamp(0.1, 8.0)
@@ -21,24 +21,24 @@ pub fn clamp_zoom(zoom: f64) -> f64 {
     }
 }
 
-/// 显示模式：决定缩放倍率怎么算（倍率 1.0 = 实际大小）。
+/// Display mode: how the zoom factor is computed (1.0 = actual size).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayMode {
-    /// 实际大小：100%，1 毫米按 96 dpi 换算成 CSS 像素。
+    /// Actual size: 100%, one millimeter at 96 dpi.
     ActualSize,
-    /// 自适应宽度：按文档**最宽**的页铺满可用宽度。
+    /// Fit width: the **widest** page fills the available width.
     FitWidth,
-    /// 自适应高度：按文档**最高**的页铺满可用高度。
+    /// Fit height: the **tallest** page fills the available height.
     FitHeight,
-    /// 自适应页面：按**当前页**整页可见（宽高取较小者）。
+    /// Fit page: the **current page** is fully visible (smaller of width/height).
     FitPage,
-    /// 手动缩放。
+    /// Manual zoom.
     #[default]
     Custom,
 }
 
 impl DisplayMode {
-    /// 界面上的名字。
+    /// Display name.
     pub fn label(self) -> &'static str {
         match self {
             Self::ActualSize => "实际大小",
@@ -49,13 +49,13 @@ impl DisplayMode {
         }
     }
 
-    /// 是否是「自动算倍率」的模式。
+    /// Whether the mode computes the zoom automatically.
     pub fn is_fit(self) -> bool {
         matches!(self, Self::FitWidth | Self::FitHeight | Self::FitPage)
     }
 }
 
-/// 页面在实际大小（100%）下的 CSS 像素尺寸。
+/// CSS pixel size of a page at actual size (100%).
 pub fn actual_size(page_mm: (f64, f64)) -> (f64, f64) {
     (
         page_mm.0.max(0.1) * PX_PER_MM,
@@ -63,7 +63,7 @@ pub fn actual_size(page_mm: (f64, f64)) -> (f64, f64) {
     )
 }
 
-/// 计算某个显示模式对应的缩放倍率；`Custom` 时原样返回 `current_zoom`。
+/// Zoom factor for a display mode; returns `current_zoom` unchanged for `Custom`.
 pub fn zoom_for_mode(
     mode: DisplayMode,
     stage: (f64, f64),
@@ -104,7 +104,7 @@ pub fn zoom_for_mode(
     }
 }
 
-/// 页面在屏幕上的显示尺寸（CSS px），向下取整到整像素。
+/// On-screen page size in CSS px, floored to whole pixels.
 pub fn page_display_size(zoom: f64, page_mm: (f64, f64)) -> (f64, f64) {
     let (width, height) = actual_size(page_mm);
     let zoom = clamp_zoom(zoom);
@@ -114,7 +114,7 @@ pub fn page_display_size(zoom: f64, page_mm: (f64, f64)) -> (f64, f64) {
     )
 }
 
-/// 当前缩放 + 设备像素比对应的渲染 DPI。
+/// Render DPI for the current zoom and device pixel ratio.
 pub fn dpi_for_zoom(zoom: f64, dpr: f32) -> f64 {
     let zoom = clamp_zoom(zoom);
     let dpr = if dpr.is_finite() && dpr > 0.0 {
@@ -125,14 +125,14 @@ pub fn dpi_for_zoom(zoom: f64, dpr: f32) -> f64 {
     96.0 * zoom * dpr
 }
 
-/// 页面在设备像素下的尺寸。
+/// Page size in device pixels.
 pub fn page_device_size(page_mm: (f64, f64), dpi: f64) -> (u32, u32) {
     let width = (page_mm.0.max(0.1) * dpi / 25.4).ceil().max(1.0);
     let height = (page_mm.1.max(0.1) * dpi / 25.4).ceil().max(1.0);
     (width as u32, height as u32)
 }
 
-/// DPI 量化成整数，作为 tile 缓存的键的一部分。
+/// Quantize DPI to an integer, used as part of the tile cache key.
 pub fn dpi_bucket(dpi: f64) -> u32 {
     dpi.round().clamp(1.0, 8192.0) as u32
 }
@@ -148,10 +148,13 @@ mod tests {
     #[test]
     fn actual_size_uses_96_dpi() {
         let size = page_display_size(1.0, a4());
-        assert_eq!(size.0, (210.0 * PX_PER_MM).floor(), "宽: {size:?}");
-        assert_eq!(size.1, (297.0 * PX_PER_MM).floor(), "高: {size:?}");
+        assert_eq!(size.0, (210.0 * PX_PER_MM).floor(), "width: {size:?}");
+        assert_eq!(size.1, (297.0 * PX_PER_MM).floor(), "height: {size:?}");
         let raw = actual_size(a4());
-        assert!((raw.0 - 793.7).abs() < 1.0, "A4 宽约 794px: {raw:?}");
+        assert!(
+            (raw.0 - 793.7).abs() < 1.0,
+            "A4 width is about 794px: {raw:?}"
+        );
     }
 
     #[test]
@@ -160,10 +163,13 @@ mod tests {
         let zoom = zoom_for_mode(DisplayMode::FitWidth, (800.0, 600.0), &pages, 0, 1.0);
         let first = page_display_size(zoom, pages[0]);
         let second = page_display_size(zoom, pages[1]);
-        assert!((second.0 - 798.0).abs() < 1.0, "最宽页应铺满: {second:?}");
+        assert!(
+            (second.0 - 798.0).abs() < 1.0,
+            "the widest page should fill the width: {second:?}"
+        );
         assert!(
             (first.0 * 2.0 - second.0).abs() < 2.0,
-            "窄页按同一倍率: {first:?}"
+            "the narrow page uses the same zoom: {first:?}"
         );
     }
 
@@ -172,7 +178,10 @@ mod tests {
         let pages = [(210.0, 297.0), (210.0, 594.0)];
         let zoom = zoom_for_mode(DisplayMode::FitHeight, (800.0, 600.0), &pages, 0, 1.0);
         let second = page_display_size(zoom, pages[1]);
-        assert!((second.1 - 598.0).abs() < 1.0, "最高页应铺满: {second:?}");
+        assert!(
+            (second.1 - 598.0).abs() < 1.0,
+            "the tallest page should fill the height: {second:?}"
+        );
     }
 
     #[test]
@@ -180,7 +189,7 @@ mod tests {
         let pages = [(210.0, 297.0), (210.0, 594.0)];
         let first = zoom_for_mode(DisplayMode::FitPage, (800.0, 600.0), &pages, 0, 1.0);
         let second = zoom_for_mode(DisplayMode::FitPage, (800.0, 600.0), &pages, 1, 1.0);
-        assert!(first > second, "长页的自适应页面倍率更小");
+        assert!(first > second, "a taller page gets a smaller fit-page zoom");
     }
 
     #[test]

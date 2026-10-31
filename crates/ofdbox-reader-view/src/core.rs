@@ -1,17 +1,17 @@
-//! 显示核心：外部 UI 提供视图参数，核心给出「这一帧画什么、哪里脏了」。
+//! Display core: the host UI supplies view parameters and the core reports what to draw and what is dirty.
 //!
-//! 核心不依赖任何 UI 框架、不碰 JS/DOM，也不直接持有画布：
-//! - Web / desktop-webview：Presenter 用 canvas2d 或自定义协议上屏；
-//! - 未来 native：Presenter 把 tile 纹理交给 UI 框架自绘。
+//! It depends on no UI framework, touches no JS/DOM and owns no canvas:
+//! - Web / desktop-webview: a presenter uploads via canvas2d or a custom protocol;
+//! - Future native: a presenter hands tile textures to the UI framework.
 //!
-//! 典型用法：
+//! Typical usage:
 //! ```ignore
 //! let mut core = ViewCore::new();
 //! core.open_bytes(bytes)?;
 //! core.set_viewport((1280.0, 800.0), 2.0);
 //! core.set_mode(DisplayMode::FitWidth);
-//! let plan = core.plan();          // 得到 tile 列表 + 脏区 + overlay
-//! // 对 plan.tiles 逐个 rasterize，再交给 Presenter
+//! let plan = core.plan();          // tile list + dirty rects + overlays
+//! // rasterize plan.tiles one by one, then hand them to the presenter
 //! ```
 
 use std::sync::Arc;
@@ -27,23 +27,23 @@ use crate::layout::{DocumentLayout, PAGE_GAP_PX};
 use crate::raster::{TileView, tile_views_for_page};
 use crate::tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
 
-/// 视图参数（外部 UI 每次变化时设置）。
+/// View parameters (set by the UI whenever they change).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewParams {
-    /// 可绘制区域尺寸（CSS px）。
+    /// Drawable area size in CSS px.
     pub viewport_css: (f64, f64),
-    /// 设备像素比。
+    /// Device pixel ratio.
     pub dpr: f32,
-    /// 缩放倍率。
+    /// Zoom factor.
     pub zoom: f64,
-    /// 显示模式。
+    /// Display mode.
     pub mode: DisplayMode,
 }
 
-/// 显示核心错误。
+/// Display core error.
 #[derive(Debug, thiserror::Error)]
 pub enum ViewError {
-    /// 文档层错误。
+    /// Document-layer error.
     #[error(transparent)]
     Reader(#[from] ReaderError),
 }
@@ -61,7 +61,7 @@ struct PrevFrame {
     overlays: Vec<OverlayRect>,
 }
 
-/// 显示核心。
+/// Display core.
 pub struct ViewCore {
     session: ReaderSession,
     page_sizes: Vec<(f64, f64)>,
@@ -86,7 +86,7 @@ impl Default for ViewCore {
 }
 
 impl ViewCore {
-    /// 创建空的显示核心。
+    /// Create an empty display core.
     pub fn new() -> Self {
         Self {
             session: ReaderSession::default(),
@@ -106,7 +106,7 @@ impl ViewCore {
         }
     }
 
-    /// 打开文档，返回页数。
+    /// Open a document and return the page count.
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, ViewError> {
         let count = self.session.open_bytes(bytes)?;
         self.page_sizes = self.session.page_sizes()?;
@@ -118,7 +118,7 @@ impl ViewCore {
         Ok(count)
     }
 
-    /// 用已有字体打开文档（DOCX 排版需要字体在打开前就位）。
+    /// Open a document with fonts already injected (DOCX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,
         bytes: Vec<u8>,
@@ -137,72 +137,72 @@ impl ViewCore {
         Ok(count)
     }
 
-    /// 只读会话（供 UI 取大纲、附件、文本等）。
+    /// Read-only session (outline, attachments, text for the UI).
     pub fn session(&self) -> &ReaderSession {
         &self.session
     }
 
-    /// 可变会话（供 UI 注入字体、搜索、选择等）。
+    /// Mutable session (font injection, search, selection for the UI).
     pub fn session_mut(&mut self) -> &mut ReaderSession {
         &mut self.session
     }
 
-    /// 是否已打开文档。
+    /// Whether a document is open.
     pub fn is_open(&self) -> bool {
         self.session.is_open()
     }
 
-    /// 页数。
+    /// Page count.
     pub fn page_count(&self) -> usize {
         self.page_sizes.len()
     }
 
-    /// 全部页面尺寸（毫米）。
+    /// All page sizes in millimeters.
     pub fn page_sizes(&self) -> &[(f64, f64)] {
         &self.page_sizes
     }
 
-    /// 当前页。
+    /// Current page.
     pub fn current_page(&self) -> usize {
         self.current
     }
 
-    /// 缩放倍率。
+    /// Zoom factor.
     pub fn zoom(&self) -> f64 {
         self.zoom
     }
 
-    /// 显示模式。
+    /// Display mode.
     pub fn mode(&self) -> DisplayMode {
         self.mode
     }
 
-    /// 是否连续滚动。
+    /// Whether continuous scrolling is enabled.
     pub fn continuous(&self) -> bool {
         self.continuous
     }
 
-    /// 可绘制区域（CSS px）。
+    /// Drawable area in CSS px.
     pub fn viewport_css(&self) -> (f64, f64) {
         self.viewport_css
     }
 
-    /// 设备像素比。
+    /// Device pixel ratio.
     pub fn dpr(&self) -> f32 {
         self.dpr
     }
 
-    /// 滚动偏移（CSS px，文档坐标）。
+    /// Scroll offset in CSS px (document coordinates).
     pub fn scroll(&self) -> (f64, f64) {
         self.scroll
     }
 
-    /// 内容代数（重开文档、重排、字体更新时递增）。
+    /// Content generation (bumped on reopen, re-layout or font updates).
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
-    /// 当前视图参数。
+    /// Current view parameters.
     pub fn params(&self) -> ViewParams {
         ViewParams {
             viewport_css: self.viewport_css,
@@ -212,7 +212,7 @@ impl ViewCore {
         }
     }
 
-    /// 设置可绘制区域与设备像素比。
+    /// Set the drawable area and device pixel ratio.
     pub fn set_viewport(&mut self, viewport_css: (f64, f64), dpr: f32) {
         let viewport = (
             if viewport_css.0.is_finite() {
@@ -249,7 +249,7 @@ impl ViewCore {
         self.clamp_scroll();
     }
 
-    /// 设置显示模式（fit 模式会重算缩放）。
+    /// Set the display mode (fit modes recompute the zoom).
     pub fn set_mode(&mut self, mode: DisplayMode) {
         self.mode = mode;
         if mode.is_fit() {
@@ -265,7 +265,7 @@ impl ViewCore {
         self.clamp_scroll();
     }
 
-    /// 手动设置缩放（会切到 Custom 模式）。
+    /// Set the zoom manually (switches to Custom mode).
     pub fn set_zoom(&mut self, zoom: f64) {
         self.zoom = clamp_zoom(zoom);
         self.mode = DisplayMode::Custom;
@@ -273,17 +273,17 @@ impl ViewCore {
         self.clamp_scroll();
     }
 
-    /// 放大一档（10%）。
+    /// Zoom in one step (10%).
     pub fn zoom_in(&mut self) {
         self.set_zoom(((self.zoom + 0.1) * 10.0).round() / 10.0);
     }
 
-    /// 缩小一档（10%）。
+    /// Zoom out one step (10%).
     pub fn zoom_out(&mut self) {
         self.set_zoom(((self.zoom - 0.1) * 10.0).round() / 10.0);
     }
 
-    /// 设置当前页。
+    /// Set the current page.
     pub fn set_current_page(&mut self, page: usize) {
         if page >= self.page_count() || page == self.current {
             return;
@@ -302,7 +302,7 @@ impl ViewCore {
         }
     }
 
-    /// 翻页；到边界返回 `false`。
+    /// Turn the page; returns `false` at the boundary.
     pub fn step(&mut self, delta: i32) -> bool {
         let target = self.current as i64 + i64::from(delta);
         if target < 0 || target >= self.page_count() as i64 {
@@ -312,7 +312,7 @@ impl ViewCore {
         true
     }
 
-    /// 切换连续滚动。
+    /// Toggle continuous scrolling.
     pub fn set_continuous(&mut self, continuous: bool) {
         if self.continuous == continuous {
             return;
@@ -322,18 +322,18 @@ impl ViewCore {
         self.layout = None;
     }
 
-    /// 设置滚动偏移（CSS px）。
+    /// Set the scroll offset (CSS px).
     pub fn set_scroll(&mut self, scroll: (f64, f64)) {
         self.scroll = scroll;
         self.clamp_scroll();
     }
 
-    /// 滚动增量。
+    /// Add to the scroll offset.
     pub fn scroll_by(&mut self, dx: f64, dy: f64) {
         self.set_scroll((self.scroll.0 + dx, self.scroll.1 + dy));
     }
 
-    /// 当前位置的布局。
+    /// Layout at the current position.
     pub fn layout(&mut self) -> &DocumentLayout {
         if self.layout.is_none() {
             let layout = if self.continuous {
@@ -352,27 +352,27 @@ impl ViewCore {
         self.layout.as_ref().expect("layout set")
     }
 
-    /// 设置搜索高亮（页面毫米坐标）。
+    /// Set search highlights (page millimeter coordinates).
     pub fn set_search_overlays(&mut self, overlays: Vec<PageOverlay>) {
         self.search_overlays = overlays;
     }
 
-    /// 当前搜索高亮。
+    /// Current search highlights.
     pub fn search_overlays(&self) -> &[PageOverlay] {
         &self.search_overlays
     }
 
-    /// 设置选择高亮。
+    /// Set selection highlights.
     pub fn set_selection_overlays(&mut self, overlays: Vec<PageOverlay>) {
         self.selection_overlays = overlays;
     }
 
-    /// 当前选择高亮。
+    /// Current selection highlights.
     pub fn selection_overlays(&self) -> &[PageOverlay] {
         &self.selection_overlays
     }
 
-    /// 搜索并把命中转成高亮矩形。
+    /// Search and convert hits into highlight rects.
     pub fn search_highlights(&mut self, query: &str) -> Result<Vec<PageOverlay>, ViewError> {
         let hits = self.session.search(query)?;
         let mut overlays = Vec::with_capacity(hits.len());
@@ -400,7 +400,7 @@ impl ViewCore {
         Ok(overlays)
     }
 
-    /// 文本选择 → 高亮矩形。
+    /// Text selection -> highlight rects.
     pub fn selection_highlights(
         &mut self,
         anchor: TextPosition,
@@ -419,12 +419,12 @@ impl ViewCore {
         Ok(overlays)
     }
 
-    /// 取页面内容树。
+    /// Get the page content tree.
     pub fn page(&mut self, index: usize) -> Result<Arc<Page>, ViewError> {
         Ok(self.session.page(index)?)
     }
 
-    /// 命中测试（页面毫米坐标）。
+    /// Hit test in page millimeter coordinates.
     pub fn hit_test(
         &mut self,
         page: usize,
@@ -434,28 +434,28 @@ impl ViewCore {
         Ok(self.session.hit_test(page, x, y)?)
     }
 
-    /// 内容失效（字体注入、重排等），下一帧整屏刷新。
+    /// Invalidate content (font injection, re-layout); the next frame repaints the viewport.
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.layout = None;
         self.prev = None;
     }
 
-    /// 直接设置内容代数。
+    /// Set the content generation directly.
     ///
-    /// 桌面端每装载一份文档都会换一个新的代数区间，这样不同文档的 tile URL
-    /// 不会在浏览器缓存里撞车（`?g=` 相同会被当成同一张图直接复用）。
+    /// The desktop assigns a new generation range per document so tile URLs from
+    /// different documents never collide in the browser cache (same `?g=` means same image).
     pub fn set_generation(&mut self, generation: u64) {
         self.generation = generation;
         self.prev = None;
     }
 
-    /// 当前渲染 DPI（精确值）。
+    /// Current render DPI (exact value).
     pub fn dpi(&self) -> f64 {
         dpi_for_zoom(self.zoom, self.dpr)
     }
 
-    /// 视口设备像素尺寸。
+    /// Viewport size in device pixels.
     pub fn viewport_px(&self) -> (u32, u32) {
         let dpr = f64::from(self.dpr);
         (
@@ -464,7 +464,7 @@ impl ViewCore {
         )
     }
 
-    /// 某个 tile 的光栅参数。
+    /// Raster parameters of one tile.
     pub fn tile_view(&self, key: TileKey) -> Option<TileView> {
         let page_mm = *self.page_sizes.get(key.page as usize)?;
         let dpi = f64::from(key.dpi);
@@ -480,7 +480,7 @@ impl ViewCore {
         })
     }
 
-    /// 这一帧需要绘制的一页所有 tile（导出/预热用）。
+    /// All tiles of one page that this frame needs (export/preheat).
     pub fn page_tiles(&self, page: usize) -> Vec<TileView> {
         let Some(page_mm) = self.page_sizes.get(page).copied() else {
             return Vec::new();
@@ -489,10 +489,10 @@ impl ViewCore {
         tile_views_for_page(page, page_mm, dpi)
     }
 
-    /// 生成帧计划。
+    /// Build the frame plan.
     pub fn plan(&mut self) -> FramePlan {
         let viewport_px = self.viewport_px();
-        // 没有文档时不给默认页面凭空生成 tile，只返回整屏脏区用于清屏。
+        // Without a document, do not invent tiles; return a full-viewport dirty rect to clear.
         if self.page_sizes.is_empty() {
             let dirty = DirtyRect::new(0, 0, viewport_px.0, viewport_px.1)
                 .map(|rect| vec![rect])
@@ -593,7 +593,7 @@ impl ViewCore {
         if let Some(layout) = &self.layout {
             self.scroll = layout.clamp_scroll(self.scroll, self.viewport_css);
         } else {
-            // 布局尚未建立时先按无滚动处理，等 layout() 建立后再钳制。
+            // Before the layout exists, treat scroll as zero; clamp once layout() is ready.
             self.scroll.0 = self.scroll.0.max(0.0);
             self.scroll.1 = self.scroll.1.max(0.0);
         }
@@ -702,7 +702,7 @@ impl ViewCore {
     }
 }
 
-/// 搜索结果辅助：把 `ReaderSession::search` 的结果转成文本位置对。
+/// Search helper: convert `ReaderSession::search` results into text position pairs.
 pub fn search_hit_positions(hit: &SearchHitInfo) -> (TextPosition, TextPosition) {
     (
         TextPosition {
@@ -718,7 +718,7 @@ pub fn search_hit_positions(hit: &SearchHitInfo) -> (TextPosition, TextPosition)
     )
 }
 
-/// 页面毫米矩形转成 view 的 overlay（供 UI 直接注入自定义高亮）。
+/// Convert a page millimeter rect into a view overlay (for custom UI highlights).
 pub fn overlay_from_rects(page: usize, rects: Vec<Rect>, kind: OverlayKind) -> PageOverlay {
     PageOverlay { page, rects, kind }
 }
@@ -769,11 +769,15 @@ mod tests {
         let mut core = ViewCore::new();
         core.page_sizes = vec![(210.0, 297.0)];
         core.set_viewport((800.0, 600.0), 1.0);
-        core.set_zoom(4.0); // 页面远大于视口，可滚动
+        core.set_zoom(4.0); // the page is much larger than the viewport, so it scrolls
         let _ = core.plan();
         core.scroll_by(0.0, 100.0);
         let plan = core.plan();
-        assert_eq!(plan.dirty.len(), 1, "纯纵向滚动应只有底部暴露条");
+        assert_eq!(
+            plan.dirty.len(),
+            1,
+            "pure vertical scroll should only expose the bottom strip"
+        );
         assert_eq!(plan.dirty[0].y, 500);
         assert_eq!(plan.dirty[0].height, 100);
     }
@@ -799,8 +803,14 @@ mod tests {
         core.set_zoom(1.0);
         let plan = core.plan();
         let pages: Vec<u32> = plan.tiles.iter().map(|key| key.page).collect();
-        assert!(pages.contains(&0), "第一页应参与计划: {pages:?}");
-        assert!(pages.contains(&1), "第二页应参与计划: {pages:?}");
+        assert!(
+            pages.contains(&0),
+            "the first page should be planned: {pages:?}"
+        );
+        assert!(
+            pages.contains(&1),
+            "the second page should be planned: {pages:?}"
+        );
         assert_eq!(plan.layout.slots.len(), 2);
     }
 
@@ -826,13 +836,13 @@ mod tests {
             .sum();
         assert!(
             dirty_area < u64::from(plan.viewport_px.0) * u64::from(plan.viewport_px.1),
-            "只应刷新 overlay 区域，实际脏区 {dirty_area}"
+            "only the overlay area should repaint, actual dirty area {dirty_area}"
         );
     }
 
     #[test]
     fn thumbnail_size_respects_max_dimension_unavailable_without_document() {
-        // 缩略图需要文档内容；这里只验证无文档时不会 panic 的入口约束。
+        // Thumbnails need document content; this only checks the no-document entry does not panic.
         let mut core = ViewCore::new();
         core.set_viewport((400.0, 300.0), 1.0);
         assert!(core.page_tiles(0).is_empty());

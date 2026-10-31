@@ -1,8 +1,8 @@
-//! 按 URL 提供 tile 的显示核心封装。
+//! Display-core wrapper that serves tiles by URL.
 //!
-//! 桌面端把 [`TileSource`] 放进 `Arc<Mutex<_>>`，在 wry 自定义协议回调里
-//! `ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={generation}` 取 PNG；
-//! Web 端也可以把它当“按需光栅化 + 缓存”的入口。
+//! The desktop puts [`TileSource`] in an `Arc<Mutex<_>>` and serves
+//! `ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={generation}` from the wry protocol callback;
+//! the web build can also use it as an on-demand rasterize + cache entry point.
 
 use std::sync::Arc;
 
@@ -14,34 +14,34 @@ use crate::present::RenderedFrame;
 use crate::raster::{CpuRasterizer, RasterError, Rasterizer, TileImage};
 use crate::tiles::TileKey;
 
-/// tile 服务错误。
+/// Tile service error.
 #[derive(Debug, thiserror::Error)]
 pub enum TileSourceError {
-    /// 视图/文档错误。
+    /// View/document error.
     #[error(transparent)]
     View(#[from] ViewError),
-    /// 光栅化错误。
+    /// Rasterization error.
     #[error(transparent)]
     Raster(#[from] RasterError),
-    /// PNG 编码错误。
-    #[error("PNG 编码失败: {0}")]
+    /// PNG encoding error.
+    #[error("PNG encoding failed: {0}")]
     Encode(#[from] png::EncodingError),
 }
 
-/// 同时驻留的页面内容上限。
+/// Maximum number of page contents kept resident.
 ///
-/// 图片型文档（扫描件、报纸）单页解码结果可达几十 MB，而一屏通常只看 1~2 页；
-/// 超过这个数量就释放已解析的页面，避免边翻边把整本都留在内存里。
+/// Image documents (scans, newspapers) can decode dozens of MB per page while only 1-2 pages
+/// are visible; beyond this limit parsed pages are released instead of keeping the book in RAM.
 const MAX_RESIDENT_PAGES: usize = 3;
 
-/// 显示核心 + 光栅后端 + tile 缓存。
+/// Display core + raster backend + tile cache.
 pub struct TileSource {
     core: ViewCore,
     rasterizer: Box<dyn Rasterizer>,
-    /// CPU 缩略图后端（缩略图固定走 CPU，不占 GPU 资源）。
+    /// CPU thumbnail backend (thumbnails always use CPU, sparing GPU resources).
     cpu_thumbnail: CpuRasterizer,
     cache: TileCache,
-    /// 最近请求过的页（用于限制驻留的页面内容）。
+    /// Recently requested pages (used to bound resident page contents).
     recent_pages: Vec<u32>,
 }
 
@@ -52,7 +52,7 @@ impl Default for TileSource {
 }
 
 impl TileSource {
-    /// 创建（vello_cpu 后端）。
+    /// Create with the vello_cpu backend.
     pub fn new(budget_bytes: usize) -> Self {
         Self {
             core: ViewCore::new(),
@@ -63,7 +63,7 @@ impl TileSource {
         }
     }
 
-    /// 使用 wgpu 后端创建（桌面/WebGPU）。
+    /// Create with the wgpu backend (desktop/WebGPU).
     #[cfg(feature = "wgpu")]
     pub fn with_wgpu(budget_bytes: usize) -> Result<Self, TileSourceError> {
         let rasterizer = crate::raster::wgpu::WgpuRasterizer::new()?;
@@ -76,7 +76,7 @@ impl TileSource {
         })
     }
 
-    /// 记录本次要用的页；驻留页数超限时释放已解析的页面内容。
+    /// Record a page as used; releases parsed pages when residency exceeds the limit.
     fn touch_page(&mut self, page: u32) {
         if self.recent_pages.contains(&page) {
             return;
@@ -88,22 +88,22 @@ impl TileSource {
         self.recent_pages.push(page);
     }
 
-    /// 当前后端类型。
+    /// Current backend kind.
     pub fn backend(&self) -> crate::raster::BackendKind {
         self.rasterizer.backend()
     }
 
-    /// 只读核心。
+    /// Read-only core.
     pub fn core(&self) -> &ViewCore {
         &self.core
     }
 
-    /// 可变核心（设置视口、缩放、高亮等）。
+    /// Mutable core (viewport, zoom, highlights).
     pub fn core_mut(&mut self) -> &mut ViewCore {
         &mut self.core
     }
 
-    /// 打开文档。
+    /// Open a document.
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, TileSourceError> {
         let count = self.core.open_bytes(bytes)?;
         self.cache.clear();
@@ -111,7 +111,7 @@ impl TileSource {
         Ok(count)
     }
 
-    /// 用已有字体打开文档（DOCX 排版需要字体在打开前就位）。
+    /// Open a document with fonts already injected (DOCX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,
         bytes: Vec<u8>,
@@ -124,32 +124,32 @@ impl TileSource {
         Ok(count)
     }
 
-    /// 当前缓存。
+    /// Current cache.
     pub fn cache(&self) -> &TileCache {
         &self.cache
     }
 
-    /// 可变缓存（合成帧用）。
+    /// Mutable cache (for frame composition).
     pub fn cache_mut(&mut self) -> &mut TileCache {
         &mut self.cache
     }
 
-    /// 内容失效（字体注入等）。
+    /// Invalidate content (font injection etc.).
     pub fn invalidate(&mut self) {
         self.core.invalidate();
         self.cache.clear();
         self.recent_pages.clear();
     }
 
-    /// 设置内容代数；桌面端用它给每份文档分配互不相同的 tile URL 空间。
+    /// Set the content generation; the desktop uses it to give each document its own tile URL space.
     pub fn set_generation(&mut self, generation: u64) {
         self.core.set_generation(generation);
     }
 
-    /// 构建某一页，返回它是否缺字体。
+    /// Build one page and report whether it is missing fonts.
     ///
-    /// wasm 端没有系统字体兜底（`SharedFontProvider` 在 wasm 上不启用系统解析），
-    /// Web 端据此提示用户加载本机字体。
+    /// wasm has no system-font fallback (system resolution is disabled there),
+    /// so the web build uses this to prompt for local fonts.
     pub fn page_needs_fonts(&mut self, page: usize) -> bool {
         let Ok(page) = self.core.page(page) else {
             return false;
@@ -163,7 +163,7 @@ impl TileSource {
         })
     }
 
-    /// 生成帧：补齐计划中缺失的 tile，并把新光栅化的区域加入脏区。
+    /// Build a frame: rasterize missing planned tiles and add the new areas to the dirty set.
     pub fn plan_frame(&mut self) -> Result<RenderedFrame, TileSourceError> {
         let mut plan = self.core.plan();
         let mut tiles = Vec::with_capacity(plan.placements.len());
@@ -197,7 +197,7 @@ impl TileSource {
         Ok(RenderedFrame { plan, tiles })
     }
 
-    /// 取一块 tile 的 PNG；`generation` 不匹配时返回 `None`（内容已失效）。
+    /// PNG of one tile; returns `None` when `generation` does not match (content is stale).
     pub fn tile_png(
         &mut self,
         key: TileKey,
@@ -222,17 +222,17 @@ impl TileSource {
         Ok(Some(encode_png(&image)?))
     }
 
-    /// 整页渲染成位图。
+    /// Render a whole page to a bitmap.
     ///
-    /// Web 端在低倍率下整页只遍历一次场景，比逐块 tile 快好几倍（每块 tile 都要
-    /// 重新遍历整页内容）；只有页面大到放不下时才退回 tile。
+    /// At low zoom the web build renders the whole page with one scene traversal, which is
+    /// several times faster than per-tile work; tiles are only used when the page is too large.
     pub fn render_page(&mut self, page: usize, dpi: f64) -> Result<TileImage, TileSourceError> {
         self.touch_page(page as u32);
         let page = self.core.page(page)?;
         Ok(self.cpu_thumbnail.rasterize_page(&page, dpi)?)
     }
 
-    /// 渲染缩略图（不占 tile 缓存）。
+    /// Render a thumbnail (not stored in the tile cache).
     pub fn thumbnail(
         &mut self,
         page: usize,
@@ -246,20 +246,20 @@ impl TileSource {
     }
 }
 
-/// 默认 tile URL 前缀（自定义协议形式）。
+/// Default tile URL prefix (custom protocol form).
 pub const DEFAULT_TILE_BASE: &str = "ofdbox://tile";
 
-/// 生成 tile URL（桌面自定义协议用）。
+/// Build a tile URL (desktop custom protocol).
 pub fn tile_uri(key: &TileKey, generation: u64) -> String {
     tile_uri_at(DEFAULT_TILE_BASE, key, generation)
 }
 
-/// 用指定前缀生成 tile URL。
+/// Build a tile URL with the given prefix.
 ///
-/// 前缀由平台决定：webview 里必须写 `http://ofdbox.localhost/tile`——wry 在
-/// Windows 上只把自定义协议改写成 `http(s)://<scheme>.localhost` 的形式拦截，
-/// 直接用 `ofdbox://tile/...` 的请求根本不会进入回调；macOS/Linux 支持原生
-/// 自定义协议，可以用 [`DEFAULT_TILE_BASE`]。
+/// The prefix is platform specific: webviews must use `http://ofdbox.localhost/tile` because
+/// wry on Windows only intercepts custom protocols rewritten as `http(s)://<scheme>.localhost`;
+/// a raw `ofdbox://tile/...` request never reaches the callback. macOS/Linux support native
+/// custom protocols, so [`DEFAULT_TILE_BASE`] works there.
 pub fn tile_uri_at(base: &str, key: &TileKey, generation: u64) -> String {
     format!(
         "{}/{}/{}/{}/{}.png?g={}",
@@ -272,17 +272,17 @@ pub fn tile_uri_at(base: &str, key: &TileKey, generation: u64) -> String {
     )
 }
 
-/// 解析 tile URL；非法 URL 返回 `None`。
+/// Parse a tile URL; returns `None` for invalid input.
 ///
-/// 同时接受三种写法：`ofdbox://tile/...`（macOS/Linux 与测试）、
-/// `http://ofdbox.localhost/tile/...`（Windows 页面里的实际地址）以及
-/// `ofdbox://localhost/tile/...`（wry 还原后交给回调的地址）。
+/// Accepts three forms: `ofdbox://tile/...` (macOS/Linux and tests),
+/// `http://ofdbox.localhost/tile/...` (the real address inside Windows webviews) and
+/// `ofdbox://localhost/tile/...` (what wry passes to the callback after rewriting).
 pub fn parse_tile_uri(uri: &str) -> Option<(TileKey, u64)> {
     let rest = uri
         .strip_prefix("ofdbox://")
         .or_else(|| uri.strip_prefix("http://ofdbox.localhost/"))
         .or_else(|| uri.strip_prefix("https://ofdbox.localhost/"))?;
-    // 自定义协议在 Windows 上会带上 `localhost` 主机名，这里统一剥掉。
+    // Windows custom protocols carry a `localhost` host name; strip it here.
     let rest = rest.strip_prefix("localhost/").unwrap_or(rest);
     let rest = rest.strip_prefix("tile/")?;
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -322,17 +322,17 @@ mod tests {
     #[test]
     fn parse_accepts_webview_host_forms() {
         let key = TileKey::new(3, 192, 2, 1);
-        // Windows 页面里实际请求的地址。
+        // The address actually requested inside Windows webviews.
         assert_eq!(
             parse_tile_uri("http://ofdbox.localhost/tile/3/192/2/1.png?g=7"),
             Some((key, 7))
         );
-        // wry 还原后交给自定义协议回调的地址。
+        // What wry passes to the custom protocol callback.
         assert_eq!(
             parse_tile_uri("ofdbox://localhost/tile/3/192/2/1.png?g=7"),
             Some((key, 7))
         );
-        // 平台无关的默认前缀。
+        // Platform-independent default prefix.
         assert_eq!(
             parse_tile_uri("ofdbox://tile/3/192/2/1.png?g=7"),
             Some((key, 7))
@@ -359,7 +359,7 @@ mod tests {
     #[test]
     fn generation_mismatch_returns_none() {
         let mut source = TileSource::new(1 << 20);
-        // 没打开文档，页尺寸为空；generation=0 但 tile_view 返回 None。
+        // No document is open, so page sizes are empty; generation=0 but tile_view returns None.
         assert!(
             source
                 .tile_png(TileKey::new(0, 96, 0, 0), 0)

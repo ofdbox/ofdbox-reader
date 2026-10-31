@@ -1,23 +1,23 @@
-//! 帧计划：一帧要画哪些 tile、overlay，以及需要刷新的脏区。
+//! Frame plan: which tiles and overlays to draw and which dirty regions to refresh.
 
 use crate::layout::DocumentLayout;
 use crate::tiles::{TileKey, TilePlacement};
 
-/// 脏区（视口设备像素坐标，可能为负）。
+/// Dirty rect in viewport device pixels (may be negative).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirtyRect {
-    /// 左上角 x。
+    /// Left edge x.
     pub x: i32,
-    /// 左上角 y。
+    /// Top edge y.
     pub y: i32,
-    /// 宽。
+    /// Width.
     pub width: u32,
-    /// 高。
+    /// Height.
     pub height: u32,
 }
 
 impl DirtyRect {
-    /// 创建脏区；宽或高为 0 时返回 `None`。
+    /// Create a dirty rect; returns `None` when width or height is zero.
     pub fn new(x: i32, y: i32, width: u32, height: u32) -> Option<Self> {
         (width > 0 && height > 0).then_some(Self {
             x,
@@ -27,7 +27,7 @@ impl DirtyRect {
         })
     }
 
-    /// 与视口求交；完全不可见时返回 `None`。
+    /// Intersect with the viewport; returns `None` when fully invisible.
     pub fn clamp_to(self, viewport: (u32, u32)) -> Option<Self> {
         let x0 = self.x.max(0);
         let y0 = self.y.max(0);
@@ -42,7 +42,7 @@ impl DirtyRect {
         Self::new(x0, y0, (x1 - x0).max(0) as u32, (y1 - y0).max(0) as u32)
     }
 
-    /// 两块脏区是否有交集。
+    /// Whether two dirty rects intersect.
     pub fn intersects(self, other: Self) -> bool {
         self.x < other.x.saturating_add(other.width as i32)
             && other.x < self.x.saturating_add(self.width as i32)
@@ -50,7 +50,7 @@ impl DirtyRect {
             && other.y < self.y.saturating_add(self.height as i32)
     }
 
-    /// 合并成更大的外接矩形。
+    /// Merge into a larger bounding rect.
     pub fn union(self, other: Self) -> Self {
         let x0 = self.x.min(other.x);
         let y0 = self.y.min(other.y);
@@ -71,7 +71,7 @@ impl DirtyRect {
     }
 }
 
-/// 合并脏区：相互重叠的矩形合成外接矩形，最多迭代到稳定。
+/// Merge dirty rects: overlapping rects become their bounding rect, iterated to a stable set.
 pub fn merge_dirty(mut rects: Vec<DirtyRect>, viewport: (u32, u32)) -> Vec<DirtyRect> {
     let mut merged: Vec<DirtyRect> = Vec::new();
     for rect in rects.drain(..) {
@@ -93,34 +93,34 @@ pub fn merge_dirty(mut rects: Vec<DirtyRect>, viewport: (u32, u32)) -> Vec<Dirty
     merged
 }
 
-/// overlay 类型。
+/// Overlay kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
-    /// 搜索命中高亮。
+    /// Search hit highlight.
     SearchHighlight,
-    /// 文本选择。
+    /// Text selection.
     Selection,
 }
 
-/// 视口设备像素坐标下的 overlay 矩形。
+/// Overlay rect in viewport device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverlayRect {
     /// x。
     pub x: f64,
     /// y。
     pub y: f64,
-    /// 宽。
+    /// Width.
     pub width: f64,
-    /// 高。
+    /// Height.
     pub height: f64,
-    /// 颜色（直通 RGBA）。
+    /// Color (straight RGBA).
     pub color: [u8; 4],
-    /// 类型。
+    /// Kind.
     pub kind: OverlayKind,
 }
 
 impl OverlayRect {
-    /// 转成整数脏区。
+    /// Convert to an integer dirty rect.
     pub fn dirty(self) -> Option<DirtyRect> {
         DirtyRect::new(
             self.x.floor() as i32 - 1,
@@ -131,44 +131,44 @@ impl OverlayRect {
     }
 }
 
-/// 搜索/选择高亮在页面坐标系（毫米）中的矩形。
+/// Search/selection highlight rect in page coordinates (millimeters).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageOverlay {
-    /// 页索引。
+    /// Page index.
     pub page: usize,
-    /// 页内矩形（毫米）。
+    /// Rect within the page (millimeters).
     pub rects: Vec<ofdbox_folio::ir::Rect>,
-    /// 类型。
+    /// Kind.
     pub kind: OverlayKind,
 }
 
-/// 一帧的绘制计划。
+/// Draw plan of one frame.
 #[derive(Clone, Debug)]
 pub struct FramePlan {
-    /// 视口尺寸（设备像素）。
+    /// Viewport size in device pixels.
     pub viewport_px: (u32, u32),
-    /// 设备像素比。
+    /// Device pixel ratio.
     pub dpr: f32,
-    /// 缩放倍率。
+    /// Zoom factor.
     pub zoom: f64,
-    /// 本帧渲染 DPI。
+    /// Render DPI of this frame.
     pub dpi: f64,
-    /// 文档布局。
+    /// Document layout.
     pub layout: DocumentLayout,
-    /// 需要保证已光栅化的 tile。
+    /// Tiles that must be rasterized.
     pub tiles: Vec<TileKey>,
-    /// tile 在视口中的位置。
+    /// Tile placements in the viewport.
     pub placements: Vec<TilePlacement>,
     /// search/selection overlay。
     pub overlays: Vec<OverlayRect>,
-    /// 需要刷新的脏区。
+    /// Dirty rects to refresh.
     pub dirty: Vec<DirtyRect>,
-    /// 文档/字体等内容代数，用于 tile URL 失效。
+    /// Content generation (document/fonts) used for tile URL invalidation.
     pub generation: u64,
 }
 
 impl FramePlan {
-    /// 某个 tile 的放置位置。
+    /// Placement of one tile.
     pub fn placement(&self, key: TileKey) -> Option<&TilePlacement> {
         self.placements
             .iter()
@@ -176,9 +176,9 @@ impl FramePlan {
     }
 }
 
-/// 计算 tile 与脏区的交集，返回 tile 局部坐标 `(x, y, width, height)`。
+/// Intersect a tile with dirty rects, returning tile-local `(x, y, width, height)`.
 ///
-/// Presenter 用它在 `putImageData` 时只更新真正变化的像素。
+/// The presenter uses it to update only the changed pixels in `putImageData`.
 pub fn dirty_intersection(
     placement: &TilePlacement,
     dirty: &[DirtyRect],

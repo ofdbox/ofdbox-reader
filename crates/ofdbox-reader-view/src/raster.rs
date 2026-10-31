@@ -1,7 +1,7 @@
-//! 光栅化：把页面内容按 tile 区域画成 RGBA 位图。
+//! Rasterization: draw page content as RGBA bitmaps per tile region.
 //!
-//! 抽象出 [`Rasterizer`] 是为了让 vello_cpu / wgpu / 未来 native 后端可以互换；
-//! 显示核心只依赖这个 trait，不关心具体 GPU/CPU 实现。
+//! [`Rasterizer`] lets vello_cpu, wgpu and future native backends be swapped;
+//! the display core only depends on the trait, not on a specific GPU/CPU backend.
 
 #[cfg(feature = "wgpu")]
 pub mod wgpu;
@@ -14,24 +14,24 @@ use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions, RenderRegio
 use crate::geometry::{dpi_bucket, page_device_size};
 use crate::tiles::{TILE_PX, TileKey};
 
-/// 一张 tile 的 RGBA8 位图（直通 alpha）。
+/// RGBA8 bitmap of one tile (straight alpha).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileImage {
-    /// 宽（像素）。
+    /// Width in pixels.
     pub width: u32,
-    /// 高（像素）。
+    /// Height in pixels.
     pub height: u32,
-    /// 直通 RGBA8 数据，长度 = width × height × 4。
+    /// Raw RGBA8 data, length = width x height x 4.
     pub data: Vec<u8>,
 }
 
 impl TileImage {
-    /// 占用字节数。
+    /// Number of bytes used.
     pub fn bytes(&self) -> usize {
         self.data.len()
     }
 
-    /// 左上角像素（用于测试）。
+    /// Top-left pixel (for tests).
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
         if x >= self.width || y >= self.height {
             return None;
@@ -43,20 +43,20 @@ impl TileImage {
     }
 }
 
-/// 一次 tile 光栅的入参。
+/// Inputs for rasterizing one tile.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileView {
-    /// 缓存键。
+    /// Cache key.
     pub key: TileKey,
-    /// 本块 tile 的像素尺寸（页边会小于 512）。
+    /// Pixel size of this tile (edge tiles are smaller than 512).
     pub size_px: (u32, u32),
-    /// 本块左上角在整页设备像素坐标中的位置。
+    /// Top-left position of this tile in whole-page device pixel coordinates.
     pub origin_px: (f64, f64),
-    /// 渲染 DPI。
+    /// Render DPI.
     pub dpi: f64,
 }
 
-/// 光栅后端类型。
+/// Raster backend kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackendKind {
     /// vello_cpu。
@@ -65,30 +65,30 @@ pub enum BackendKind {
     Wgpu,
 }
 
-/// 光栅错误。
+/// Rasterization error.
 #[derive(Debug, thiserror::Error)]
 pub enum RasterError {
-    /// 渲染器报错。
-    #[error("光栅化失败: {0}")]
+    /// Renderer failure.
+    #[error("rasterization failed: {0}")]
     Render(#[from] ofdbox_folio::render::RenderError),
-    /// 该后端不支持页面里的某些元素（例如 wgpu 暂不支持图片）。
-    #[error("后端不支持: {0}")]
+    /// The backend does not support some elements (e.g. wgpu has no images yet).
+    #[error("unsupported by backend: {0}")]
     Unsupported(String),
 }
 
-/// 可替换的光栅后端。
+/// Swappable raster backend.
 pub trait Rasterizer {
-    /// 光栅化一块 tile。
+    /// Rasterize one tile.
     fn rasterize(&mut self, page: &Page, view: &TileView) -> Result<TileImage, RasterError>;
 
-    /// 后端类型。
+    /// Backend kind.
     fn backend(&self) -> BackendKind;
 }
 
-/// vello_cpu 后端。
+/// vello_cpu backend.
 pub struct CpuRasterizer {
     renderer: CpuRenderer,
-    /// 最近一次渲染产生的诊断条数（例如图片解码失败），供 UI 展示。
+    /// Diagnostics from the last render (e.g. image decode failures), shown by the UI.
     last_diagnostics: usize,
 }
 
@@ -99,7 +99,7 @@ impl Default for CpuRasterizer {
 }
 
 impl CpuRasterizer {
-    /// 使用默认选项创建。
+    /// Create with default options.
     pub fn new() -> Self {
         Self {
             renderer: CpuRenderer::new(RenderOptions::default()),
@@ -107,12 +107,12 @@ impl CpuRasterizer {
         }
     }
 
-    /// 最近一次渲染的诊断条数。
+    /// Diagnostics count of the last render.
     pub fn last_diagnostics(&self) -> usize {
         self.last_diagnostics
     }
 
-    /// 渲染整页缩略图（长边不超过 `max_dimension`）。
+    /// Render a full-page thumbnail (longer side within `max_dimension`).
     pub fn rasterize_thumbnail(
         &mut self,
         page: &Page,
@@ -135,7 +135,7 @@ impl CpuRasterizer {
         })
     }
 
-    /// 渲染整页（测试/导出用）。
+    /// Render the full page (tests/export).
     pub fn rasterize_page(&mut self, page: &Page, dpi: f64) -> Result<TileImage, RasterError> {
         let size: Size = page.display_size();
         let mut target = RasterTarget::from_size(size, dpi)?;
@@ -170,7 +170,7 @@ impl Rasterizer for CpuRasterizer {
     }
 }
 
-/// 为一页计算所有 tile 的视图参数。
+/// View parameters of all tiles of one page.
 pub fn tile_views_for_page(page_index: usize, page_mm: (f64, f64), dpi: f64) -> Vec<TileView> {
     let device = page_device_size(page_mm, dpi);
     let cols = device.0.div_ceil(TILE_PX);
@@ -194,7 +194,7 @@ pub fn tile_views_for_page(page_index: usize, page_mm: (f64, f64), dpi: f64) -> 
     views
 }
 
-/// 便捷函数：用指定后端渲染一页的所有 tile。
+/// Convenience: rasterize all tiles of a page with the given backend.
 pub fn rasterize_page_tiles(
     rasterizer: &mut dyn Rasterizer,
     page_index: usize,
@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn tile_views_cover_page() {
         let views = tile_views_for_page(0, (210.0, 297.0), 96.0);
-        // 794×1123 → 2×3 块。
+        // 794x1123 -> 2x3 tiles.
         assert_eq!(views.len(), 6);
         assert_eq!(views[0].size_px, (512, 512));
         assert_eq!(views[1].origin_px, (512.0, 0.0));

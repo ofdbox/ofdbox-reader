@@ -1,38 +1,38 @@
-//! 文档布局：把页面排到一条“文档坐标”的竖轴上。
+//! Document layout: places pages on a vertical "document coordinate" axis.
 //!
-//! 单页模式只有当前页（顶部对齐、水平居中）；连续滚动模式把所有页按间距堆叠。
-//! 坐标统一用 CSS px（未乘设备像素比），tile 计划再换算成设备像素。
+//! Single-page mode only has the current page (top aligned, horizontally centered);
+//! continuous mode stacks all pages with a gap. Coordinates are CSS px (no device pixel ratio).
 
 use crate::geometry::page_display_size;
 
-/// 连续滚动时两页之间的间距（CSS px）。
+/// Gap between two pages in continuous mode (CSS px).
 pub const PAGE_GAP_PX: f64 = 16.0;
 
-/// 一页在文档坐标中的位置。
+/// Position of one page in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageSlot {
-    /// 页索引（从 0 开始）。
+    /// Page index, 0-based.
     pub page: usize,
-    /// 左边界（CSS px，已按视口宽度居中）。
+    /// Left edge in CSS px (centered within the viewport width).
     pub left_px: f64,
-    /// 上边界（CSS px，文档坐标）。
+    /// Top edge in CSS px (document coordinates).
     pub top_px: f64,
-    /// 显示尺寸（CSS px）。
+    /// Display size in CSS px.
     pub size_px: (f64, f64),
 }
 
 impl PageSlot {
-    /// 右边界。
+    /// Right edge.
     pub fn right_px(&self) -> f64 {
         self.left_px + self.size_px.0
     }
 
-    /// 下边界。
+    /// Bottom edge.
     pub fn bottom_px(&self) -> f64 {
         self.top_px + self.size_px.1
     }
 
-    /// 与视口（文档坐标）相交的部分；不相交返回 `None`。
+    /// Intersection with the viewport (document coordinates); `None` when disjoint.
     pub fn visible_local(
         &self,
         scroll: (f64, f64),
@@ -49,21 +49,21 @@ impl PageSlot {
     }
 }
 
-/// 文档布局结果。
+/// Result of a document layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentLayout {
-    /// 参与布局的页面（单页模式只有当前页）。
+    /// Pages in the layout (single-page mode has only the current page).
     pub slots: Vec<PageSlot>,
-    /// 文档总高度（CSS px）。
+    /// Total document height in CSS px.
     pub total_height_px: f64,
-    /// 最宽的页面宽度（CSS px），用于横向滚动范围。
+    /// Widest page width in CSS px, used for the horizontal scroll range.
     pub max_width_px: f64,
-    /// 当前缩放倍率。
+    /// Current zoom factor.
     pub zoom: f64,
 }
 
 impl DocumentLayout {
-    /// 单页：只布局当前页，页面顶部与视口顶部对齐。
+    /// Single page: lay out the current page, its top aligned with the viewport top.
     pub fn single(
         page_sizes: &[(f64, f64)],
         current: usize,
@@ -87,7 +87,7 @@ impl DocumentLayout {
         }
     }
 
-    /// 连续滚动：所有页面按间距堆叠。
+    /// Continuous scrolling: stack all pages with a gap.
     pub fn continuous(
         page_sizes: &[(f64, f64)],
         zoom: f64,
@@ -122,7 +122,7 @@ impl DocumentLayout {
         }
     }
 
-    /// 滚动偏移的合法范围：`(max_x, max_y)`。
+    /// Valid scroll offset range: `(max_x, max_y)`.
     pub fn max_scroll(&self, viewport: (f64, f64)) -> (f64, f64) {
         (
             (self.max_width_px - viewport.0).max(0.0),
@@ -130,7 +130,7 @@ impl DocumentLayout {
         )
     }
 
-    /// 滚动偏移钳制到合法范围。
+    /// Clamp a scroll offset into the valid range.
     pub fn clamp_scroll(&self, scroll: (f64, f64), viewport: (f64, f64)) -> (f64, f64) {
         let (max_x, max_y) = self.max_scroll(viewport);
         (
@@ -179,9 +179,9 @@ mod tests {
     fn visible_local_clips_to_viewport() {
         let layout = DocumentLayout::continuous(&sizes(), 1.0, 0.0, (800.0, 600.0));
         let slot = layout.slots[1];
-        // 视口完全落进第二页的中部。
+        // The viewport sits fully inside the middle of the second page.
         let scroll = (0.0, slot.top_px + 100.0);
-        let visible = slot.visible_local(scroll, (800.0, 200.0)).expect("可见");
+        let visible = slot.visible_local(scroll, (800.0, 200.0)).expect("visible");
         assert!((visible.1 - 100.0).abs() < 0.01);
     }
 

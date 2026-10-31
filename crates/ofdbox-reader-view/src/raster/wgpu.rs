@@ -1,9 +1,9 @@
-//! wgpu 光栅后端：复用 `ofdbox-folio-render` 的 compute 管线。
+//! wgpu raster backend: reuses the compute pipeline of `ofdbox-folio-render`.
 //!
-//! 支持实色路径、描边、线性渐变、裁剪和文字轮廓；**暂不支持图片和混合模式**，
-//! 含这些元素的页由 [`WgpuRasterizer`] 自动回退到 CPU 后端（见 `rasterize`）。
-//! 桌面 native 集成时用 [`WgpuRasterizer::with_device_queue`] 复用 UI 框架的
-//! 设备，避免同进程创建第二个 GPU 上下文。
+//! Supports solid paths, strokes, linear gradients, clips and text outlines; images and
+//! blend modes are not supported yet, so such pages fall back to the CPU backend.
+//! Native desktop integration reuses the UI framework device through
+//! [`WgpuRasterizer::with_device_queue`] to avoid a second GPU context in the process.
 
 use std::sync::Arc;
 
@@ -12,22 +12,22 @@ use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
 
 use crate::raster::{BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView};
 
-/// wgpu 光栅器。
+/// wgpu rasterizer.
 pub struct WgpuRasterizer {
     context: Arc<WgpuContext>,
     backend: WgpuBackend,
-    /// 不支持的元素（图片/混合模式）自动回退。
+    /// Falls back automatically for unsupported elements (images/blend modes).
     cpu_fallback: CpuRasterizer,
 }
 
 impl WgpuRasterizer {
-    /// 创建默认 GPU 设备（桌面/测试用）。
+    /// Create a default GPU device (desktop/tests).
     pub fn new() -> Result<Self, RasterError> {
         let context = WgpuContext::new_blocking()?;
         Self::from_shared(Arc::new(context))
     }
 
-    /// 复用外部设备（dioxus-native `DeviceHandle` 等）。
+    /// Reuse an external device (dioxus-native `DeviceHandle` etc.).
     pub fn with_device_queue(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -44,7 +44,7 @@ impl WgpuRasterizer {
         })
     }
 
-    /// 底层 wgpu 上下文（供 native Presenter 共享设备）。
+    /// Underlying wgpu context (for a native presenter to share the device).
     pub fn context(&self) -> &WgpuContext {
         &self.context
     }
@@ -53,7 +53,7 @@ impl WgpuRasterizer {
 impl Rasterizer for WgpuRasterizer {
     fn rasterize(&mut self, page: &Page, view: &TileView) -> Result<TileImage, RasterError> {
         if !scene_supported(&page.content) {
-            // 图片/混合模式等由 CPU 兜底，保证显示不丢内容。
+            // Images/blend modes fall back to CPU so nothing is dropped.
             return self.cpu_fallback.rasterize(page, view);
         }
         let target =
@@ -73,7 +73,7 @@ impl Rasterizer for WgpuRasterizer {
     }
 }
 
-/// 场景里是否有 wgpu 后端不支持的绘制（图片/非纯色文字/混合模式）。
+/// Whether the scene contains draws the wgpu backend cannot handle (images/non-solid text/blend modes).
 pub fn scene_supported(scene: &Scene) -> bool {
     group_supported(&scene.root)
 }
@@ -94,7 +94,7 @@ fn group_supported(group: &Group) -> bool {
             }
             Element::Path(path) => {
                 if let Some(Paint::RadialGradient(_)) = path.fill {
-                    // 当前后端把径向渐变压平为纯色，视为降级；交给 CPU 保证质量。
+                    // The backend flattens radial gradients to solid color, which counts as degraded; use CPU.
                     return false;
                 }
                 if let Some(stroke) = &path.stroke
@@ -148,7 +148,7 @@ mod tests {
     fn text_with_non_color_fill_is_unsupported() {
         let _ = std::mem::size_of::<TextElement>();
         let _ = std::mem::size_of::<GlyphRun>();
-        // 文本结构较复杂，这里只验证空组可被支持，具体降级由集成测试覆盖。
+        // Text structures are complex; this only checks empty groups are supported, integration tests cover the rest.
         assert!(group_supported(&Group::default()));
     }
 }
