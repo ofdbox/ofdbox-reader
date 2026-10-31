@@ -31,16 +31,20 @@ fn toggle_panel(mut panel: Signal<Option<SidePanelKind>>, kind: SidePanelKind) {
     }
 }
 /// 通过 Local Font Access API 读取本机字体，匹配文档声明的字体名后注入渲染器。
+///
+/// 拿不到本机字体（HTTP 环境/未授权/没匹配到）时，按需下载内置字体兜底。
 fn load_local_fonts(
     mut reader: ReaderHandle,
     mut status: Signal<Option<String>>,
     mut prompt: Signal<bool>,
 ) {
     prompt.set(false);
+    reader.set_loading_message(Some("正在加载字体…".to_owned()));
 
     if !reader.has_document() {
         log::debug!("local fonts: no document open");
         status.set(Some("请先打开 OFD、PDF 或 DOCX 文档".to_owned()));
+        reader.finish_loading();
         return;
     }
 
@@ -138,6 +142,7 @@ fn load_local_fonts(
         if eval.send(names).is_err() {
             log::debug!("local fonts: failed to send font names to JS");
             status.set(Some("字体参数发送失败".to_owned()));
+            apply_remote_font(reader, status);
             return;
         }
 
@@ -145,6 +150,7 @@ fn load_local_fonts(
             Ok(count) => count,
             Err(_) => {
                 status.set(Some("读取本机字体失败".to_owned()));
+                apply_remote_font(reader, status);
                 return;
             }
         };
@@ -254,6 +260,8 @@ fn load_local_fonts(
             *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
             let _ = write_cached_fallback(&bytes).await;
         }
+        // 字体就绪，开始渲染页面与缩略图。
+        reader.finish_loading();
     });
 }
 
@@ -282,6 +290,9 @@ static CACHED_FALLBACK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 /// 最近一次打开的文档字节：DOCX 排版在打开时完成，字体晚到要重开一次。
 static LAST_DOC: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
 
+/// 当前文档需要哪些内置字体（打开后、渲染前确定）。
+static NEEDED_FONTS: Mutex<Vec<crate::remote_fonts::Preset>> = Mutex::new(Vec::new());
+
 /// 判断是不是 DOCX（zip 里有 `word/document.xml`）。
 fn is_docx(bytes: &[u8]) -> bool {
     bytes
@@ -300,18 +311,22 @@ fn apply_cached_fallback(reader: &mut ReaderHandle) {
     }
 }
 
-/// 下载内置中文字体（宋体/黑体/楷体）并注入。
+/// 按需下载内置中文字体并注入。
 ///
-/// HTTP（非安全上下文）下拿不到本机字体，用它兜底；DOCX 排版在打开时完成，
-/// 所以要用字体重开一次文本会话。
+/// 需要哪几种字体在文档打开后、渲染前就确定了（见 [`NEEDED_FONTS`]）；
+/// 拿不到本机字体（HTTP 环境/未授权/没匹配到）时用它兜底。
 fn apply_remote_font(mut reader: ReaderHandle, mut status: Signal<Option<String>>) {
     spawn(async move {
-        status.set(Some("正在下载内置中文字体…".to_owned()));
-        let Some(loaded) = crate::remote_fonts::load().await else {
+        let needed = NEEDED_FONTS.lock().expect("needed fonts").clone();
+        status.set(Some(format!(
+            "正在下载内置字体（{}）…",
+            crate::remote_fonts::describe(&needed)
+        )));
+        let Some((fonts, fallback)) = crate::remote_fonts::load_presets(&needed).await else {
             status.set(Some("内置字体下载失败，部分文字可能缺失".to_owned()));
+            reader.finish_loading();
             return;
         };
-        let (fonts, fallback) = crate::remote_fonts::payload(loaded);
         // 显示核心（tile）：DOCX 会用字体重开。
         ofdbox_reader_ui::web_tiles::set_fonts(fonts.clone(), fallback.clone());
         reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
@@ -327,7 +342,9 @@ fn apply_remote_font(mut reader: ReaderHandle, mut status: Signal<Option<String>
             }
             _ => reader.load_local_fonts_with_fallback_shared(fonts, fallback),
         }
-        status.set(Some("已加载内置中文字体".to_owned()));
+        status.set(Some("已加载内置字体".to_owned()));
+        // 字体就绪，开始渲染页面与缩略图。
+        reader.finish_loading();
     });
 }
 
@@ -343,9 +360,12 @@ fn open_loaded_document(
     let mut status = font_status;
     status.set(None);
 
-    // DOCX 没有内嵌字体，打开时就要排版；Web 端必须先拿到本机字体。
+    // DOCX 没有内嵌字体，打开时就要排版；Web 端必须先拿到字体。
     let docx = is_docx(&bytes);
     *LAST_DOC.lock().expect("last doc") = Some((name.clone(), bytes.clone()));
+
+    // 进入加载态：文档和字体都就绪后才渲染，避免先显示缺字的半成品。
+    reader.set_loading_message(Some("正在加载文档…".to_owned()));
 
     // 先给显示核心装一份文档：Web 端没有自定义协议，tile 由 wasm 侧光栅化成 blob。
     match ofdbox_reader_ui::web_tiles::install(bytes.clone()) {
@@ -361,6 +381,13 @@ fn open_loaded_document(
     }
 
     reader.open_bytes(name, bytes);
+
+    // 文档已打开：声明的字体名在渲染前就能拿到，据此决定要下载哪几种内置字体。
+    let names = reader.font_names();
+    let needed = crate::remote_fonts::needed_presets(&names);
+    log::debug!("web fonts: 文档声明 {names:?}，需要内置 {needed:?}");
+    *NEEDED_FONTS.lock().expect("needed fonts") = needed;
+
     // tile 模式下文本会话不整页渲染，`has_missing_fonts` 不会更新，缺字体要看
     // 显示核心构建出来的页面诊断（wasm 上没有系统字体兜底）；DOCX 则一定要字体。
     let needs_local_fonts =
@@ -368,6 +395,8 @@ fn open_loaded_document(
     apply_cached_fallback(&mut reader);
     if needs_local_fonts {
         load_local_fonts(reader, font_status, font_prompt);
+    } else {
+        reader.finish_loading();
     }
 }
 

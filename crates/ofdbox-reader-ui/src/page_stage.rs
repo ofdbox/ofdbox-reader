@@ -387,6 +387,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
 
     let count = (reader.page_count)();
     let current = (reader.current_page)();
+    let loading_message = (reader.loading_message)();
     let page_size = effective_page_size(reader, current);
     let highlights = (reader.selection_rects)();
     let zoom = (reader.zoom)();
@@ -481,7 +482,10 @@ pub fn PageStage(props: PageStageProps) -> Element {
     // 非 tile 模式：连续视图按滚动位置懒加载整页图片。
     use_effect(move || {
         let (_, top) = (scroll)();
-        if (reader.tile_base)().is_some() || !(reader.continuous)() {
+        if (reader.loading_message)().is_some()
+            || (reader.tile_base)().is_some()
+            || !(reader.continuous)()
+        {
             return;
         }
         let sizes = (reader.page_sizes)();
@@ -514,7 +518,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
 
     // Web 端：把当前可见的 tile 交给 wasm 侧光栅化；有新图就递增版本号触发重绘。
     use_effect(move || {
-        if !(reader.web_tiles)() {
+        if !(reader.web_tiles)() || (reader.loading_message)().is_some() {
             return;
         }
         // 订阅 blob 版本号：每批光栅化完成后会重新进来处理剩下的 tile。
@@ -574,6 +578,9 @@ pub fn PageStage(props: PageStageProps) -> Element {
                         }
                     }
                 }
+            } else if let Some(message) = loading_message {
+                // 文档/字体还在加载：只显示提示，避免先渲染出缺字的半成品。
+                div { class: "stage-message", "{message}" }
             } else if loading && !tiles_on {
                 div { class: "stage-message", "正在渲染…" }
             } else if continuous && count > 0 {

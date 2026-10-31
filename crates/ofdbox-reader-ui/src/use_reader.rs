@@ -16,6 +16,9 @@ pub struct ReaderHandle {
     pub error: Signal<Option<String>>,
     /// 是否正在渲染。
     pub loading: Signal<bool>,
+    /// 阻塞式加载提示（例如「正在加载字体…」）；`Some` 时页面区只显示提示，
+    /// 不渲染 tile/缩略图，避免先显示缺字或半成品。
+    pub loading_message: Signal<Option<String>>,
     /// 总页数。
     pub page_count: Signal<usize>,
     /// 当前页索引（从 0 开始）。
@@ -232,6 +235,7 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         page_url: use_signal(|| None::<String>),
         error: use_signal(|| None::<String>),
         loading: use_signal(|| false),
+        loading_message: use_signal(|| None::<String>),
         page_count: use_signal(|| 0usize),
         current_page: use_signal(|| 0usize),
         file_name: use_signal(|| None::<String>),
@@ -428,6 +432,18 @@ impl ReaderHandle {
     pub fn bump_tile_blobs(&mut self) {
         let epoch = (self.tile_blob_epoch)().wrapping_add(1);
         self.tile_blob_epoch.set(epoch);
+    }
+
+    /// 设置阻塞式加载提示；`Some` 时页面区只显示提示，不渲染内容。
+    pub fn set_loading_message(&mut self, message: Option<String>) {
+        self.loading_message.set(message);
+    }
+
+    /// 结束阻塞式加载：清掉提示，开始渲染页面和缩略图。
+    pub fn finish_loading(&mut self) {
+        self.set_loading_message(None);
+        self.refresh();
+        self.restart_thumbnails();
     }
 
     /// 重新渲染当前页。
@@ -941,6 +957,10 @@ impl ReaderHandle {
     }
 
     fn restart_thumbnails(&mut self) {
+        // 字体/文档还没就绪时不生成缩略图，避免先出现一批缺字的小图。
+        if (self.loading_message)().is_some() {
+            return;
+        }
         let count = (self.page_count)();
         let epoch = (self.thumbnail_epoch)() + 1;
         self.thumbnail_epoch.set(epoch);
