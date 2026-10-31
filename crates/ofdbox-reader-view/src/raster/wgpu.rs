@@ -68,6 +68,25 @@ impl Rasterizer for WgpuRasterizer {
         })
     }
 
+    fn rasterize_scene(
+        &mut self,
+        scene: &Scene,
+        view: &TileView,
+    ) -> Result<TileImage, RasterError> {
+        if !scene_supported(scene) {
+            return self.cpu_fallback.rasterize_scene(scene, view);
+        }
+        let target =
+            WgpuTarget::from_pixels(&self.context, view.size_px.0, view.size_px.1, view.dpi)?;
+        self.backend.render_region(scene, &target, view.origin_px)?;
+        let data = target.read_rgba(&self.context)?;
+        Ok(TileImage {
+            width: view.size_px.0,
+            height: view.size_px.1,
+            data,
+        })
+    }
+
     fn backend(&self) -> BackendKind {
         BackendKind::Wgpu
     }

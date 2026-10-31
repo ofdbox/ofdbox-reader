@@ -2,8 +2,8 @@ use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
     FloatingPanel, FontDialog, FontMatchPolicy, OpenFileButton, PageStage, PasswordDialog,
-    ReaderHandle, ReaderStyles, ReaderToolbar, SidePanelBody, SidePanelButton, SidePanelKind,
-    ThumbnailOptions, use_reader,
+    ReaderHandle, ReaderStyles, ReaderToolbar, SettingsDialog, SidePanelBody, SidePanelButton,
+    SidePanelKind, ThumbnailOptions, use_reader,
 };
 use std::sync::Mutex;
 
@@ -377,6 +377,7 @@ fn open_loaded_document(
         Ok(generation) => {
             reader.set_web_tiles(true);
             reader.set_tile_generation(generation);
+            ofdbox_reader_ui::web_tiles::set_compact_level((reader.compact_level)());
             reader.bump_tile_blobs();
         }
         Err(error) => {
@@ -440,6 +441,14 @@ fn parse_thumbnail_options(search: &str) -> Option<ThumbnailOptions> {
 pub fn App() -> Element {
     let mut reader = use_reader();
     let mut panel = use_signal(|| Some(SidePanelKind::Thumbnails));
+
+    use_effect(move || {
+        let level = (reader.compact_level)();
+        if ofdbox_reader_ui::web_tiles::set_compact_level(level) {
+            let mut reader = reader;
+            reader.bump_tile_blobs();
+        }
+    });
 
     use_future(move || async move {
         let mut eval = document::eval("dioxus.send(window.location.search);");
@@ -550,6 +559,7 @@ pub fn App() -> Element {
                     },
                 }
                 FloatingPanel { reader }
+                SettingsDialog { reader }
                 if password_required {
                     PasswordDialog {
                         message: password_error,

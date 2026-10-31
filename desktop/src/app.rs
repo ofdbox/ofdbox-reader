@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
     FloatingPanel, PageStage, PasswordDialog, ReaderHandle, ReaderStyles, ReaderToolbar,
-    SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions, use_reader,
+    SettingsDialog, SidePanelBody, SidePanelButton, SidePanelKind, ThumbnailOptions, use_reader,
 };
 
 /// Tile URL prefix.
@@ -24,7 +24,11 @@ fn install_tiles(reader: &mut ReaderHandle, bytes: &[u8]) {
     match crate::tiles::install(bytes.to_vec()) {
         Ok(_) => {
             reader.set_tile_base(Some(TILE_BASE.to_owned()));
-            reader.set_tile_generation(crate::tiles::generation());
+            if let Some(generation) = crate::tiles::set_compact_level((reader.compact_level)()) {
+                reader.set_tile_generation(generation);
+            } else {
+                reader.set_tile_generation(crate::tiles::generation());
+            }
         }
         Err(error) => {
             eprintln!(
@@ -105,6 +109,13 @@ fn toggle_panel(mut panel: Signal<Option<SidePanelKind>>, kind: SidePanelKind) {
 pub fn App() -> Element {
     let mut reader = use_reader();
     let mut panel = use_signal(|| Some(SidePanelKind::Thumbnails));
+
+    use_effect(move || {
+        let level = (reader.compact_level)();
+        if let Some(generation) = crate::tiles::set_compact_level(level) {
+            reader.set_tile_generation(generation);
+        }
+    });
 
     use_hook(move || {
         let mut reader = reader;
@@ -208,6 +219,7 @@ pub fn App() -> Element {
                 }
             }
             FloatingPanel { reader }
+            SettingsDialog { reader }
             if password_required {
                 PasswordDialog {
                     message: password_error,

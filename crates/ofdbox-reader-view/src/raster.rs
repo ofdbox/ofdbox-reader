@@ -8,7 +8,7 @@ pub mod wgpu;
 
 use std::sync::Arc;
 
-use ofdbox_folio::ir::{Page, Size};
+use ofdbox_folio::ir::{Page, Scene, Size};
 use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions, RenderRegion};
 
 use crate::geometry::{dpi_bucket, page_device_size};
@@ -81,6 +81,10 @@ pub trait Rasterizer {
     /// Rasterize one tile.
     fn rasterize(&mut self, page: &Page, view: &TileView) -> Result<TileImage, RasterError>;
 
+    /// Rasterize a region of a (possibly compacted) scene.
+    fn rasterize_scene(&mut self, scene: &Scene, view: &TileView)
+    -> Result<TileImage, RasterError>;
+
     /// Backend kind.
     fn backend(&self) -> BackendKind;
 }
@@ -135,6 +139,57 @@ impl CpuRasterizer {
         })
     }
 
+    /// Render a scene region into a tile.
+    pub fn rasterize_scene(
+        &mut self,
+        scene: &Scene,
+        view: &TileView,
+    ) -> Result<TileImage, RasterError> {
+        let mut target = RasterTarget::from_pixels(view.size_px.0, view.size_px.1, view.dpi)?;
+        self.renderer.render_scene_region(
+            scene,
+            &mut target,
+            RenderRegion::new(view.origin_px, view.dpi),
+        )?;
+        self.last_diagnostics = self.renderer.take_report().diagnostics.len();
+        Ok(TileImage {
+            width: u32::from(target.width()),
+            height: u32::from(target.height()),
+            data: target.into_data(),
+        })
+    }
+
+    /// Render a whole scene page.
+    pub fn rasterize_scene_page(
+        &mut self,
+        scene: &Scene,
+        dpi: f64,
+    ) -> Result<TileImage, RasterError> {
+        let mut target = RasterTarget::from_size(scene.size, dpi)?;
+        self.renderer.render_scene(scene, &mut target)?;
+        self.last_diagnostics = self.renderer.take_report().diagnostics.len();
+        Ok(TileImage {
+            width: u32::from(target.width()),
+            height: u32::from(target.height()),
+            data: target.into_data(),
+        })
+    }
+
+    /// Render a scene thumbnail (longer side within `max_dimension`).
+    pub fn rasterize_scene_thumbnail(
+        &mut self,
+        scene: &Scene,
+        max_dimension: u32,
+    ) -> Result<TileImage, RasterError> {
+        let max_mm = scene.size.width.max(scene.size.height);
+        let dpi = if max_mm > 0.0 {
+            (f64::from(max_dimension.clamp(16, 4096)) * 25.4 / max_mm).clamp(1.0, 600.0)
+        } else {
+            30.0
+        };
+        self.rasterize_scene_page(scene, dpi)
+    }
+
     /// Render the full page (tests/export).
     pub fn rasterize_page(&mut self, page: &Page, dpi: f64) -> Result<TileImage, RasterError> {
         let size: Size = page.display_size();
@@ -154,6 +209,25 @@ impl Rasterizer for CpuRasterizer {
         let mut target = RasterTarget::from_pixels(view.size_px.0, view.size_px.1, view.dpi)?;
         self.renderer.render_scene_region(
             &page.content,
+            &mut target,
+            RenderRegion::new(view.origin_px, view.dpi),
+        )?;
+        self.last_diagnostics = self.renderer.take_report().diagnostics.len();
+        Ok(TileImage {
+            width: u32::from(target.width()),
+            height: u32::from(target.height()),
+            data: target.into_data(),
+        })
+    }
+
+    fn rasterize_scene(
+        &mut self,
+        scene: &Scene,
+        view: &TileView,
+    ) -> Result<TileImage, RasterError> {
+        let mut target = RasterTarget::from_pixels(view.size_px.0, view.size_px.1, view.dpi)?;
+        self.renderer.render_scene_region(
+            scene,
             &mut target,
             RenderRegion::new(view.origin_px, view.dpi),
         )?;
@@ -231,5 +305,61 @@ mod tests {
         };
         assert_eq!(image.pixel(1, 0), Some([5, 6, 7, 8]));
         assert_eq!(image.pixel(2, 0), None);
+    }
+
+    #[test]
+    fn compacted_scenes_render_identically() {
+        use std::sync::Arc;
+
+        use ofdbox_folio::ir::{
+            CompactLevel, CompactOptions, Element, FillRule, Group, Matrix, Paint, Path,
+            PathElement, Point, Rgba, Scene, Size,
+        };
+
+        fn square(x: f64, y: f64, size: f64) -> Element {
+            let mut path = Path::new();
+            path.move_to(Point::new(x, y));
+            path.line_to(Point::new(x + size, y));
+            path.line_to(Point::new(x + size, y + size));
+            path.line_to(Point::new(x, y + size));
+            path.close();
+            Element::Path(PathElement {
+                path: Arc::new(path),
+                transform: Matrix::IDENTITY,
+                fill: Some(Paint::Color(Rgba::from_rgb(200, 30, 30))),
+                stroke: None,
+                rule: FillRule::NonZero,
+            })
+        }
+
+        let mut scene = Scene {
+            size: Size::new(40.0, 40.0),
+            root: Group::default(),
+            diagnostics: Vec::new(),
+        };
+        // One wrapper group per object, the way PDF-to-OFD converters emit scenes.
+        for (x, y) in [(4.0, 4.0), (20.0, 4.0), (4.0, 20.0)] {
+            let mut group = Group::default();
+            group.children.push(square(x, y, 12.0));
+            scene.root.children.push(Element::Group(group));
+        }
+
+        let view = TileView {
+            key: TileKey::new(0, 96, 0, 0),
+            size_px: (64, 64),
+            origin_px: (0.0, 0.0),
+            dpi: 96.0,
+        };
+        let mut cpu = CpuRasterizer::new();
+        let original = cpu.rasterize_scene(&scene, &view).expect("original");
+        for level in [CompactLevel::Safe, CompactLevel::Balanced] {
+            let (compacted, stats) = scene.compact_with(&CompactOptions::for_level(level));
+            assert!(
+                stats.after < stats.before,
+                "level {level:?} did not compact"
+            );
+            let image = cpu.rasterize_scene(&compacted, &view).expect("compacted");
+            assert_eq!(original.data, image.data, "level {level:?} changed pixels");
+        }
     }
 }

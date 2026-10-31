@@ -14,9 +14,13 @@
 //! // rasterize plan.tiles one by one, then hand them to the presenter
 //! ```
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use ofdbox_folio::ir::{Page, Rect, TextPosition};
+use ofdbox_folio::ir::{CompactLevel, CompactOptions, Page, Rect, Scene, TextPosition};
+
+/// Maximum number of compacted page scenes kept per view.
+const COMPACT_CACHE_PAGES: usize = 8;
 use ofdbox_reader_core::{ReaderError, ReaderSession, SearchHitInfo};
 
 use crate::frame::{DirtyRect, FramePlan, OverlayKind, OverlayRect, PageOverlay, merge_dirty};
@@ -77,6 +81,8 @@ pub struct ViewCore {
     generation: u64,
     layout: Option<DocumentLayout>,
     prev: Option<PrevFrame>,
+    compact_level: CompactLevel,
+    compacted: HashMap<u32, Arc<Scene>>,
 }
 
 impl Default for ViewCore {
@@ -103,12 +109,15 @@ impl ViewCore {
             generation: 0,
             layout: None,
             prev: None,
+            compact_level: CompactLevel::Safe,
+            compacted: HashMap::new(),
         }
     }
 
     /// Open a document and return the page count.
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, ViewError> {
         let count = self.session.open_bytes(bytes)?;
+        self.session.set_compact_level(self.compact_level);
         self.page_sizes = self.session.page_sizes()?;
         self.current = 0;
         self.scroll = (0.0, 0.0);
@@ -128,6 +137,7 @@ impl ViewCore {
         let count = self
             .session
             .open_bytes_with_fonts(bytes, None, fonts, fallback)?;
+        self.session.set_compact_level(self.compact_level);
         self.page_sizes = self.session.page_sizes()?;
         self.current = 0;
         self.scroll = (0.0, 0.0);
@@ -424,6 +434,40 @@ impl ViewCore {
         Ok(self.session.page(index)?)
     }
 
+    /// Set the scene compaction level used for rendering.
+    ///
+    /// Compaction only affects render copies; text selection, search and export
+    /// keep using the original scene.
+    pub fn set_compact_level(&mut self, level: CompactLevel) {
+        if self.compact_level != level {
+            self.compact_level = level;
+            self.compacted.clear();
+        }
+        self.session.set_compact_level(level);
+    }
+
+    /// Current scene compaction level.
+    pub fn compact_level(&self) -> CompactLevel {
+        self.compact_level
+    }
+
+    /// Render copy of a page scene: compacted once, then cached.
+    pub fn scene(&mut self, index: usize) -> Result<Arc<Scene>, ViewError> {
+        let key = u32::try_from(index).unwrap_or(u32::MAX);
+        if let Some(scene) = self.compacted.get(&key) {
+            return Ok(Arc::clone(scene));
+        }
+        let page = self.page(index)?;
+        let options = CompactOptions::for_level(self.compact_level);
+        let (scene, _stats) = page.content.compact_with(&options);
+        let scene = Arc::new(scene);
+        if self.compacted.len() >= COMPACT_CACHE_PAGES {
+            self.compacted.clear();
+        }
+        self.compacted.insert(key, Arc::clone(&scene));
+        Ok(scene)
+    }
+
     /// Hit test in page millimeter coordinates.
     pub fn hit_test(
         &mut self,
@@ -437,6 +481,7 @@ impl ViewCore {
     /// Invalidate content (font injection, re-layout); the next frame repaints the viewport.
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.compacted.clear();
         self.layout = None;
         self.prev = None;
     }
@@ -447,6 +492,7 @@ impl ViewCore {
     /// different documents never collide in the browser cache (same `?g=` means same image).
     pub fn set_generation(&mut self, generation: u64) {
         self.generation = generation;
+        self.compacted.clear();
         self.prev = None;
     }
 

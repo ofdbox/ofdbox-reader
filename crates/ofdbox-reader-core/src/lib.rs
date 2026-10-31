@@ -8,8 +8,14 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use ofdbox_folio::fonts::SystemFonts;
 use ofdbox_folio::ir::{
-    Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Point, Selection, Size,
+    Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Point, Scene, Selection, Size,
 };
+
+/// Scene compaction preset used for render-only copies.
+pub use ofdbox_folio::ir::{CompactLevel, CompactOptions};
+
+/// Maximum number of compacted page scenes kept per document.
+const COMPACT_CACHE_PAGES: usize = 8;
 
 /// Page rectangles and text positions, used by the UI for selection highlights.
 pub use ofdbox_folio::ir::{Rect, TextPosition};
@@ -245,6 +251,8 @@ pub struct ReaderDocument {
     fonts: SharedFontProvider,
     font_policy: FontMatchPolicy,
     missing_fonts: bool,
+    compact_level: CompactLevel,
+    compacted: HashMap<usize, Arc<Scene>>,
 }
 
 #[derive(Clone)]
@@ -412,6 +420,8 @@ impl ReaderDocument {
             fonts: provider,
             font_policy: FontMatchPolicy::default(),
             missing_fonts: false,
+            compact_level: CompactLevel::Safe,
+            compacted: HashMap::new(),
         })
     }
 
@@ -478,6 +488,38 @@ impl ReaderDocument {
     /// Content is re-parsed on demand (hit testing, rendering, search).
     pub fn clear_page_cache(&mut self) {
         self.text.clear_cache();
+        self.compacted.clear();
+    }
+
+    /// Set the scene compaction level used for rendering.
+    ///
+    /// Compaction only affects the render copy; the original scene, the text layer
+    /// and export paths stay untouched.
+    pub fn set_compact_level(&mut self, level: CompactLevel) {
+        if self.compact_level != level {
+            self.compact_level = level;
+            self.compacted.clear();
+        }
+    }
+
+    /// Current scene compaction level.
+    pub fn compact_level(&self) -> CompactLevel {
+        self.compact_level
+    }
+
+    /// Render copy of a page scene: compacted once, then cached.
+    fn scene_for_render(&mut self, index: usize, page: &ofdbox_folio::ir::Page) -> Arc<Scene> {
+        if let Some(scene) = self.compacted.get(&index) {
+            return Arc::clone(scene);
+        }
+        let options = CompactOptions::for_level(self.compact_level);
+        let (scene, _stats) = page.content.compact_with(&options);
+        let scene = Arc::new(scene);
+        if self.compacted.len() >= COMPACT_CACHE_PAGES {
+            self.compacted.clear();
+        }
+        self.compacted.insert(index, Arc::clone(&scene));
+        scene
     }
 
     /// Release the renderer image/font caches (64 MB cap; only affects later rendering speed).
@@ -592,7 +634,7 @@ impl ReaderDocument {
     /// Render the given page.
     pub fn render_page(&mut self, index: usize, dpi: f64) -> Result<RenderedPage, ReaderError> {
         let page = self.load_page(index)?;
-        self.render_loaded(&page, dpi)
+        self.render_loaded(index, &page, dpi)
     }
 
     /// Render a page as a thumbnail, choosing a DPI so the longer side fits `max_dimension`.
@@ -603,7 +645,7 @@ impl ReaderDocument {
     ) -> Result<RenderedPage, ReaderError> {
         let page = self.load_page(index)?;
         let dpi = thumbnail_dpi(page.display_size(), thumbnail);
-        self.render_loaded(&page, dpi)
+        self.render_loaded(index, &page, dpi)
     }
 
     /// Page content tree.
@@ -622,11 +664,13 @@ impl ReaderDocument {
 
     fn render_loaded(
         &mut self,
+        index: usize,
         page: &ofdbox_folio::ir::Page,
         dpi: f64,
     ) -> Result<RenderedPage, ReaderError> {
+        let scene = self.scene_for_render(index, page);
         let mut target = RasterTarget::from_size(page.display_size(), dpi)?;
-        let result = self.renderer.render_page(page, &mut target);
+        let result = self.renderer.render_scene(&scene, &mut target);
         // Drain diagnostics regardless of success so they do not leak into the next page.
         let diagnostics = self.renderer.take_report().diagnostics;
         result?;
@@ -724,6 +768,7 @@ pub struct ReaderSession {
     dpi: f64,
     thumbnail_options: ThumbnailOptions,
     font_policy: FontMatchPolicy,
+    compact_level: CompactLevel,
 }
 
 impl Default for ReaderSession {
@@ -734,6 +779,7 @@ impl Default for ReaderSession {
             dpi: 144.0,
             thumbnail_options: ThumbnailOptions::default(),
             font_policy: FontMatchPolicy::default(),
+            compact_level: CompactLevel::Safe,
         }
     }
 }
@@ -744,6 +790,22 @@ impl ReaderSession {
         if let Some(document) = self.document.as_mut() {
             document.clear_page_cache();
         }
+    }
+
+    /// Set the scene compaction level used for rendering.
+    ///
+    /// Compaction only affects the render copy; text selection, search and export
+    /// keep using the original scene.
+    pub fn set_compact_level(&mut self, level: CompactLevel) {
+        self.compact_level = level;
+        if let Some(document) = self.document.as_mut() {
+            document.set_compact_level(level);
+        }
+    }
+
+    /// Current scene compaction level.
+    pub fn compact_level(&self) -> CompactLevel {
+        self.compact_level
     }
 
     /// Release renderer caches (decoded images and fonts, 64 MB cap).
@@ -767,6 +829,7 @@ impl ReaderSession {
         let mut document = ReaderDocument::open_bytes_with_password(bytes, password)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
+        document.set_compact_level(self.compact_level);
         self.document = Some(document);
         self.current = 0;
         Ok(count)
@@ -783,6 +846,7 @@ impl ReaderSession {
         let mut document = ReaderDocument::open_bytes_with_fonts(bytes, password, fonts, fallback)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
+        document.set_compact_level(self.compact_level);
         self.document = Some(document);
         self.current = 0;
         Ok(count)

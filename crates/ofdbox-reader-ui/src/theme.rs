@@ -409,6 +409,57 @@ button:disabled {
     color: var(--text);
 }
 
+.settings-section {
+    margin: 14px 0 4px;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.settings-hint {
+    margin: 0 0 10px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.6;
+}
+
+.settings-options {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.settings-option {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.settings-option.active {
+    border-color: #4a7dff;
+    background: rgba(74, 125, 255, 0.08);
+}
+
+.settings-option-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.settings-option-desc {
+    margin-left: 22px;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
 .font-modal-actions {
     display: flex;
     justify-content: flex-end;

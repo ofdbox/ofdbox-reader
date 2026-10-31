@@ -1,7 +1,8 @@
 use base64::Engine as _;
 use dioxus::prelude::*;
 use ofdbox_reader_ui::{
-    PageStage, PasswordDialog, ReaderHandle, ReaderStyles, use_reader_with_thumbnails,
+    PageStage, PasswordDialog, ReaderHandle, ReaderStyles, SettingsDialog,
+    use_reader_with_thumbnails,
 };
 
 /// Bypass Dioxus' Android file input and let the WebView open the system file picker.
@@ -122,6 +123,14 @@ pub fn App() -> Element {
                     onclick: move |_| pick_file(reader),
                     "打开文件"
                 }
+                button {
+                    class: "open-file",
+                    onclick: move |_| {
+                        let mut reader = reader;
+                        reader.open_settings();
+                    },
+                    "设置"
+                }
             }
             if let Some(name) = file_name {
                 div { class: "mobile-file", "{name}" }
@@ -150,6 +159,7 @@ pub fn App() -> Element {
                     "下一页"
                 }
             }
+            SettingsDialog { reader }
             if password_required {
                 PasswordDialog {
                     message: password_error,

@@ -13,7 +13,7 @@
 //!
 //! Only active on wasm; other platforms build empty stubs so `PageStage` needs no branches.
 
-use ofdbox_reader_view::TileKey;
+use ofdbox_reader_view::{CompactLevel, TileKey};
 
 /// One task to rasterize.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,7 +46,7 @@ mod imp {
 
     use ofdbox_reader_view::{TileKey, TileSource};
 
-    use super::{Job, job_id};
+    use super::{CompactLevel, Job, job_id};
 
     /// Maximum blob URLs kept (each PNG is tens of KB; old positions are re-rasterized).
     ///
@@ -429,6 +429,25 @@ mod imp {
             revoke(store);
         });
     }
+
+    /// Set the scene compaction level and drop cached blobs.
+    ///
+    /// Returns whether anything changed, so the caller can repaint.
+    pub fn set_compact_level(level: CompactLevel) -> bool {
+        STORE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let Some(store) = slot.as_mut() else {
+                return false;
+            };
+            if store.source.core().compact_level() == level {
+                return false;
+            }
+            store.source.set_compact_level(level);
+            store.generation = store.source.core().generation();
+            revoke(store);
+            true
+        })
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -469,8 +488,14 @@ mod imp {
     }
 
     pub fn invalidate() {}
+
+    /// Non-wasm platforms have no blob channel; nothing to do.
+    pub fn set_compact_level(_level: super::CompactLevel) -> bool {
+        false
+    }
 }
 
 pub use imp::{
-    generation, install, invalidate, needs_fonts, page_url, set_fonts, set_plan, step, url,
+    generation, install, invalidate, needs_fonts, page_url, set_compact_level, set_fonts, set_plan,
+    step, url,
 };

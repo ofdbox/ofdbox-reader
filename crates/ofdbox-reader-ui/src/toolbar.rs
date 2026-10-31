@@ -60,6 +60,10 @@ pub fn ReaderToolbar(reader: ReaderHandle) -> Element {
                 onclick: move |_| reader.toggle_continuous(),
                 if continuous { "单页视图" } else { "连续滚动" }
             }
+            button {
+                onclick: move |_| reader.open_settings(),
+                "设置"
+            }
         }
     }
 }

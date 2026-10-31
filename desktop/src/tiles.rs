@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ofdbox_reader_view::{TileSource, parse_tile_uri};
+use ofdbox_reader_view::{CompactLevel, TileSource, parse_tile_uri};
 
 thread_local! {
     static TILES: RefCell<Option<Arc<RefCell<TileSource>>>> = const { RefCell::new(None) };
@@ -39,6 +39,24 @@ pub fn install(bytes: Vec<u8>) -> Result<usize, String> {
         *slot.borrow_mut() = Some(Arc::new(RefCell::new(source)));
     });
     Ok(pages)
+}
+
+/// Set the scene compaction level; drops cached tiles and bumps the generation.
+///
+/// Returns the new generation when the level changed, so the UI can rebuild tile URLs.
+pub fn set_compact_level(level: CompactLevel) -> Option<u64> {
+    TILES.with(|slot| {
+        let source = slot.borrow();
+        let source = source.as_ref()?;
+        let mut source = source.borrow_mut();
+        if source.core().compact_level() == level {
+            return None;
+        }
+        source.set_compact_level(level);
+        let generation = NEXT_GENERATION.fetch_add(GENERATION_STRIDE, Ordering::Relaxed);
+        source.set_generation(generation);
+        Some(generation)
+    })
 }
 
 /// Whether a document is loaded (tests and diagnostics).

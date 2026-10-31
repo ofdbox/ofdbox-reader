@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use ofdbox_folio::ir::CompactLevel;
+
 use crate::cache::{DEFAULT_TILE_BUDGET_BYTES, TileCache};
 use crate::compose::encode_png;
 use crate::core::{ViewCore, ViewError};
@@ -146,6 +148,18 @@ impl TileSource {
         self.core.set_generation(generation);
     }
 
+    /// Set the scene compaction level used for rendering and drop rendered tiles.
+    ///
+    /// Compaction only affects render copies; text selection, search and export
+    /// keep using the original scene.
+    pub fn set_compact_level(&mut self, level: CompactLevel) {
+        if self.core.compact_level() == level {
+            return;
+        }
+        self.core.set_compact_level(level);
+        self.cache.clear();
+    }
+
     /// Build one page and report whether it is missing fonts.
     ///
     /// wasm has no system-font fallback (system resolution is disabled there),
@@ -176,8 +190,8 @@ impl TileSource {
                         continue;
                     };
                     self.touch_page(placement.key.page);
-                    let page = self.core.page(placement.key.page as usize)?;
-                    let image = Arc::new(self.rasterizer.rasterize(&page, &view)?);
+                    let scene = self.core.scene(placement.key.page as usize)?;
+                    let image = Arc::new(self.rasterizer.rasterize_scene(&scene, &view)?);
                     self.cache.insert(placement.key, Arc::clone(&image));
                     if let Some(rect) =
                         DirtyRect::new(placement.x, placement.y, placement.width, placement.height)
@@ -213,8 +227,8 @@ impl TileSource {
                     return Ok(None);
                 };
                 self.touch_page(key.page);
-                let page = self.core.page(key.page as usize)?;
-                let image = Arc::new(self.rasterizer.rasterize(&page, &view)?);
+                let scene = self.core.scene(key.page as usize)?;
+                let image = Arc::new(self.rasterizer.rasterize_scene(&scene, &view)?);
                 self.cache.insert(key, Arc::clone(&image));
                 image
             }
@@ -228,8 +242,8 @@ impl TileSource {
     /// several times faster than per-tile work; tiles are only used when the page is too large.
     pub fn render_page(&mut self, page: usize, dpi: f64) -> Result<TileImage, TileSourceError> {
         self.touch_page(page as u32);
-        let page = self.core.page(page)?;
-        Ok(self.cpu_thumbnail.rasterize_page(&page, dpi)?)
+        let scene = self.core.scene(page)?;
+        Ok(self.cpu_thumbnail.rasterize_scene_page(&scene, dpi)?)
     }
 
     /// Render a thumbnail (not stored in the tile cache).
@@ -239,10 +253,10 @@ impl TileSource {
         max_dimension: u32,
     ) -> Result<TileImage, TileSourceError> {
         self.touch_page(page as u32);
-        let page = self.core.page(page)?;
+        let scene = self.core.scene(page)?;
         Ok(self
             .cpu_thumbnail
-            .rasterize_thumbnail(&page, max_dimension)?)
+            .rasterize_scene_thumbnail(&scene, max_dimension)?)
     }
 }
 

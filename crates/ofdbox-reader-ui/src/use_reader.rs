@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use ofdbox_reader_core::{
-    AttachmentId, AttachmentInfo, FontMatchPolicy, OutlineItem, ReaderSession, Rect, SearchHitInfo,
-    TextPosition, ThumbnailOptions,
+    AttachmentId, AttachmentInfo, CompactLevel, FontMatchPolicy, OutlineItem, ReaderSession, Rect,
+    SearchHitInfo, TextPosition, ThumbnailOptions,
 };
 
 /// Reader state and operation entry points.
@@ -19,6 +19,10 @@ pub struct ReaderHandle {
     /// Blocking loading hint (e.g. "loading fonts..."); while `Some`
     /// the page area only shows the hint instead of tiles/thumbnails.
     pub loading_message: Signal<Option<String>>,
+    /// Whether the settings dialog is open.
+    pub settings_open: Signal<bool>,
+    /// Scene compaction level used for rendering.
+    pub compact_level: Signal<CompactLevel>,
     /// Page count.
     pub page_count: Signal<usize>,
     /// Current page index, 0-based.
@@ -236,6 +240,8 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         error: use_signal(|| None::<String>),
         loading: use_signal(|| false),
         loading_message: use_signal(|| None::<String>),
+        settings_open: use_signal(|| false),
+        compact_level: use_signal(|| CompactLevel::Safe),
         page_count: use_signal(|| 0usize),
         current_page: use_signal(|| 0usize),
         file_name: use_signal(|| None::<String>),
@@ -316,6 +322,7 @@ impl ReaderHandle {
         let mut session = ReaderSession::default();
         session.set_thumbnail_options(self.thumbnail_options);
         session.set_font_policy((self.font_policy)());
+        session.set_compact_level((self.compact_level)());
         let result = match fonts {
             Some((fonts, fallback)) => {
                 session.open_bytes_with_fonts(bytes.clone(), password.as_deref(), fonts, fallback)
@@ -445,6 +452,38 @@ impl ReaderHandle {
         self.set_loading_message(None);
         self.refresh();
         self.restart_thumbnails();
+    }
+
+    /// Open the settings dialog.
+    pub fn open_settings(&mut self) {
+        self.settings_open.set(true);
+    }
+
+    /// Close the settings dialog.
+    pub fn close_settings(&mut self) {
+        self.settings_open.set(false);
+    }
+
+    /// Set the scene compaction level used for rendering.
+    ///
+    /// Compaction only affects render copies; text selection, search and export
+    /// keep using the original scene.
+    pub fn set_compact_level(&mut self, level: CompactLevel) {
+        if (self.compact_level)() == level {
+            return;
+        }
+        self.compact_level.set(level);
+        let applied = {
+            let mut session = self.session.write();
+            session.as_mut().is_some_and(|session| {
+                session.set_compact_level(level);
+                true
+            })
+        };
+        if applied {
+            self.refresh();
+            self.restart_thumbnails();
+        }
     }
 
     /// Re-render the current page.
