@@ -59,7 +59,8 @@ impl Preset {
 /// 已下载的字体字节（同一次会话里每种只下载一次）。
 static CACHE: Mutex<Option<HashMap<Preset, Arc<[u8]>>>> = Mutex::new(None);
 
-async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+/// 按 URL 拉取二进制（内置字体、本机字体的 blob URL 都走这里）。
+pub async fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
     let window = web_sys::window()?;
     let response = JsFuture::from(window.fetch_with_str(url)).await.ok()?;
     let response: web_sys::Response = response.dyn_into().ok()?;

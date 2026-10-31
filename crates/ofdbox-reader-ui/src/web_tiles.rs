@@ -15,10 +15,16 @@ mod imp {
     use ofdbox_reader_view::{TileKey, TileSource};
 
     /// 同时保留的 blob URL 上限（每块 PNG 几十 KB，滚回旧位置时重新光栅化）。
-    const MAX_BLOB_TILES: usize = 96;
+    const MAX_BLOB_TILES: usize = 64;
 
     /// 同时保留的整页 blob 上限（低倍率整页渲染比逐块 tile 快得多）。
-    const MAX_BLOB_PAGES: usize = 6;
+    const MAX_BLOB_PAGES: usize = 3;
+
+    /// 整页图的 DPI 上限。
+    ///
+    /// 整页渲染的 RGBA 缓冲区随 DPI 平方增长（A4 在 240 DPI 下约 22MB），
+    /// wasm 内存只增不减；低倍率预览没必要那么高，放大后走 tile 更清晰。
+    const PAGE_IMAGE_DPI_CAP: u32 = 160;
 
     struct Store {
         source: TileSource,
@@ -187,6 +193,7 @@ mod imp {
 
     /// 取某一页整页图的 blob URL；还没渲染时返回 `None`。
     pub fn page_url(page: usize, dpi: u32) -> Option<String> {
+        let dpi = dpi.min(PAGE_IMAGE_DPI_CAP);
         let id = format!("{page}/{dpi}");
         STORE.with(|slot| {
             slot.borrow()
@@ -199,6 +206,7 @@ mod imp {
     ///
     /// 整页只遍历一次场景，比逐块 tile 快好几倍，低倍率时优先走这条路。
     pub fn ensure_page(page: usize, dpi: u32, generation: u64) -> bool {
+        let dpi = dpi.min(PAGE_IMAGE_DPI_CAP);
         STORE.with(|slot| {
             let mut slot = slot.borrow_mut();
             let Some(store) = slot.as_mut() else {

@@ -49,28 +49,23 @@ fn load_local_fonts(
     }
 
     let policy = reader.font_policy();
-    let mut names = reader.font_names();
+    let names = reader.font_names();
     let document_names = names.clone();
     log::debug!("local fonts: document declares {names:?}");
 
-    names.extend(policy.final_fallback.iter().cloned());
+    // 文档没声明字体、也不缺字体时，不需要读本机字体（省内存、省时间）。
+    if names.is_empty() && !reader.has_missing_fonts() {
+        log::debug!("local fonts: 文档不需要额外字体，跳过");
+        reader.finish_loading();
+        return;
+    }
+
+    // 只按文档声明的字体名去匹配，避免把整机字体（十几个、上百 MB）都读进来。
+    let mut names = names;
     names.sort();
     names.dedup();
 
     spawn(async move {
-        if CACHED_FALLBACK.lock().expect("fallback cache").is_none()
-            && let Some(bytes) = read_cached_fallback().await
-        {
-            // 兜底字体可能是十几 MB 的完整字库，读取/注入都很慢，过大的忽略。
-            if bytes.len() <= 4 * 1024 * 1024 {
-                *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
-                reader.load_local_fonts_with_fallback(Vec::new(), Some(bytes));
-                status.set(Some("使用缓存字体，正在读取本机字体…".to_owned()));
-            } else {
-                log::debug!("local fonts: 缓存兜底字体 {} 字节过大，忽略", bytes.len());
-            }
-        }
-
         status.set(Some("正在读取本机字体…".to_owned()));
 
         let mut eval = document::eval(
@@ -115,6 +110,10 @@ fn load_local_fonts(
 
             const wantedList = [...wanted];
             const matched = [];
+            // 单个字体最多 24MB、总共最多 48MB：整机字体动辄十几 MB，全读进来很吃内存。
+            const MAX_FONT_BYTES = 24 * 1024 * 1024;
+            const MAX_TOTAL_BYTES = 48 * 1024 * 1024;
+            let totalBytes = 0;
             for (const font of fonts) {
                 const keys = [font.family, font.fullName, font.postscriptName]
                     .filter(Boolean)
@@ -126,15 +125,14 @@ fn load_local_fonts(
                 if (!isMatch) continue;
 
                 const blob = await font.blob();
-                const dataUrl = await new Promise((resolve, reject) => {
-                    const fileReader = new FileReader();
-                    fileReader.onload = () => resolve(fileReader.result);
-                    fileReader.onerror = () => reject(fileReader.error);
-                    fileReader.readAsDataURL(blob);
-                });
+                if (blob.size > MAX_FONT_BYTES) continue;
+                if (totalBytes + blob.size > MAX_TOTAL_BYTES) break;
+                totalBytes += blob.size;
 
-                matched.push([font.family, font.fullName, font.postscriptName, dataUrl].join('\n'));
-                if (matched.length >= 32) break;
+                // 返回 blob URL，让 Rust 侧按二进制 fetch，避免 base64 膨胀。
+                const url = URL.createObjectURL(blob);
+                matched.push([font.family, font.fullName, font.postscriptName, url].join('\n'));
+                if (matched.length >= 8) break;
             }
 
             dioxus.send(matched.length);
@@ -194,14 +192,21 @@ fn load_local_fonts(
             let family = parts.next().unwrap_or_default();
             let full_name = parts.next().unwrap_or_default();
             let postscript = parts.next().unwrap_or_default();
-            let data_url = parts.next().unwrap_or_default();
+            let source = parts.next().unwrap_or_default();
 
-            let Some((_, encoded)) = data_url.split_once(',') else {
-                log::debug!("local fonts: invalid data URL for {family}");
-                continue;
+            // 现在 JS 返回 blob URL（二进制传输，避免 base64 撑大内存）；
+            // 兼容旧格式 data URL。
+            let bytes = if source.starts_with("blob:") {
+                let bytes = crate::remote_fonts::fetch_bytes(source).await;
+                web_sys::Url::revoke_object_url(source).ok();
+                bytes
+            } else if let Some((_, encoded)) = source.split_once(',') {
+                base64::engine::general_purpose::STANDARD.decode(encoded).ok()
+            } else {
+                None
             };
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
-                log::debug!("local fonts: failed to decode font data for {family}");
+            let Some(bytes) = bytes else {
+                log::debug!("local fonts: failed to read font data for {family}");
                 continue;
             };
 
@@ -239,7 +244,6 @@ fn load_local_fonts(
 
         let count = fonts.len();
         let fallback = select_fallback(&fonts, &policy);
-        let cache_bytes = fallback.clone();
         // 字体字节转成 Arc：文本会话和 web tile 显示核心共用同一份。
         let shared: Vec<(String, std::sync::Arc<[u8]>)> = fonts
             .into_iter()
@@ -262,18 +266,9 @@ fn load_local_fonts(
         }
         prompt.set(false);
         status.set(Some(format!("已加载 {count} 个本机字体")));
-        // 字体就绪，先恢复渲染；缓存写入等慢操作放后台，不能挡住界面。
+        // 字体就绪，开始渲染页面与缩略图。
         log::debug!("local fonts: 结束加载态");
         reader.finish_loading();
-        if let Some(bytes) = cache_bytes {
-            *CACHED_FALLBACK.lock().expect("fallback cache") = Some(bytes.clone());
-            // 兜底字体可能有十几 MB，转 base64 写 IndexedDB 很慢；小字体才缓存。
-            if bytes.len() <= 4 * 1024 * 1024 {
-                spawn(async move { write_cached_fallback(&bytes).await });
-            } else {
-                log::debug!("local fonts: 兜底字体 {} 字节过大，跳过缓存", bytes.len());
-            }
-        }
     });
 }
 
@@ -297,11 +292,8 @@ fn select_fallback(fonts: &[(String, Vec<u8>)], policy: &FontMatchPolicy) -> Opt
     None
 }
 
-static CACHED_FALLBACK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
-
 /// 最近一次打开的文档字节：DOCX 排版在打开时完成，字体晚到要重开一次。
 static LAST_DOC: Mutex<Option<(String, Vec<u8>)>> = Mutex::new(None);
-
 /// 当前文档需要哪些内置字体（打开后、渲染前确定）。
 static NEEDED_FONTS: Mutex<Vec<crate::remote_fonts::Preset>> = Mutex::new(Vec::new());
 
@@ -310,17 +302,6 @@ fn is_docx(bytes: &[u8]) -> bool {
     bytes
         .windows(b"word/document.xml".len())
         .any(|window| window == b"word/document.xml")
-}
-
-fn apply_cached_fallback(reader: &mut ReaderHandle) {
-    if let Some(bytes) = CACHED_FALLBACK.lock().expect("fallback cache").as_ref() {
-        let fallback = std::sync::Arc::<[u8]>::from(bytes.clone());
-        reader.load_local_fonts_with_fallback_shared(Vec::new(), Some(fallback.clone()));
-        // 显示核心（web tile）也要用同一份兜底字体。
-        ofdbox_reader_ui::web_tiles::set_fonts(Vec::new(), Some(fallback));
-        reader.set_tile_generation(ofdbox_reader_ui::web_tiles::generation());
-        reader.bump_tile_blobs();
-    }
 }
 
 /// 按需下载内置中文字体并注入。
@@ -415,66 +396,10 @@ fn open_loaded_document(
     // 显示核心构建出来的页面诊断（wasm 上没有系统字体兜底）；DOCX 则一定要字体。
     let needs_local_fonts =
         docx || reader.has_missing_fonts() || ofdbox_reader_ui::web_tiles::needs_fonts(0);
-    apply_cached_fallback(&mut reader);
     if needs_local_fonts {
         load_local_fonts(reader, font_status, font_prompt);
     } else {
         reader.finish_loading();
-    }
-}
-
-async fn read_cached_fallback() -> Option<Vec<u8>> {
-    let mut eval = document::eval(
-        r#"
-        try {
-            const request = indexedDB.open('ofdbox-reader', 1);
-            request.onupgradeneeded = () => request.result.createObjectStore('fonts');
-            const db = await new Promise((resolve, reject) => {
-                request.onsuccess = () => resolve(request.result);
-                request.onerror = () => reject(request.error);
-            });
-            const value = await new Promise((resolve, reject) => {
-                const tx = db.transaction('fonts', 'readonly').objectStore('fonts').get('fallback');
-                tx.onsuccess = () => resolve(tx.result);
-                tx.onerror = () => reject(tx.error);
-            });
-            dioxus.send(value ? value.name + '\n' + value.data : '');
-        } catch (_) {
-            dioxus.send('');
-        }
-        "#,
-    );
-    let payload = eval.recv::<String>().await.ok()?;
-    let (_, data) = payload.split_once('\n')?;
-    base64::engine::general_purpose::STANDARD.decode(data).ok()
-}
-
-async fn write_cached_fallback(bytes: &[u8]) {
-    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let mut eval = document::eval(
-        r#"
-        try {
-            const data = await dioxus.recv();
-            const request = indexedDB.open('ofdbox-reader', 1);
-            request.onupgradeneeded = () => request.result.createObjectStore('fonts');
-            const db = await new Promise((resolve, reject) => {
-                request.onsuccess = () => resolve(request.result);
-                request.onerror = () => reject(request.error);
-            });
-            await new Promise((resolve, reject) => {
-                const tx = db.transaction('fonts', 'readwrite').objectStore('fonts');
-                tx.put({ name: 'cached-cjk', data }, 'fallback');
-                tx.oncomplete = () => resolve();
-                tx.onerror = () => reject(tx.error);
-            });
-            dioxus.send(true);
-        } catch (_) {
-            dioxus.send(false);
-        }
-        "#,
-    );
-    if eval.send(data).is_ok() {
-        let _ = eval.recv::<bool>().await;
     }
 }
 
