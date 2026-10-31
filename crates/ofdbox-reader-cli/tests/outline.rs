@@ -1,4 +1,4 @@
-﻿//! 大纲在 OFD → PDF → OFD 转换链路中的贯通测试。
+﻿//! Outline round-trip test across OFD -> PDF -> OFD conversion.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,7 +40,7 @@ fn source_ofd(dir: &Path) -> PathBuf {
         document.pages.push(sample_page());
     }
     document.outline.push(OutlineItem {
-        title: "第一节".to_owned(),
+        title: "Section 1".to_owned(),
         destination: Destination {
             page: 0,
             point: Point::new(0.0, 0.0),
@@ -48,13 +48,13 @@ fn source_ofd(dir: &Path) -> PathBuf {
         children: Vec::new(),
     });
     document.outline.push(OutlineItem {
-        title: "第二节".to_owned(),
+        title: "Section 2".to_owned(),
         destination: Destination {
             page: 2,
             point: Point::new(5.0, 6.0),
         },
         children: vec![OutlineItem {
-            title: "附录".to_owned(),
+            title: "Appendix".to_owned(),
             destination: Destination {
                 page: 2,
                 point: Point::new(0.0, 0.0),
@@ -82,7 +82,7 @@ fn run_convert(input: &Path, format: &str, output: &Path, extra: &[&str]) {
     let result = command.output().expect("run cli");
     assert!(
         result.status.success(),
-        "转换失败: {}\n{}",
+        "conversion failed: {}\n{}",
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
@@ -95,21 +95,21 @@ fn carries_outline_through_pdf_round_trip() {
 
     run_convert(&source, "pdf", &root.join("pdf"), &[]);
     let pdf = root.join("pdf").join("outline.pdf");
-    assert!(pdf.is_file(), "缺少输出的 PDF");
+    assert!(pdf.is_file(), "missing output PDF");
 
     run_convert(&pdf, "ofd", &root.join("ofd"), &["--vector"]);
     let ofd = root.join("ofd").join("outline.ofd");
-    assert!(ofd.is_file(), "缺少输出的 OFD");
+    assert!(ofd.is_file(), "missing output OFD");
 
     let document = Document::open_path(&ofd, OpenOptions::default()).expect("open result");
     let outline = &document.info().outline;
-    assert_eq!(outline.len(), 2, "大纲: {outline:?}");
-    assert_eq!(outline[0].title, "第一节");
+    assert_eq!(outline.len(), 2, "outline: {outline:?}");
+    assert_eq!(outline[0].title, "Section 1");
     assert_eq!(outline[0].destination.page, 0);
-    assert_eq!(outline[1].title, "第二节");
+    assert_eq!(outline[1].title, "Section 2");
     assert_eq!(outline[1].destination.page, 2);
     assert_eq!(outline[1].children.len(), 1);
-    assert_eq!(outline[1].children[0].title, "附录");
+    assert_eq!(outline[1].children[0].title, "Appendix");
     assert_eq!(outline[1].children[0].destination.page, 2);
 
     let _ = Arc::new(());
@@ -121,7 +121,7 @@ fn keeps_only_selected_pages_in_outline() {
     let root = temp_dir("selected");
     let source = source_ofd(&root);
 
-    // 只导出第 1 页：第二节落在第 3 页，应连同其子节点一起被裁掉。
+    // Export page 1 only: section 2 is on page 3 and must be trimmed with its children.
     run_convert(&source, "pdf", &root.join("pdf"), &["--pages", "1"]);
     let pdf = root.join("pdf").join("outline.pdf");
 
@@ -129,8 +129,8 @@ fn keeps_only_selected_pages_in_outline() {
     let ofd = root.join("ofd").join("outline.ofd");
     let document = Document::open_path(&ofd, OpenOptions::default()).expect("open result");
     let outline = &document.info().outline;
-    assert_eq!(outline.len(), 1, "大纲: {outline:?}");
-    assert_eq!(outline[0].title, "第一节");
+    assert_eq!(outline.len(), 1, "outline: {outline:?}");
+    assert_eq!(outline[0].title, "Section 1");
     assert_eq!(outline[0].destination.page, 0);
 
     let _ = std::fs::remove_dir_all(&root);
