@@ -20,7 +20,7 @@ pub fn OpenFileButton(props: OpenFileButtonProps) -> Element {
             "{props.label}"
             input {
                 r#type: "file",
-                accept: ".ofd,.pdf,application/ofd,application/pdf",
+                accept: ".ofd,.pdf,.docx,application/ofd,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 style: "display: none",
                 onchange: move |event| async move {
                     if let Some(file) = event.files().into_iter().next() {

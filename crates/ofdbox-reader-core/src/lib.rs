@@ -1,4 +1,4 @@
-//! 文档会话：打开 OFD/PDF、维护当前页，并按需渲染为位图。
+//! 文档会话：打开 OFD/PDF/DOCX、维护当前页，并按需渲染为位图。
 //!
 //! 本 crate 不依赖任何 UI 框架，桌面端、移动端和以后的 Web 端共用。
 
@@ -341,7 +341,7 @@ impl ReaderError {
 }
 
 impl ReaderDocument {
-    /// 从内存字节打开 OFD 或 PDF 文档，格式按内容探测。
+    /// 从内存字节打开 OFD、PDF 或 DOCX 文档，格式按内容探测。
     pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
         Self::open_bytes_with_password(bytes, None)
     }

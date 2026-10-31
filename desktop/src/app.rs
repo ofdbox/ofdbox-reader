@@ -63,7 +63,7 @@ fn pick_and_open(mut reader: ReaderHandle, mut panel: Signal<Option<SidePanelKin
 
     let path = rfd::FileDialog::new()
         .set_title("打开文档")
-        .add_filter("OFD / PDF", &["ofd", "pdf"])
+        .add_filter("OFD / PDF / DOCX", &["ofd", "pdf", "docx"])
         .set_parent(&*parent)
         .pick_file();
 

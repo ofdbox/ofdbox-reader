@@ -848,7 +848,7 @@ impl ReaderHandle {
             self.refresh();
             self.restart_thumbnails();
         } else {
-            self.error.set(Some("请先打开 OFD 或 PDF 文档".to_owned()));
+            self.error.set(Some("请先打开 OFD、PDF 或 DOCX 文档".to_owned()));
         }
     }
 

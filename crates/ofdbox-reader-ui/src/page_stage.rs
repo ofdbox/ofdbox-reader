@@ -785,7 +785,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                     }
                 }
             } else if empty {
-                div { class: "stage-message", "打开一个 OFD 或 PDF 文件开始阅读" }
+                div { class: "stage-message", "打开一个 OFD、PDF 或 DOCX 文件开始阅读" }
             }
         }
     }
