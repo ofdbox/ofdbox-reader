@@ -9,61 +9,61 @@ use crate::ReaderHandle;
 use crate::theme::{COLUMN_PAD, PAGE_GAP, STAGE_PAD};
 use crate::use_reader::page_display_size;
 
-/// 页面显示区域的 props。
+/// Props of the page display area.
 #[derive(Props, Clone, PartialEq)]
 pub struct PageStageProps {
-    /// 阅读器状态，用于命中测试与选择。
+    /// Reader state for hit testing and selection.
     pub reader: ReaderHandle,
-    /// 当前页图片（data URL）；tile 渲染时为空。
+    /// Current page image (data URL); empty in tile mode.
     pub url: Option<String>,
-    /// 是否正在渲染。
+    /// Whether a render is in progress.
     pub loading: bool,
-    /// 错误文本。
+    /// Error text.
     pub error: Option<String>,
-    /// 是否显示空状态。
+    /// Whether to show the empty state.
     pub empty: bool,
-    /// 错误状态下的重试动作。
+    /// Retry action for the error state.
     #[props(default)]
     pub on_retry: Option<EventHandler<()>>,
 }
 
-/// 拖拽选择状态：锚点与当前焦点。
+/// Drag-selection state: anchor and current focus.
 #[derive(Clone, Copy, PartialEq)]
 struct Drag {
     anchor: TextPosition,
     focus: TextPosition,
 }
 
-/// 预取边距（CSS px）：可视区域外多取一圈 tile，滚动时不会先露出空白。
+/// Prefetch margin (CSS px): fetch tiles beyond the visible area so scrolling never shows blanks.
 ///
-/// JS 侧跟踪滚动时也按同样的量级做量化（见 `track_scroll` 里的 96px），
-/// 量化步长必须小于这个边距，否则快速滚动会看到未加载的空白条。
+/// The JS scroll tracker quantizes by a similar amount (96px in `track_scroll`);
+/// the quantization step must stay below this margin or fast scrolling shows blank strips.
 const TILE_PREFETCH: f64 = 256.0;
 
-/// 一块 tile 在页面框里的位置（CSS px，相对页面左上角）。
+/// Position of one tile inside the page box (CSS px relative to the page top-left).
 #[derive(Clone, PartialEq, Debug)]
 struct TileSpec {
-    /// 缓存键（页/DPI/列/行）。
+    /// Cache key (page/DPI/column/row).
     tile: TileKey,
-    /// Dioxus 列表 key。
+    /// Dioxus list key.
     key: String,
-    /// tile URL；Web 端 blob 还没就绪时为空（该 tile 先不渲染）。
+    /// Tile URL; empty on the web until the blob is ready (this tile is skipped).
     url: String,
-    /// 左边距。
+    /// Left offset.
     left: f64,
-    /// 上边距。
+    /// Top offset.
     top: f64,
-    /// 宽。
+    /// Width.
     width: f64,
-    /// 高。
+    /// Height.
     height: f64,
 }
 
 impl TileSpec {
-    /// 绝对定位样式。
+    /// Absolute positioning style.
     ///
-    /// 宽高各多铺 0.5px：非整数设备像素比下，相邻 tile 按小数像素定位会留下
-    /// 发丝一样的缝；多出的部分被页面框的 `overflow: hidden` 裁掉。
+    /// Each side is grown by 0.5px: with fractional device pixel ratios, adjacent tiles
+    /// positioned on sub-pixels leave hairline gaps; the page box clips the overhang.
     fn style(&self) -> String {
         format!(
             "left:{:.2}px;top:{:.2}px;width:{:.2}px;height:{:.2}px;",
@@ -75,48 +75,48 @@ impl TileSpec {
     }
 }
 
-/// tile URL 的来源。
+/// Source of tile URLs.
 enum TileUrlSource<'a> {
-    /// 桌面端：自定义协议（Windows 上是 `http://ofdbox.localhost/tile`）。
+    /// Desktop: custom protocol (`http://ofdbox.localhost/tile` on Windows).
     Http(&'a str),
-    /// Web 端：wasm 侧光栅化后的 blob URL。
+    /// Web: blob URLs rasterized in wasm.
     Blob,
 }
 
-/// 一次 tile 计算的公共参数。
+/// Common parameters for one tile computation.
 struct TileContext<'a> {
-    /// 水平滚动量（CSS px）。
+    /// Horizontal scroll offset (CSS px).
     scroll_left: f64,
-    /// 垂直滚动量（CSS px）。
+    /// Vertical scroll offset (CSS px).
     scroll_top: f64,
-    /// 视口尺寸（CSS px，含内边距）。
+    /// Viewport size (CSS px, including padding).
     client: (f64, f64),
-    /// 设备像素比。
+    /// Device pixel ratio.
     dpr: f64,
-    /// 渲染 DPI（已量化成整数桶）。
+    /// Render DPI (quantized to an integer bucket).
     dpi: u32,
-    /// tile URL 来源。
+    /// Tile URL source.
     url_source: TileUrlSource<'a>,
-    /// 内容代数。
+    /// Content generation.
     generation: u64,
 }
 
-/// 一页在滚动内容里的位置与显示尺寸。
+/// Position and display size of one page inside the scrolled content.
 #[derive(Clone, Copy, Debug)]
 struct PageBox {
-    /// 页索引。
+    /// Page index.
     page: usize,
-    /// 页面尺寸（毫米）。
+    /// Page size in millimeters.
     mm: (f64, f64),
-    /// 显示尺寸（CSS px）。
+    /// Display size in CSS px.
     size: (f64, f64),
-    /// 上边界（滚动内容坐标，CSS px）。
+    /// Top edge (scroll-content coordinates, CSS px).
     top: f64,
-    /// 左边界（滚动内容坐标，CSS px）。
+    /// Left edge (scroll-content coordinates, CSS px).
     left: f64,
 }
 
-/// 计算当前视图下每页的位置；单页视图只返回当前页。
+/// Compute each page position for the current view; single-page mode returns only the current page.
 fn page_boxes(
     page_sizes: &[(f64, f64)],
     zoom: f64,
@@ -155,9 +155,9 @@ fn page_boxes(
     }
 }
 
-/// 计算一页与「视口 + 预取边距」相交的 tile 网格。
+/// Compute the tile grid of one page intersecting "viewport + prefetch margin".
 ///
-/// 返回 `(页面设备像素尺寸, (col0, col1, row0, row1))`；与视口不相交时返回 `None`。
+/// Returns `(page device pixel size, (col0, col1, row0, row1))`; `None` when disjoint.
 fn page_tile_grid(
     ctx: &TileContext<'_>,
     page_mm: (f64, f64),
@@ -169,7 +169,7 @@ fn page_tile_grid(
         return None;
     }
 
-    // 视口在页面局部坐标里的范围，再往外扩一圈预取边距。
+    // Viewport range in page-local coordinates, expanded by the prefetch margin.
     let x0 = ctx.scroll_left - page_left - TILE_PREFETCH;
     let x1 = ctx.scroll_left + ctx.client.0 - page_left + TILE_PREFETCH;
     let y0 = ctx.scroll_top - page_top - TILE_PREFETCH;
@@ -187,10 +187,10 @@ fn page_tile_grid(
     Some((device, range))
 }
 
-/// 计算一页当前需要加载的 tile。
+/// Compute the tiles one page needs right now.
 ///
-/// 只返回与「视口 + 预取边距」相交的 tile；位置是页面内的 CSS 坐标，页面框本身
-/// 仍由浏览器布局并负责滚动，所以滚动时不需要重新定位已加载的 tile。
+/// Only tiles intersecting "viewport + prefetch margin" are returned; positions are page-local
+/// CSS coordinates and the browser lays out and scrolls the page box, so tiles never move.
 fn page_tiles(
     ctx: &TileContext<'_>,
     page: usize,
@@ -212,7 +212,7 @@ fn page_tiles(
             let tile = TileKey::new(page, ctx.dpi, col, row);
             let url = match ctx.url_source {
                 TileUrlSource::Http(base) => tile_uri_at(base, &tile, ctx.generation),
-                // blob 还没光栅化好时先跳过，等就绪后的重绘再补上。
+                // Skip tiles whose blob is not rasterized yet; a later repaint fills them in.
                 TileUrlSource::Blob => match crate::web_tiles::url(&tile) {
                     Some(url) => url,
                     None => continue,
@@ -232,22 +232,22 @@ fn page_tiles(
     tiles
 }
 
-/// Web 端整页渲染的设备像素上限。
+/// Device pixel cap for whole-page rendering on the web.
 ///
-/// 每块 tile 都要重新遍历整页场景：实测（报纸页 171 DPI）35 块 tile 合计约
-/// 600 ms，而整页只遍历一次约 110 ms。页面不算大时整页渲染反而快得多，
-/// 只有放大到页面很大时才退回 tile（只画可视区域）。
+/// Every tile re-traverses the whole page scene: measured on a newspaper page at 171 DPI,
+/// 35 tiles take about 600 ms while one whole-page pass takes about 110 ms, so whole-page
+/// rendering wins unless the page is very large; tiles are the fallback for large pages.
 const WEB_PAGE_PIXEL_LIMIT: u64 = 8_000_000;
 
-/// 这一页在 Web 端是否适合整页渲染。
+/// Whether this page should use whole-page rendering on the web.
 fn web_page_image_ok(page_mm: (f64, f64), dpi: u32) -> bool {
     let (width, height) = page_device_size(page_mm, f64::from(dpi));
     u64::from(width) * u64::from(height) <= WEB_PAGE_PIXEL_LIMIT
 }
 
-/// Web 端：把当前可见的页 / tile 规划成任务，按「离视口中心距离」排好序。
+/// Plan the currently visible pages/tiles as jobs, sorted by distance to the viewport center.
 ///
-/// 排序是「远的在前、近的在后」：任务压栈后后进先出，所以出栈时最近的先光栅化。
+/// Far items go first and near items last, so the LIFO stack pops the nearest tiles first.
 fn plan_web_jobs(ctx: &TileContext<'_>, boxes: &[PageBox]) -> Vec<crate::web_tiles::Job> {
     use crate::web_tiles::Job;
     if !matches!(ctx.url_source, TileUrlSource::Blob) {
@@ -294,7 +294,7 @@ fn distance(x: f64, y: f64, center_x: f64, center_y: f64) -> f64 {
     ((x - center_x).powi(2) + (y - center_y).powi(2)).sqrt()
 }
 
-/// 当前页尺寸（毫米）：优先用渲染结果，拿不到时退回页尺寸表。
+/// Current page size in millimeters: prefer the rendered result, fall back to the size table.
 fn effective_page_size(reader: ReaderHandle, current: usize) -> (f64, f64) {
     let (width, height) = (reader.page_size)();
     if width > 0.0 && height > 0.0 {
@@ -307,7 +307,7 @@ fn effective_page_size(reader: ReaderHandle, current: usize) -> (f64, f64) {
         .unwrap_or((210.0, 297.0))
 }
 
-/// 测量页面区的可用尺寸与设备像素比，并在窗口尺寸变化时持续更新。
+/// Measure the page-area size and device pixel ratio, and keep it updated on window resize.
 fn measure_stage(mut reader: ReaderHandle, mut dpr: Signal<Option<f64>>) {
     spawn(async move {
         let mut eval = document::eval(
@@ -345,11 +345,11 @@ if (!stage) { dioxus.send(''); } else {
     });
 }
 
-/// 跟踪 `.stage` 的滚动量，顺序固定为 `(left, top)`。
+/// Track the `.stage` scroll offset; the order is fixed as `(left, top)`.
 ///
-/// 用长驻 eval 在 JS 侧监听滚动、rAF 合并后回传：tile 规划和连续视图的懒加载
-/// 共用这一份滚动数据，不依赖 Dioxus 的事件序列化路径，也不会每个滚动事件都
-/// 往 Rust 跑一次往返。
+/// A long-lived eval listens for scroll in JS and reports after rAF merging: tile planning
+/// and continuous-view lazy loading share this scroll data, avoiding a Rust round-trip per event.
+/// and no Rust round-trip per scroll event.
 fn track_scroll(mut scroll: Signal<(f64, f64)>) {
     spawn(async move {
         let mut eval = document::eval(
@@ -375,14 +375,14 @@ if (!stage) { dioxus.send(''); } else {
                 continue;
             };
             if let (Ok(left), Ok(top)) = (left.parse::<f64>(), top.parse::<f64>()) {
-                // 顺序必须与 `TileContext` 的 scroll_left/scroll_top 一致。
+                // The order must match `TileContext` scroll_left/scroll_top.
                 scroll.set((left, top));
             }
         }
     });
 }
 
-/// 桌面端和移动端共用的页面显示区域。
+/// Page display area shared by desktop and mobile.
 #[component]
 pub fn PageStage(props: PageStageProps) -> Element {
     let PageStageProps {
@@ -397,7 +397,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
     let mut drag = use_signal(|| None::<Drag>);
     let dpr = use_signal(|| None::<f64>);
     let scroll = use_signal(|| (0.0_f64, 0.0_f64));
-    // tile 光栅化的防死循环计数：同一视口下连续光栅化次数有上限。
+    // Anti-loop counter for tile rasterization: bounded passes per viewport.
     let tile_passes = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u32)));
     let tile_pass_key =
         use_hook(|| std::rc::Rc::new(std::cell::Cell::new((0i64, 0i64, 0usize, 0i64))));
@@ -417,7 +417,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
     let scroll_pos = scroll();
     let scale = dpr();
 
-    // 页面区还没测量出来时先用百分比兜底，测到后再切到精确像素。
+    // Before the page area is measured, fall back to percentages; switch to pixels afterwards.
     let measured = stage.0 > 1.0 && stage.1 > 1.0;
     let display = page_display_size(zoom, page_size);
     let page_style = if measured {
@@ -426,14 +426,14 @@ pub fn PageStage(props: PageStageProps) -> Element {
         "width:100%;".to_owned()
     };
 
-    // 视口尺寸含 `.stage` 的内边距：滚动量是从内边距外沿算起的。
+    // The viewport size includes the `.stage` padding: scroll offsets start at the padding edge.
     let client = (stage.0 + 2.0 * STAGE_PAD, stage.1 + 2.0 * STAGE_PAD);
 
-    // tile 渲染：桌面端走自定义协议，Web 端走 wasm 侧 blob。
+    // Tile rendering: custom protocol on desktop, wasm blobs on the web.
     let tile_base = (reader.tile_base)();
     let web_tiles_on = (reader.web_tiles)();
     let generation = (reader.tile_generation)();
-    // 读一下 blob 版本号，新 tile 就绪时触发重绘。
+    // Read the blob version so a new tile triggers a repaint.
     let _blob_epoch = (reader.tile_blob_epoch)();
     let tiles_on = (tile_base.is_some() || web_tiles_on) && scale.is_some_and(|scale| scale > 0.0);
     let tile_ctx = scale.filter(|_| tiles_on).map(|dpr| TileContext {
@@ -449,7 +449,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
         generation,
     });
 
-    // 每页在滚动内容里的位置：渲染和 Web 端 tile 光栅化共用这一份。
+    // Per-page positions inside the scrolled content, shared by rendering and web tile rasterization.
     let boxes = page_boxes(
         &page_sizes,
         zoom,
@@ -460,7 +460,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
         display,
     );
 
-    // Web 端：低倍率下整页渲染，放大后再退回 tile。
+    // Web: whole-page rendering at low zoom, tiles once zoomed in.
     let web_dpi = tile_ctx.as_ref().map(|ctx| ctx.dpi);
     let web_page_image = |page: usize, mm: (f64, f64)| -> Option<String> {
         match (web_tiles_on, web_dpi) {
@@ -471,7 +471,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
         }
     };
 
-    // 单页视图里当前页的整页图 / tile。
+    // Whole-page image / tiles of the current page in single-page mode.
     let single_page_image = boxes
         .first()
         .and_then(|page| web_page_image(page.page, page.mm));
@@ -506,7 +506,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
         }
     };
 
-    // 非 tile 模式：连续视图按滚动位置懒加载整页图片。
+    // Non-tile mode: continuous view lazily loads whole-page images by scroll position.
     use_effect(move || {
         let (_, top) = (scroll)();
         if (reader.loading_message)().is_some()
@@ -521,7 +521,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
         if view <= 0.0 || sizes.is_empty() {
             return;
         }
-        // 按每页的实际显示高度累加，找出与视口相交的页（多取一页做预渲染）。
+        // Accumulate real display heights to find pages intersecting the viewport (one extra page).
         let mut y = PAGE_GAP;
         let mut first = usize::MAX;
         let mut last = 0_usize;
@@ -543,12 +543,12 @@ pub fn PageStage(props: PageStageProps) -> Element {
         }
     });
 
-    // Web 端：把当前可见的 tile 交给 wasm 侧光栅化；有新图就递增版本号触发重绘。
+    // Web: hand the visible tiles to wasm for rasterization; bump the version on new images.
     use_effect(move || {
         if !(reader.web_tiles)() || (reader.loading_message)().is_some() {
             return;
         }
-        // 订阅 blob 版本号：每批光栅化完成后会重新进来处理剩下的 tile。
+        // Subscribe to the blob version: the next batch is handled after each rasterization round.
         let _ = (reader.tile_blob_epoch)();
         let Some(scale) = (dpr)().filter(|scale| *scale > 0.0) else {
             return;
@@ -583,8 +583,8 @@ pub fn PageStage(props: PageStageProps) -> Element {
             url_source: TileUrlSource::Blob,
             generation: (reader.tile_generation)(),
         };
-        // 防死循环：同一视口（滚动/缩放/翻页没变）下连续光栅化超过上限就停手，
-        // 避免「生成→淘汰→再生成」把主线程卡死。
+        // Anti-loop: stop when the same viewport (no scroll/zoom/page change) exceeds the pass cap,
+        // avoiding rasterize -> evict -> rasterize loops that freeze the main thread.
         const MAX_TILE_PASSES: u32 = 512;
         let key = (
             (scroll_left * 2.0) as i64,
@@ -596,8 +596,8 @@ pub fn PageStage(props: PageStageProps) -> Element {
             tile_pass_key.set(key);
             tile_passes.set(0);
         }
-        // 只把「当前可见计划」交给队列；真正光栅化由 step 一次做一个，
-        // 出栈时先检查任务是否已经过期（滚动过程中大量任务会失效）。
+        // Hand only the current visible plan to the queue; `step` rasterizes one job at a time
+        // and drops jobs that went stale while scrolling.
         let jobs = plan_web_jobs(&ctx, &boxes);
         crate::web_tiles::set_plan(jobs, ctx.generation);
         if crate::web_tiles::step(ctx.generation) {
@@ -637,7 +637,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                     }
                 }
             } else if let Some(message) = loading_message {
-                // 文档/字体还在加载：用遮罩 + 转圈，避免先渲染出缺字的半成品。
+                // Document/fonts still loading: overlay + spinner, so no half-rendered page shows.
                 div { class: "loading-overlay",
                     div { class: "loading-card",
                         div { class: "loading-spinner" }
@@ -742,7 +742,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                         let point = event.data.element_coordinates();
                         let mut reader = reader;
                         let (width, height) = display;
-                        // 拖出图片上下边界：翻到相邻页并继续选择（跨页拖拽）。
+                        // Drag outside the page bounds: turn to the adjacent page and keep selecting.
                         if (point.y < 0.0 || point.y > height) && width > 0.0 {
                             let index = (reader.current_page)();
                             let count = (reader.page_count)();
@@ -785,7 +785,7 @@ pub fn PageStage(props: PageStageProps) -> Element {
                                 return;
                             }
                         }
-                        // 靠近视口上下边缘时自动滚动页面容器。
+                        // Auto-scroll the container near the viewport edges.
                         if point.y < 24.0 || point.y > height - 24.0 {
                             let dy = if point.y < 24.0 { -80.0 } else { 80.0 };
                             spawn(async move {
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn tiles_cover_the_visible_part_of_a_page() {
-        // A4 在 96 DPI 下是 794×1123 设备像素，视口只露出左上 800×600。
+        // A4 at 96 DPI is 794x1123 device pixels; the viewport only shows the top-left 800x600.
         let tiles = page_tiles(
             &ctx("ofdbox://tile"),
             0,
@@ -888,17 +888,17 @@ mod tests {
             0.0,
             0.0,
         );
-        // 512 一列/一行 → 2 列 × 2 行（预取边距让第二行也进来）。
+        // 512 per column/row -> 2 columns x 2 rows (the prefetch margin pulls in the second row).
         assert_eq!(tiles.len(), 4, "{tiles:?}");
         assert_eq!(tiles[0].key, "0/96/0/0");
         assert_eq!(tiles[0].url, "ofdbox://tile/0/96/0/0.png?g=3");
         assert_eq!((tiles[0].left, tiles[0].top), (0.0, 0.0));
         assert_eq!((tiles[0].width, tiles[0].height), (512.0, 512.0));
-        // 最后一列的 tile 贴着页面右边缘，宽度是余量。
+        // The last column's tile touches the page's right edge; its width is the remainder.
         let last = tiles
             .iter()
             .find(|tile| tile.key == "0/96/1/0")
-            .expect("第二列");
+            .expect("second column");
         assert_eq!(last.left, 512.0);
         assert_eq!(last.width, 282.0);
     }
@@ -924,20 +924,20 @@ mod tests {
         let tiles = page_tiles(&ctx, 1, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
         let first = &tiles[0];
         assert_eq!(first.url, "http://ofdbox.localhost/tile/1/192/0/0.png?g=3");
-        // 设备像素 512 / dpr 2 = 256 CSS px。
+        // Device pixels 512 / dpr 2 = 256 CSS px.
         assert_eq!((first.width, first.height), (256.0, 256.0));
         let second = tiles
             .iter()
             .find(|tile| tile.key == "1/192/1/0")
-            .expect("第二列");
+            .expect("second column");
         assert_eq!(second.left, 256.0);
     }
 
     #[test]
     fn scroll_limits_tiles_to_the_visible_band() {
         let mut ctx = ctx("ofdbox://tile");
-        // 纵向滚到第 3 行附近：只应包含后面的行，不应从第 0 行开始。
-        // 回归用例：滚动量曾经被当成 (top, left) 传入，纵向一滚动整页就没有 tile。
+        // Scroll near row 3 vertically: only the later rows should be included, not row 0.
+        // Regression: the scroll offset used to be passed as (top, left), so vertical scrolling lost all tiles.
         ctx.scroll_top = 1024.0;
         let tiles = page_tiles(&ctx, 0, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
         assert!(tiles.iter().any(|tile| tile.key == "0/96/0/2"), "{tiles:?}");
@@ -949,7 +949,7 @@ mod tests {
 
     #[test]
     fn horizontal_scroll_past_the_page_has_no_tiles() {
-        // 横向滚过页面（含预取边距）后不应再取图；纵向滚动则仍要取（见上一个用例）。
+        // After scrolling horizontally past the page (including the prefetch margin) no more tiles are fetched;
         let mut ctx = ctx("ofdbox://tile");
         ctx.scroll_left = 5000.0;
         ctx.scroll_top = 0.0;

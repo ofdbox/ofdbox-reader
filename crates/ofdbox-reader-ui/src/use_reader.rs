@@ -6,115 +6,115 @@ use ofdbox_reader_core::{
     TextPosition, ThumbnailOptions,
 };
 
-/// 阅读器状态与操作入口。
+/// Reader state and operation entry points.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ReaderHandle {
     session: Signal<Option<ReaderSession>>,
-    /// 当前页的 PNG data URL。
+    /// PNG data URL of the current page.
     pub page_url: Signal<Option<String>>,
-    /// 最近一次错误。
+    /// Last error.
     pub error: Signal<Option<String>>,
-    /// 是否正在渲染。
+    /// Whether a render is in progress.
     pub loading: Signal<bool>,
-    /// 阻塞式加载提示（例如「正在加载字体…」）；`Some` 时页面区只显示提示，
-    /// 不渲染 tile/缩略图，避免先显示缺字或半成品。
+    /// Blocking loading hint (e.g. "loading fonts..."); while `Some`
+    /// the page area only shows the hint instead of tiles/thumbnails.
     pub loading_message: Signal<Option<String>>,
-    /// 总页数。
+    /// Page count.
     pub page_count: Signal<usize>,
-    /// 当前页索引（从 0 开始）。
+    /// Current page index, 0-based.
     pub current_page: Signal<usize>,
-    /// 当前文件名。
+    /// Current file name.
     pub file_name: Signal<Option<String>>,
-    /// 等待密码的文档（文件名、字节）。
+    /// Document waiting for a password (name, bytes).
     pub password_pending: Signal<Option<(String, Vec<u8>)>>,
-    /// 密码错误提示。
+    /// Password error message.
     pub password_error: Signal<Option<String>>,
-    /// 每页缩略图（PNG data URL）。
+    /// Thumbnail per page (PNG data URL).
     pub thumbnails: Signal<Vec<Option<String>>>,
-    /// 搜索输入。
+    /// Search input.
     pub search_query: Signal<String>,
-    /// 跨页搜索结果。
+    /// Cross-page search results.
     pub search_results: Signal<Vec<SearchHitInfo>>,
-    /// 搜索错误。
+    /// Search error.
     pub search_error: Signal<Option<String>>,
-    /// 选择起始页（UI 为 1 基）。
+    /// Selection start page (1-based in the UI).
     pub selection_start_page: Signal<String>,
-    /// 选择起始字符偏移。
+    /// Selection start character offset.
     pub selection_start_char: Signal<String>,
-    /// 选择结束页（UI 为 1 基）。
+    /// Selection end page (1-based in the UI).
     pub selection_end_page: Signal<String>,
-    /// 选择结束字符偏移。
+    /// Selection end character offset.
     pub selection_end_char: Signal<String>,
-    /// 跨页选择结果。
+    /// Cross-page selection result.
     pub selection_result: Signal<Option<String>>,
-    /// 选择错误。
+    /// Selection error.
     pub selection_error: Signal<Option<String>>,
-    /// 当前页渲染诊断（图片跳过、蒙版降级等），不影响页面显示。
+    /// Render diagnostics of the current page (skipped images, degraded masks); the page still shows.
     pub render_diagnostics: Signal<Vec<String>>,
-    /// 文档大纲，打开文档后填充。
+    /// Document outline, filled after opening.
     pub outline: Signal<Vec<OutlineItem>>,
-    /// 文档附件，打开文档后填充。
+    /// Document attachments, filled after opening.
     pub attachments: Signal<Vec<AttachmentInfo>>,
-    /// 当前页尺寸（毫米）。
+    /// Current page size in millimeters.
     pub page_size: Signal<(f64, f64)>,
-    /// 当前页选择高亮矩形（毫米）。
+    /// Selection highlight rects of the current page (mm).
     pub selection_rects: Signal<Vec<Rect>>,
-    /// 最近一次拖拽选中的文本。
+    /// Text selected by the last drag.
     pub selected_text: Signal<Option<String>>,
-    /// 页面缩放倍率（在阅读模式的基准比例之上，1.0 = 正好适应）。
+    /// Page zoom on top of the reading-mode base (1.0 = exactly fitted).
     pub zoom: Signal<f64>,
-    /// 阅读模式（缩放基准）。
+    /// Reading mode (zoom base).
     pub mode: Signal<DisplayMode>,
-    /// 页面区的可用尺寸（CSS px，已去掉内边距）。
+    /// Available page-area size (CSS px, padding removed).
     pub stage_size: Signal<(f64, f64)>,
-    /// 是否处于连续滚动视图。
+    /// Whether continuous scrolling is active.
     pub continuous: Signal<bool>,
-    /// 连续视图的每页 data URL（按页缓存）。
+    /// Per-page data URLs for continuous mode (cached per page).
     pub page_urls: Signal<Vec<Option<String>>>,
-    /// 每页尺寸（毫米），打开文档时一次性取到，用于连续视图占位。
+    /// Page sizes (mm) fetched at open time, used to reserve space in continuous mode.
     pub page_sizes: Signal<Vec<(f64, f64)>>,
-    /// tile URL 前缀；`Some` 时页面由显示核心按 tile 渲染，`None` 时走整页 data URL。
+    /// Tile URL prefix; with `Some` tiles render via the display core, otherwise whole-page data URLs.
     ///
-    /// 只有桌面端能提供 `ofdbox://` 自定义协议，Web/移动端保持整页渲染。
+    /// Only the desktop provides the `ofdbox://` protocol; web/mobile keep whole-page rendering.
     pub tile_base: Signal<Option<String>>,
-    /// tile 内容代数，必须与桌面 tile 服务的 generation 一致，否则请求会 404。
+    /// Tile content generation; must match the desktop tile service or requests 404.
     pub tile_generation: Signal<u64>,
-    /// Web 端是否启用 blob tile 渲染（wasm 侧光栅化 + `URL.createObjectURL`）。
+    /// Whether web blob-tile rendering is enabled (wasm rasterization + `URL.createObjectURL`).
     pub web_tiles: Signal<bool>,
-    /// blob tile 版本号：有新图就绪或内容失效时递增，用来触发重绘。
+    /// Blob-tile version, bumped when new images are ready or content is invalidated (triggers repaint).
     pub tile_blob_epoch: Signal<u64>,
     thumbnail_epoch: Signal<u64>,
-    /// 待生成的缩略图队列（按离可视区域的距离排序，屏幕上的在前）。
+    /// Pending thumbnail queue (sorted by distance to the visible range, on-screen first).
     thumbnail_queue: Signal<Vec<usize>>,
-    /// 当前缩略图可视区域的中心页，用于优先级排序和缓存淘汰。
+    /// Center page of the visible thumbnail range, used for priority and eviction.
     thumbnail_anchor: Signal<usize>,
-    /// 缩略图后台任务是否在跑（同一时间只跑一个）。
+    /// Whether the thumbnail worker is running (only one at a time).
     thumbnail_running: Signal<bool>,
     generate_thumbnails: bool,
     thumbnail_options: ThumbnailOptions,
     font_policy: Signal<FontMatchPolicy>,
 }
 
-/// 1 毫米在 96 dpi 下的 CSS 像素数。
+/// CSS pixels per millimeter at 96 dpi.
 pub const PX_PER_MM: f64 = 96.0 / 25.4;
 
-/// 自适应类模式预留的像素余量。
+/// Pixel slack reserved by the fit modes.
 ///
-/// 浏览器的 `scrollHeight` 按整数向上取整、`clientHeight` 按整数四舍五入，页面
-/// 正好等于可用区域时会因为亚像素误差冒出一条滚动条；留 2px 余量避免「自适应
-/// 高度却出现滚动条」（视觉上不可见）。
+/// Browsers round `scrollHeight` up and `clientHeight` to the nearest integer, so a page
+/// that exactly fills the area can produce a stray scrollbar; 2px of slack avoids
+/// "fit height with a scrollbar" (visually invisible).
 pub const FIT_SLACK: f64 = 2.0;
 
-/// 打开文档时先渲染的缩略图数量（以当前页为中心，首屏侧栏够用即可）。
+/// Thumbnails rendered first after opening (centered on the current page; enough for the sidebar).
 const THUMBNAIL_INITIAL: usize = 12;
-/// 缩略图缓存上限：超过后淘汰离当前可视区域最远的。
+/// Thumbnail cache cap: evict the ones farthest from the visible range.
 const THUMBNAIL_CACHE_LIMIT: usize = 60;
-/// 可见范围外额外预取的页数。
+/// Extra pages prefetched beyond the visible range.
 const THUMBNAIL_MARGIN: usize = 3;
-/// 缩略图队列上限：快速拖动时只保留离可视区域最近的这么多页。
+/// Thumbnail queue cap: while dragging fast, keep only the pages nearest the visible range.
 const THUMBNAIL_QUEUE_LIMIT: usize = 48;
 
-/// 缩放倍率限制在 10%–800%。
+/// Zoom is clamped to 10%-800%.
 pub fn clamp_zoom(zoom: f64) -> f64 {
     if zoom.is_finite() {
         zoom.clamp(0.1, 8.0)
@@ -123,24 +123,24 @@ pub fn clamp_zoom(zoom: f64) -> f64 {
     }
 }
 
-/// 显示模式：决定缩放倍率怎么算（倍率 1.0 = 实际大小）。
+/// Display mode: how the zoom factor is computed (1.0 = actual size).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayMode {
-    /// 实际大小：100%，1 毫米按 96 dpi 换算成 CSS 像素。
+    /// Actual size: 100%, one millimeter at 96 dpi.
     ActualSize,
-    /// 自适应宽度：按文档**最宽**的页铺满可用宽度。
+    /// Fit width: the **widest** page fills the available width.
     FitWidth,
-    /// 自适应高度：按文档**最高**的页铺满可用高度。
+    /// Fit height: the **tallest** page fills the available height.
     FitHeight,
-    /// 自适应页面：按**当前页**整页可见（宽高取较小者）。
+    /// Fit page: the **current page** is fully visible (smaller of width/height).
     FitPage,
-    /// 手动缩放（用户点过缩放按钮后，模式不再选中）。
+    /// Manual zoom (after the user clicks a zoom button, no mode stays selected).
     #[default]
     Custom,
 }
 
 impl DisplayMode {
-    /// 界面上的名字。
+    /// Display name.
     pub fn label(self) -> &'static str {
         match self {
             Self::ActualSize => "实际大小",
@@ -151,13 +151,13 @@ impl DisplayMode {
         }
     }
 
-    /// 是否是「自动算倍率」的模式。
+    /// Whether the mode computes the zoom automatically.
     pub fn is_fit(self) -> bool {
         matches!(self, Self::FitWidth | Self::FitHeight | Self::FitPage)
     }
 }
 
-/// 页面在实际大小（100%）下的 CSS 像素尺寸。
+/// CSS pixel size of a page at actual size (100%).
 pub fn actual_size(page_mm: (f64, f64)) -> (f64, f64) {
     (
         page_mm.0.max(0.1) * PX_PER_MM,
@@ -165,10 +165,10 @@ pub fn actual_size(page_mm: (f64, f64)) -> (f64, f64) {
     )
 }
 
-/// 计算某个显示模式对应的缩放倍率；`Custom` 时原样返回 `current_zoom`。
+/// Zoom factor for a display mode; returns `current_zoom` unchanged for `Custom`.
 ///
-/// - 自适应宽度/高度用**整篇文档**的最大页面尺寸，保证任何一页都不会溢出；
-/// - 自适应页面用**当前页**，整页可见。
+/// - fit width/height use the largest page of the **whole document** so no page overflows;
+/// - fit page uses the **current page**, fully visible.
 pub fn zoom_for_mode(
     mode: DisplayMode,
     stage: (f64, f64),
@@ -177,7 +177,7 @@ pub fn zoom_for_mode(
     current_zoom: f64,
 ) -> f64 {
     let (stage_width, stage_height) = (stage.0.max(1.0), stage.1.max(1.0));
-    // 自适应类模式留出 FIT_SLACK，避免亚像素误差顶出滚动条。
+    // Fit modes reserve FIT_SLACK to avoid sub-pixel rounding producing a scrollbar.
     let fit_width = (stage_width - FIT_SLACK).max(1.0);
     let fit_height = (stage_height - FIT_SLACK).max(1.0);
     let pages: Vec<(f64, f64)> = pages
@@ -210,10 +210,10 @@ pub fn zoom_for_mode(
     }
 }
 
-/// 计算页面在屏幕上的显示尺寸（CSS px）。
+/// On-screen page size in CSS px.
 ///
-/// 结果取整到整像素：亚像素尺寸会被浏览器按整数向上取整，正好贴边时顶出一条
-/// 多余的滚动条。
+/// Floored to whole pixels: browsers round sub-pixel sizes up, which can produce a stray
+/// scrollbar when the page exactly fits.
 pub fn page_display_size(zoom: f64, page_mm: (f64, f64)) -> (f64, f64) {
     let (width, height) = actual_size(page_mm);
     let zoom = clamp_zoom(zoom);
@@ -223,12 +223,12 @@ pub fn page_display_size(zoom: f64, page_mm: (f64, f64)) -> (f64, f64) {
     )
 }
 
-/// 在组件中创建阅读器状态（桌面/Web 默认生成缩略图）。
+/// Create reader state in a component (desktop/web generate thumbnails by default).
 pub fn use_reader() -> ReaderHandle {
     use_reader_with_thumbnails(true)
 }
 
-/// 在组件中创建阅读器状态，可关闭缩略图生成（例如手机端）。
+/// Create reader state with thumbnail generation disabled (e.g. mobile).
 pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
     ReaderHandle {
         session: use_signal(|| None::<ReaderSession>),
@@ -278,19 +278,19 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
 }
 
 impl ReaderHandle {
-    /// 打开内存中的文档。
+    /// Open an in-memory document.
     pub fn open_bytes(&mut self, name: String, bytes: Vec<u8>) {
         self.open_with_password(name, bytes, None);
     }
 
-    /// 用密码打开内存中的文档；密码错误时保留待打开的字节。
+    /// Open an in-memory document with a password; keeps the bytes pending on a wrong password.
     pub fn open_with_password(&mut self, name: String, bytes: Vec<u8>, password: Option<String>) {
         self.open_with_password_fonts(name, bytes, password, None);
     }
 
-    /// 打开文档并可在打开前注入字体。
+    /// Open a document, optionally injecting fonts first.
     ///
-    /// DOCX 在打开时就要排版，Web 端必须先拿到本机字体再打开，否则排版结果是缺字形的。
+    /// DOCX lays out at open time, so the web build must load local fonts first.
     pub fn open_with_password_fonts(
         &mut self,
         name: String,
@@ -327,7 +327,7 @@ impl ReaderHandle {
             Ok(count) => {
                 self.outline.set(session.outline().to_vec());
                 self.attachments.set(session.attachments().to_vec());
-                // 一次性取到每页尺寸，连续视图用它给未渲染的页占位。
+                // Fetch all page sizes once for continuous-mode placeholders.
                 let sizes: Vec<(f64, f64)> = (0..count)
                     .map(|index| session.page_size(index).unwrap_or((0.0, 0.0)))
                     .collect();
@@ -340,7 +340,7 @@ impl ReaderHandle {
                 self.password_error.set(None);
                 self.page_urls.set(vec![None; count]);
                 self.refresh();
-                // 自适应类模式按新文档的页面尺寸重新算倍率。
+                // Fit modes recompute the zoom from the new document page size.
                 if (self.mode)().is_fit() {
                     self.set_mode((self.mode)());
                 }
@@ -353,32 +353,33 @@ impl ReaderHandle {
             Err(error) if error.is_password_required() || error.is_password_incorrect() => {
                 let message = error
                     .is_password_incorrect()
-                    .then(|| "密码不正确，请重试".to_owned());
+                    .then(|| "incorrect password, please try again".to_owned());
                 self.password_pending.set(Some((name, bytes)));
                 self.password_error.set(message);
                 self.loading.set(false);
             }
             Err(error) => {
-                self.error.set(Some(format!("无法打开文档：{error}")));
+                self.error
+                    .set(Some(format!("failed to open document: {error}")));
                 self.loading.set(false);
             }
         }
     }
 
-    /// 提交密码继续打开。
+    /// Submit the password and continue opening.
     pub fn submit_password(&mut self, password: String) {
         if let Some((name, bytes)) = (self.password_pending)().clone() {
             self.open_with_password(name, bytes, Some(password));
         }
     }
 
-    /// 取消密码输入。
+    /// Cancel password entry.
     pub fn cancel_password(&mut self) {
         self.password_pending.set(None);
         self.password_error.set(None);
     }
 
-    /// 字体晚到后重新打开文档（DOCX 排版需要重来一次），尽量保留阅读位置。
+    /// Reopen the document after late fonts arrive (DOCX must re-layout), keeping the position.
     pub fn reopen_with_fonts(
         &mut self,
         name: String,
@@ -403,58 +404,58 @@ impl ReaderHandle {
         self.restart_thumbnails();
     }
 
-    /// 启用/关闭 tile 渲染。`base` 是 tile URL 前缀，由平台决定。
+    /// Enable/disable tile rendering. `base` is the tile URL prefix (platform specific).
     pub fn set_tile_base(&mut self, base: Option<String>) {
         self.tile_base.set(base);
     }
 
-    /// 同步 tile 内容代数（打开文档、注入字体后由桌面端调用）。
+    /// Sync the tile content generation (called by the desktop after open/font injection).
     pub fn set_tile_generation(&mut self, generation: u64) {
         self.tile_generation.set(generation);
     }
 
-    /// 当前是否由显示核心按 tile 渲染（桌面自定义协议，或 Web 端 blob tile）。
+    /// Whether tiles render via the display core (desktop protocol or web blob tiles).
     pub fn tiles_enabled(&self) -> bool {
         (self.tile_base)().is_some() || (self.web_tiles)()
     }
 
-    /// 启用/关闭 Web 端 blob tile 渲染。
+    /// Enable/disable web blob-tile rendering.
     pub fn set_web_tiles(&mut self, enabled: bool) {
         self.web_tiles.set(enabled);
     }
 
-    /// Web 端 blob tile 是否启用。
+    /// Whether web blob tiles are enabled.
     pub fn web_tiles_enabled(&self) -> bool {
         (self.web_tiles)()
     }
 
-    /// 通知有新的 blob tile 就绪（或内容失效），触发一次重绘。
+    /// Notify that new blob tiles are ready (or content is invalidated) to trigger a repaint.
     pub fn bump_tile_blobs(&mut self) {
         let epoch = (self.tile_blob_epoch)().wrapping_add(1);
         self.tile_blob_epoch.set(epoch);
     }
 
-    /// 设置阻塞式加载提示；`Some` 时页面区只显示提示，不渲染内容。
+    /// Set the blocking loading hint; while `Some`, only the hint is shown.
     pub fn set_loading_message(&mut self, message: Option<String>) {
         self.loading_message.set(message);
     }
 
-    /// 结束阻塞式加载：清掉提示，开始渲染页面和缩略图。
+    /// Finish blocking load: clear the hint and start rendering pages/thumbnails.
     pub fn finish_loading(&mut self) {
         self.set_loading_message(None);
         self.refresh();
         self.restart_thumbnails();
     }
 
-    /// 重新渲染当前页。
+    /// Re-render the current page.
     pub fn refresh(&mut self) {
         self.loading.set(true);
-        // 换页或换文档后旧的选中状态失效。
+        // Selection state becomes invalid after a page or document change.
         self.selection_rects.set(Vec::new());
         self.selected_text.set(None);
 
-        // tile 模式：页面由显示核心按可视区域逐块光栅化，这里不再整页渲染，
-        // 否则每次翻页都会多渲染一张没人看的整页图。
+        // Tile mode: the display core rasterizes visible tiles, so skip whole-page rendering
+        // (otherwise every page turn renders an unused full-page image).
         if self.tiles_enabled() {
             self.page_url.set(None);
             self.render_diagnostics.set(Vec::new());
@@ -484,16 +485,17 @@ impl ReaderHandle {
             Some(Err(error)) => {
                 self.render_diagnostics.set(Vec::new());
                 self.page_url.set(None);
-                self.error.set(Some(format!("这一页渲染失败：{error}")));
+                self.error
+                    .set(Some(format!("failed to render this page: {error}")));
             }
             None => {
                 self.render_diagnostics.set(Vec::new());
                 self.page_url.set(None);
-                self.error.set(Some("尚未打开文档".to_owned()));
+                self.error.set(Some("no document is open".to_owned()));
             }
         }
 
-        // 连续视图开着时，换页/换文档后要重建缓存。
+        // In continuous mode the cache must be rebuilt after a page or document change.
         if (self.continuous)() {
             self.render_pages(
                 (self.current_page)().saturating_sub(1),
@@ -505,7 +507,7 @@ impl ReaderHandle {
         self.loading.set(false);
     }
 
-    /// 当前页尺寸（毫米）；取不到时返回 (0, 0)。
+    /// Current page size in millimeters; (0, 0) when unavailable.
     fn current_page_size(&mut self) -> (f64, f64) {
         let index = (self.current_page)();
         let mut session = self.session.write();
@@ -515,7 +517,7 @@ impl ReaderHandle {
             .unwrap_or((0.0, 0.0))
     }
 
-    /// 在当前页做命中测试；坐标单位毫米，原点左上。
+    /// Hit test on the current page; millimeters, top-left origin.
     pub fn hit_test(
         &mut self,
         page: usize,
@@ -525,12 +527,12 @@ impl ReaderHandle {
         let mut session = self.session.write();
         session
             .as_mut()
-            .ok_or_else(|| "尚未打开文档".to_owned())?
+            .ok_or_else(|| "no document is open".to_owned())?
             .hit_test(page, x, y)
             .map_err(|error| error.to_string())
     }
 
-    /// 按锚点与焦点取选择文本。
+    /// Selection text between anchor and focus.
     pub fn selection_text_between(
         &mut self,
         anchor: TextPosition,
@@ -539,12 +541,12 @@ impl ReaderHandle {
         let mut session = self.session.write();
         session
             .as_mut()
-            .ok_or_else(|| "尚未打开文档".to_owned())?
+            .ok_or_else(|| "no document is open".to_owned())?
             .selection_text_between(anchor, focus)
             .map_err(|error| error.to_string())
     }
 
-    /// 按锚点与焦点取页面矩形。
+    /// Page rects between anchor and focus.
     pub fn selection_rects_between(
         &mut self,
         anchor: TextPosition,
@@ -553,12 +555,12 @@ impl ReaderHandle {
         let mut session = self.session.write();
         session
             .as_mut()
-            .ok_or_else(|| "尚未打开文档".to_owned())?
+            .ok_or_else(|| "no document is open".to_owned())?
             .selection_rects_between(anchor, focus)
             .map_err(|error| error.to_string())
     }
 
-    /// 跳到指定页。
+    /// Go to the given page.
     pub fn go_to(&mut self, index: usize) {
         let changed = {
             let mut session = self.session.write();
@@ -570,19 +572,19 @@ impl ReaderHandle {
         if changed {
             self.current_page.set(index);
             self.refresh();
-            // 跳到尚未生成缩略图的页面时补一张，避免侧栏一直停在占位。
+            // Generate the thumbnail on demand so the sidebar does not stay on a placeholder.
             self.ensure_thumbnail(index);
         }
     }
 
-    /// 手动设置缩放倍率（会取消当前的显示模式）。
+    /// Set the zoom manually (clears the current display mode).
     pub fn set_zoom(&mut self, zoom: f64) {
         self.zoom.set(clamp_zoom(zoom));
         self.mode.set(DisplayMode::Custom);
         self.center_horizontally();
     }
 
-    /// 缩放后把页面水平居中（页面比视口宽时让初始视野落在页面中间）。
+    /// Center the page horizontally after zooming (wider pages start centered).
     pub fn center_horizontally(&self) {
         spawn(async move {
             let _ = document::eval(
@@ -598,19 +600,19 @@ impl ReaderHandle {
         });
     }
 
-    /// 放大一档（10%，对齐到 10% 的整数倍）。
+    /// Zoom in one step (10%, aligned to multiples of 10%).
     pub fn zoom_in(&mut self) {
         let current = (self.zoom)();
         self.set_zoom(((current + 0.1) * 10.0).round() / 10.0);
     }
 
-    /// 缩小一档（10%，对齐到 10% 的整数倍）。
+    /// Zoom out one step (10%, aligned to multiples of 10%).
     pub fn zoom_out(&mut self) {
         let current = (self.zoom)();
         self.set_zoom(((current - 0.1) * 10.0).round() / 10.0);
     }
 
-    /// 切换显示模式，并按当前可用区域算出缩放倍率。
+    /// Switch the display mode and recompute the zoom from the available area.
     pub fn set_mode(&mut self, mode: DisplayMode) {
         let zoom = zoom_for_mode(
             mode,
@@ -624,7 +626,7 @@ impl ReaderHandle {
         self.center_horizontally();
     }
 
-    /// 当前页的显示尺寸（CSS px）。
+    /// Display size of the current page (CSS px).
     pub fn current_display_size(&self) -> (f64, f64) {
         let page = (self.page_sizes)()
             .get((self.current_page)())
@@ -633,7 +635,7 @@ impl ReaderHandle {
         page_display_size((self.zoom)(), page)
     }
 
-    /// 记录页面区可用尺寸（由 PageStage 测量后写入）。
+    /// Record the available page-area size (written by PageStage after measuring).
     pub fn set_stage_size(&mut self, size: (f64, f64)) {
         let changed = (size.0 - (self.stage_size)().0).abs() > 0.5
             || (size.1 - (self.stage_size)().1).abs() > 0.5;
@@ -641,7 +643,7 @@ impl ReaderHandle {
             return;
         }
         self.stage_size.set(size);
-        // 自适应类模式跟着可用区域走（窗口缩放、侧栏折叠后重新贴合）。
+        // Fit modes follow the available area (refit after window resize or sidebar collapse).
         let mode = (self.mode)();
         if mode.is_fit() {
             let zoom = zoom_for_mode(
@@ -655,19 +657,19 @@ impl ReaderHandle {
         }
     }
 
-    /// 切换连续滚动视图；打开时只渲染目标页，其余页按滚动懒加载。
+    /// Toggle continuous scrolling; only the target page renders at first, others lazily.
     pub fn toggle_continuous(&mut self) {
         let next = !(self.continuous)();
         self.continuous.set(next);
         if next {
-            // 连续视图里「当前页」没有意义，自适应页面换成自适应宽度。
+            // "Current page" is meaningless in continuous mode; fit page becomes fit width.
             if (self.mode)() == DisplayMode::FitPage {
                 self.set_mode(DisplayMode::FitWidth);
             }
             let current = (self.current_page)();
             self.page_urls.set(vec![None; (self.page_count)()]);
             self.render_pages(current, current);
-            // 从单页切到连续视图时，保持当前阅读位置而不是跳回第一页。
+            // Keep the reading position when switching to continuous mode instead of jumping to page 1.
             self.scroll_to_page(current);
         } else {
             self.page_urls.set(Vec::new());
@@ -675,9 +677,9 @@ impl ReaderHandle {
         }
     }
 
-    /// 渲染 `[first, last]` 区间内还没缓存的页（连续视图懒加载用）。
+    /// Render uncached pages in `[first, last]` (continuous-mode lazy loading).
     pub fn render_pages(&mut self, first: usize, last: usize) {
-        // tile 模式下每页的可视部分由显示核心按需光栅化，不需要整页缓存。
+        // In tile mode the display core rasterizes visible parts on demand; no whole-page cache.
         if self.tiles_enabled() {
             return;
         }
@@ -710,7 +712,7 @@ impl ReaderHandle {
         }
     }
 
-    /// 把页面区与缩略图列表的滚动位置归零（打开新文档、切换视图时用）。
+    /// Reset the scroll position of the page area and thumbnail list (new document/view switch).
     pub fn scroll_to_top(&self) {
         spawn(async move {
             let _ = document::eval(
@@ -723,10 +725,10 @@ impl ReaderHandle {
         });
     }
 
-    /// 连续视图下把指定页滚到视口顶部。
+    /// Scroll the given page to the top of the viewport in continuous mode.
     ///
-    /// 等两帧再测量：一帧给 Dioxus 更新 `page_urls`，一帧给布局稳定；用
-    /// `getBoundingClientRect` 相对滚动容器计算，避免 offsetParent 不确定。
+    /// Wait two frames before measuring: one for Dioxus to update `page_urls`, one for layout;
+    /// measure with `getBoundingClientRect` relative to the scroller to avoid offsetParent issues.
     pub fn scroll_to_page(&self, index: usize) {
         spawn(async move {
             let _ = document::eval(&format!(
@@ -746,12 +748,12 @@ impl ReaderHandle {
         });
     }
 
-    /// 恢复适应宽度。
+    /// Restore fit width.
     pub fn reset_zoom(&mut self) {
         self.set_zoom(1.0);
     }
 
-    /// 相对翻页。
+    /// Turn pages relatively.
     pub fn step(&mut self, delta: isize) {
         let target = {
             let session = self.session.read();
@@ -766,7 +768,7 @@ impl ReaderHandle {
         };
 
         if let Some(index) = target {
-            // 连续视图里翻页需要把目标页滚到视口顶部；单页视图不需要。
+            // In continuous mode, scroll the target page to the top; single-page mode does not need it.
             if (self.continuous)() {
                 self.jump_to_page(index);
             } else {
@@ -775,7 +777,7 @@ impl ReaderHandle {
         }
     }
 
-    /// 执行跨页搜索。
+    /// Run a cross-page search.
     pub fn run_search(&mut self) {
         let query = (self.search_query)().trim().to_owned();
         self.search_error.set(None);
@@ -793,11 +795,13 @@ impl ReaderHandle {
                 self.search_results.set(Vec::new());
                 self.search_error.set(Some(error.to_string()));
             }
-            None => self.search_error.set(Some("尚未打开文档".to_owned())),
+            None => self
+                .search_error
+                .set(Some("no document is open".to_owned())),
         }
     }
 
-    /// 跳到搜索结果/大纲对应的页；连续视图下同时把目标页滚到视口顶部。
+    /// Jump to the page of a search hit or outline entry; in continuous mode scroll it to the top.
     pub fn jump_to_page(&mut self, page: usize) {
         self.go_to(page);
         if (self.continuous)() {
@@ -805,7 +809,7 @@ impl ReaderHandle {
         }
     }
 
-    /// 执行跨页选择。
+    /// Run a cross-page selection.
     pub fn run_selection(&mut self) {
         self.selection_error.set(None);
         self.selection_result.set(None);
@@ -818,7 +822,7 @@ impl ReaderHandle {
             (start_page, start_char, end_page, end_char)
         else {
             self.selection_error
-                .set(Some("页码或字符偏移无效".to_owned()));
+                .set(Some("invalid page or character offset".to_owned()));
             return;
         };
 
@@ -831,11 +835,13 @@ impl ReaderHandle {
         match result {
             Some(Ok(text)) => self.selection_result.set(Some(text)),
             Some(Err(error)) => self.selection_error.set(Some(error.to_string())),
-            None => self.selection_error.set(Some("尚未打开文档".to_owned())),
+            None => self
+                .selection_error
+                .set(Some("no document is open".to_owned())),
         }
     }
 
-    /// 设置缩略图渲染参数；已打开文档时立即重新生成。
+    /// Set thumbnail options; regenerate immediately when a document is open.
     pub fn set_thumbnail_options(&mut self, options: ThumbnailOptions) {
         self.thumbnail_options = options;
 
@@ -846,12 +852,12 @@ impl ReaderHandle {
         self.restart_thumbnails();
     }
 
-    /// 当前缩略图渲染参数。
+    /// Current thumbnail options.
     pub fn thumbnail_options(&self) -> ThumbnailOptions {
         self.thumbnail_options
     }
 
-    /// 当前文档/页面是否缺少字体。
+    /// Whether the current document/page is missing fonts.
     pub fn has_missing_fonts(&self) -> bool {
         let session = self.session.read();
         session
@@ -859,7 +865,7 @@ impl ReaderHandle {
             .is_some_and(|session| session.has_missing_fonts())
     }
 
-    /// 当前文档声明的字体名称。
+    /// Font names declared by the current document.
     pub fn font_names(&mut self) -> Vec<String> {
         let mut session = self.session.write();
         session
@@ -868,7 +874,7 @@ impl ReaderHandle {
             .unwrap_or_default()
     }
 
-    /// 注入本机字体并重新渲染当前页。
+    /// Inject local fonts and re-render the current page.
     pub fn load_local_fonts(&mut self, fonts: Vec<(String, Vec<u8>)>) {
         self.load_local_fonts_with_fallback(fonts, None);
     }
@@ -887,10 +893,10 @@ impl ReaderHandle {
         );
     }
 
-    /// 注入本机字体（共享字节）。
+    /// Inject local fonts (shared bytes).
     ///
-    /// 桌面端同时有「文本会话」和「tile 显示核心」两份文档，字体字节用 [`Arc`]
-    /// 共享后只保留一份，避免为了两边都能渲染而复制整套 CJK 字体。
+    /// The desktop keeps both a text session and a tile display core, so font bytes are
+    /// shared through [`Arc`] instead of copying a full CJK font twice.
     pub fn load_local_fonts_with_fallback_shared(
         &mut self,
         fonts: Vec<(String, Arc<[u8]>)>,
@@ -911,7 +917,7 @@ impl ReaderHandle {
             self.restart_thumbnails();
         } else {
             self.error
-                .set(Some("请先打开 OFD、PDF 或 DOCX 文档".to_owned()));
+                .set(Some("open an OFD, PDF or DOCX document first".to_owned()));
         }
     }
 
@@ -936,29 +942,29 @@ impl ReaderHandle {
         (self.font_policy)()
     }
 
-    /// 当前错误文本。
+    /// Current error text.
     pub fn error_text(&self) -> Option<String> {
         (self.error)()
     }
 
-    /// 读取附件内容；失败时返回可展示的错误文案。
+    /// Read attachment content; returns a displayable error message on failure.
     pub fn attachment_bytes(&mut self, id: AttachmentId) -> Result<Vec<u8>, String> {
         let mut session = self.session.write();
         match session.as_mut() {
             Some(session) => session
                 .attachment_bytes(id)
                 .map_err(|error| error.to_string()),
-            None => Err("尚未打开文档".to_owned()),
+            None => Err("no document is open".to_owned()),
         }
     }
 
-    /// 是否已打开文档。
+    /// Whether a document is open.
     pub fn has_document(&self) -> bool {
         (self.page_count)() > 0
     }
 
     fn restart_thumbnails(&mut self) {
-        // 字体/文档还没就绪时不生成缩略图，避免先出现一批缺字的小图。
+        // Do not generate thumbnails before fonts/document are ready (avoids missing-glyph previews).
         if (self.loading_message)().is_some() {
             return;
         }
@@ -973,7 +979,7 @@ impl ReaderHandle {
             return;
         }
 
-        // 以当前页为中心先做首屏，其余等侧栏滚动到可见位置再按需生成。
+        // Start with the current page, then generate others as the sidebar scrolls.
         let current = (self.current_page)();
         self.thumbnails.set(vec![None; count]);
         self.thumbnail_anchor.set(current);
@@ -986,9 +992,9 @@ impl ReaderHandle {
         self.pump_thumbnails();
     }
 
-    /// 侧栏报告当前可见的缩略图范围（含两端），按需生成并调整优先级。
+    /// The sidebar reports the visible thumbnail range (inclusive); generate and reprioritize.
     ///
-    /// 只有可见范围（外加少量预取）会进入队列，不再从头按页序补齐。
+    /// Only the visible range (plus a small prefetch) enters the queue; no sequential backfill.
     pub fn request_thumbnails(&mut self, first: usize, last: usize) {
         let count = (self.page_count)();
         if count == 0 || !self.generate_thumbnails || last < first {
@@ -1002,13 +1008,13 @@ impl ReaderHandle {
         for page in start..=end {
             self.enqueue_thumbnail(page);
         }
-        // 快速拖动时锚点一直在变，队列里旧顺序已经过时；重新按新锚点排序并裁掉
-        // 远处的页，否则可见的几页会排在队尾、看起来「不更新」。
+        // While dragging fast the anchor keeps changing; re-sort by the new anchor and drop
+        // distant pages, otherwise visible pages sit at the tail and look "stuck".
         self.reprioritize_thumbnails();
         self.pump_thumbnails();
     }
 
-    /// 按当前锚点重排队列并裁掉远处的页。
+    /// Reprioritize the queue by the current anchor and drop distant pages.
     fn reprioritize_thumbnails(&mut self) {
         let anchor = (self.thumbnail_anchor)();
         let mut queue = self.thumbnail_queue.write();
@@ -1016,7 +1022,7 @@ impl ReaderHandle {
         queue.truncate(THUMBNAIL_QUEUE_LIMIT);
     }
 
-    /// 把一页加入缩略图队列（按离可视区域中心的距离插入）。
+    /// Insert a page into the thumbnail queue (ordered by distance to the visible center).
     fn enqueue_thumbnail(&mut self, page: usize) {
         let count = (self.page_count)();
         if page >= count {
@@ -1041,17 +1047,17 @@ impl ReaderHandle {
         queue.insert(position, page);
     }
 
-    /// 缩略图后台任务：一次生成一张、生成完让出一帧，避免长时间占住主线程。
+    /// Thumbnail worker: generate one at a time and yield a frame in between.
     fn pump_thumbnails(&mut self) {
         if (self.thumbnail_running)() {
             return;
         }
         self.thumbnail_running.set(true);
         let mut handle = *self;
-        // 用根作用域任务：侧栏面板切换会销毁组件作用域，任务被取消会把
-        // `thumbnail_running` 永久卡在 true，之后再也不生成缩略图。
+        // Use a root-scope task: panel switches destroy component scopes and cancel the task,
+        // leaving `thumbnail_running` stuck at true and no thumbnails generated afterwards.
         spawn(async move {
-            // 先等一帧：让主页面/当前页 tile 先出，缩略图靠后。
+            // Wait one frame so page/current-page tiles render first.
             let _ = document::eval(
                 "await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));",
             )
@@ -1075,8 +1081,8 @@ impl ReaderHandle {
                     let mut session = handle.session.write();
                     session.as_mut().and_then(|session| {
                         let thumbnail = session.render_thumbnail(page).ok();
-                        // 缩略图会把整页内容（图片解码结果）读进缓存；一张小图
-                        // 不值得把整页留在内存里，渲染完就释放，按需再解析。
+                        // Thumbnails pull whole page content into the cache; a tiny thumbnail
+                        // is not worth keeping a page resident, so release it after rendering.
                         session.clear_page_cache();
                         thumbnail
                     })
@@ -1096,7 +1102,7 @@ impl ReaderHandle {
                     handle.evict_thumbnails();
                 }
 
-                // 每张都让出一帧：tile 渲染和用户交互优先。
+                // Yield a frame per thumbnail: tile rendering and input take priority.
                 let _ = document::eval(
                     "await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));",
                 )
@@ -1104,18 +1110,18 @@ impl ReaderHandle {
             }
 
             handle.thumbnail_running.set(false);
-            // 队列可能在本轮结束前又进了新请求，接着跑。
+            // New requests may have arrived during this round; keep going.
             if !(handle.thumbnail_queue)().is_empty() {
                 let mut handle = handle;
                 handle.pump_thumbnails();
             } else if let Some(session) = handle.session.write().as_mut() {
-                // 缩略图阶段的图片解码/字体缓存放掉，回到阅读时按需重建。
+                // Drop image/font caches built for thumbnails; they are rebuilt on demand.
                 session.clear_render_caches();
             }
         });
     }
 
-    /// 缓存超限时淘汰离可视区域中心最远的缩略图。
+    /// Evict the thumbnails farthest from the visible center when over the cache cap.
     fn evict_thumbnails(&mut self) {
         let anchor = (self.thumbnail_anchor)();
         let mut slots = self.thumbnails.write();
@@ -1127,7 +1133,7 @@ impl ReaderHandle {
         if cached.len() <= THUMBNAIL_CACHE_LIMIT {
             return;
         }
-        // 离可视区域越远越先淘汰；可见范围内的不会被淘汰。
+        // Evict farthest first; visible-range thumbnails are never evicted.
         cached.sort_by_key(|page| std::cmp::Reverse(page.abs_diff(anchor)));
         let excess = cached.len() - THUMBNAIL_CACHE_LIMIT;
         for page in cached.into_iter().take(excess) {
@@ -1137,22 +1143,22 @@ impl ReaderHandle {
         }
     }
 
-    /// 确保某一页的缩略图已生成（跳到远处页面时用）。
+    /// Ensure a page thumbnail exists (used when jumping to a far page).
     fn ensure_thumbnail(&mut self, index: usize) {
         if !self.generate_thumbnails {
             return;
         }
-        // 跳页时以目标页为新锚点：队列里旧的「近处页」已经没意义了。
+        // Treat the target page as the new anchor: old "nearby" entries are meaningless.
         self.thumbnail_anchor.set(index);
         self.enqueue_thumbnail(index);
         self.reprioritize_thumbnails();
         self.pump_thumbnails();
     }
 
-    /// 侧栏面板重新挂载时重置后台任务标记。
+    /// Reset the worker flag when the sidebar panel remounts.
     ///
-    /// 任务是在组件作用域里 spawn 的：面板关闭会取消任务，标记可能停在 true；
-    /// 重置后新的可见范围请求才能重新启动任务。
+    /// The task lives in a component scope: closing the panel cancels it, possibly leaving the flag true;
+    /// resetting lets the next visible-range request start a worker again.
     pub fn reset_thumbnail_worker(&mut self) {
         self.thumbnail_running.set(false);
     }
@@ -1184,29 +1190,38 @@ mod tests {
     #[test]
     fn actual_size_uses_96_dpi() {
         let size = page_display_size(1.0, a4());
-        // 显示尺寸取整到整像素，允许 1px 误差。
-        assert!((size.0 - 210.0 * PX_PER_MM).abs() <= 1.0, "宽: {size:?}");
-        assert!((size.1 - 297.0 * PX_PER_MM).abs() <= 1.0, "高: {size:?}");
+        // Display size is floored to whole pixels; allow 1px of error.
+        assert!((size.0 - 210.0 * PX_PER_MM).abs() <= 1.0, "width: {size:?}");
+        assert!(
+            (size.1 - 297.0 * PX_PER_MM).abs() <= 1.0,
+            "height: {size:?}"
+        );
         let raw = actual_size(a4());
-        assert!((raw.0 - 793.7).abs() < 1.0, "A4 宽约 794px: {raw:?}");
+        assert!(
+            (raw.0 - 793.7).abs() < 1.0,
+            "A4 width is about 794px: {raw:?}"
+        );
     }
 
     #[test]
     fn fit_width_uses_the_widest_page() {
-        // 第二页宽 420mm：按它铺满 800px 宽，第一页只会占 400px。
+        // The second page is 420mm wide: filling 800px makes the first page use only 400px.
         let pages = [(210.0, 297.0), (420.0, 297.0)];
         let zoom = zoom_for_mode(DisplayMode::FitWidth, (800.0, 600.0), &pages, 0, 1.0);
         let first = page_display_size(zoom, pages[0]);
         let second = page_display_size(zoom, pages[1]);
-        // 留 FIT_SLACK 余量，所以是 798 而不是 800；取整后不会超过可用宽度。
-        assert!(second.0 <= 800.0, "不应超过可用宽度: {second:?}");
+        // FIT_SLACK makes it 798 instead of 800; flooring keeps it within the available width.
+        assert!(
+            second.0 <= 800.0,
+            "must not exceed the available width: {second:?}"
+        );
         assert!(
             (second.0 - (800.0 - FIT_SLACK)).abs() <= 1.0,
-            "最宽页应铺满: {second:?}"
+            "the widest page should fill the width: {second:?}"
         );
         assert!(
             (first.0 - second.0 / 2.0).abs() <= 1.0,
-            "窄页按同一倍率: {first:?}"
+            "the narrow page uses the same zoom: {first:?}"
         );
     }
 
@@ -1215,10 +1230,13 @@ mod tests {
         let pages = [(210.0, 297.0), (210.0, 594.0)];
         let zoom = zoom_for_mode(DisplayMode::FitHeight, (800.0, 600.0), &pages, 0, 1.0);
         let second = page_display_size(zoom, pages[1]);
-        assert!(second.1 <= 600.0, "不应超过可用高度: {second:?}");
+        assert!(
+            second.1 <= 600.0,
+            "must not exceed the available height: {second:?}"
+        );
         assert!(
             (second.1 - (600.0 - FIT_SLACK)).abs() <= 1.0,
-            "最高页应铺满: {second:?}"
+            "the tallest page should fill the height: {second:?}"
         );
     }
 
@@ -1229,17 +1247,17 @@ mod tests {
         let second = zoom_for_mode(DisplayMode::FitPage, (800.0, 600.0), &pages, 1, 1.0);
         assert!(
             first > second,
-            "长页的自适应页面倍率更小: {first} vs {second}"
+            "a taller page gets a smaller fit-page zoom: {first} vs {second}"
         );
-        // 第一页：整页在视口内且有一边贴边。
+        // First page: fully inside the viewport with one edge flush.
         let size = page_display_size(first, pages[0]);
         assert!(
             size.0 <= 800.0 && size.1 <= 600.0,
-            "整页应在视口内: {size:?}"
+            "the whole page should be inside the viewport: {size:?}"
         );
         assert!(
             (size.1 - (600.0 - FIT_SLACK)).abs() <= 1.0,
-            "高度贴边: {size:?}"
+            "height flush: {size:?}"
         );
     }
 
