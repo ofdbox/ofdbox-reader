@@ -1,6 +1,6 @@
-//! 文档会话：打开 OFD/PDF/DOCX、维护当前页，并按需渲染为位图。
+//! Document session: opens OFD/PDF/DOCX, tracks the current page and renders bitmaps on demand.
 //!
-//! 本 crate 不依赖任何 UI 框架，桌面端、移动端和以后的 Web 端共用。
+//! The crate is UI-framework agnostic: desktop, mobile and web all share it.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -11,57 +11,57 @@ use ofdbox_folio::ir::{
     Diagnostic, DiagnosticCode, FontError, FontProvider, FontRequest, Point, Selection, Size,
 };
 
-/// 页面矩形与文本位置，供 UI 做选择高亮。
+/// Page rectangles and text positions, used by the UI for selection highlights.
 pub use ofdbox_folio::ir::{Rect, TextPosition};
 
-/// 文档大纲条目；沿用 Fixed IR 的定义，便于 UI 直接渲染树。
+/// Document outline entry; reuses the Fixed IR definition so the UI can render the tree.
 pub use ofdbox_folio::ir::OutlineItem;
-/// 附件标识与元数据。
+/// Attachment identifier and metadata.
 pub use ofdbox_folio::ir::{AttachmentId, AttachmentInfo};
 use ofdbox_folio::render::{CpuRenderer, RasterTarget};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery};
 use thiserror::Error;
 
-/// 阅读器错误。
+/// Reader error.
 #[derive(Debug, Error)]
 pub enum ReaderError {
-    /// 文档或文本层错误。
-    #[error("文档错误: {0}")]
+    /// Document or text-layer error.
+    #[error("document error: {0}")]
     Text(#[from] ofdbox_folio::Error),
-    /// 页面渲染失败。
-    #[error("页面渲染失败: {0}")]
+    /// Page rendering failed.
+    #[error("page rendering failed: {0}")]
     Render(#[from] ofdbox_folio::render::RenderError),
-    /// PNG 编码失败。
-    #[error("PNG 编码失败: {0}")]
+    /// PNG encoding failed.
+    #[error("PNG encoding failed: {0}")]
     Png(String),
-    /// 文档里没有页面。
-    #[error("文档没有页面")]
+    /// The document has no pages.
+    #[error("the document has no pages")]
     EmptyDocument,
-    /// 页码超出范围。
-    #[error("页码越界: {0}")]
+    /// Page index out of range.
+    #[error("page index out of range: {0}")]
     PageOutOfRange(usize),
-    /// 尚未打开文档。
-    #[error("尚未打开文档")]
+    /// No document is open.
+    #[error("no document is open")]
     NoDocument,
 }
 
-/// 一页的 PNG 渲染结果。
+/// PNG render result of one page.
 #[derive(Clone, Debug)]
 pub struct RenderedPage {
-    /// 像素宽度。
+    /// Width in pixels.
     pub width: u32,
-    /// 像素高度。
+    /// Height in pixels.
     pub height: u32,
-    /// PNG 编码后的数据。
+    /// PNG-encoded data.
     pub png: Vec<u8>,
-    /// 渲染期间产生的诊断，例如单张图片无法解码、蒙版被降级。
+    /// Diagnostics produced while rendering, e.g. an undecodable image or a degraded mask.
     ///
-    /// 这些诊断不影响整页输出；同一张图片只在首次解码失败时报告一次。
+    /// They do not affect the page output; an image is only reported once, on first failure.
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl RenderedPage {
-    /// 转成可直接用于 `<img src>` 的 data URL。
+    /// Convert to a data URL usable directly in `<img src>`.
     pub fn data_url(&self) -> String {
         let mut url = String::with_capacity(32 + self.png.len() * 4 / 3);
         url.push_str("data:image/png;base64,");
@@ -70,27 +70,27 @@ impl RenderedPage {
     }
 }
 
-/// 一条跨页搜索结果。
+/// One cross-page search hit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHitInfo {
-    /// 页面索引，从 0 开始。
+    /// Page index, 0-based.
     pub page: usize,
-    /// 起始文本项。
+    /// Start text item.
     pub start_item: u32,
-    /// 起始字符偏移。
+    /// Start character offset.
     pub start_char: u32,
-    /// 结束文本项。
+    /// End text item.
     pub end_item: u32,
-    /// 结束字符偏移。
+    /// End character offset.
     pub end_char: u32,
 }
 
-/// 缩略图渲染参数。
+/// Thumbnail rendering options.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThumbnailOptions {
-    /// 缩略图长边最大像素数。
+    /// Maximum pixel size of the longer side.
     pub max_dimension: u32,
-    /// 最大 DPI；小页面不会超过这个值。
+    /// Maximum DPI; small pages stay below it.
     pub max_dpi: f64,
 }
 
@@ -103,14 +103,14 @@ impl Default for ThumbnailOptions {
     }
 }
 
-/// 字体匹配与最终兜底策略。
+/// Font matching and final-fallback policy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontMatchPolicy {
-    /// 精确别名组，例如 SimSun / 宋体 / 新宋体。
+    /// Exact alias groups, e.g. SimSun / NSimSun.
     pub alias_groups: Vec<Vec<String>>,
-    /// 名称包含关系回退，例如“小标宋体”包含“宋”。
+    /// Substring fallbacks: an unknown family may contain a known alias.
     pub substring_fallbacks: Vec<(String, Vec<String>)>,
-    /// 最终兜底字体，按优先级排列。
+    /// Final fallback fonts, in priority order.
     pub final_fallback: Vec<String>,
 }
 
@@ -182,7 +182,7 @@ impl Default for FontMatchPolicy {
 }
 
 impl FontMatchPolicy {
-    /// 归一化字体名：忽略大小写、空格、连字符和下划线。
+    /// Normalize a font name: lowercase and drop spaces, hyphens and underscores.
     pub fn normalize(name: &str) -> String {
         name.chars()
             .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '_')
@@ -190,7 +190,7 @@ impl FontMatchPolicy {
             .collect()
     }
 
-    /// 仅返回安全的精确别名，不包含“包含关系”回退。
+    /// Return only exact aliases, without substring fallbacks.
     pub fn alias_keys(&self, key: &str) -> Vec<String> {
         let mut keys = vec![key.to_owned()];
 
@@ -204,7 +204,7 @@ impl FontMatchPolicy {
         keys
     }
 
-    /// 平台加载字体时需要的候选名称，包括最终兜底。
+    /// Candidate names for the platform font loader, including final fallbacks.
     /// Expand exact and substring aliases for one font name.
     pub fn candidate_keys(&self, key: &str) -> Vec<String> {
         let mut keys = self.alias_keys(key);
@@ -238,7 +238,7 @@ impl FontMatchPolicy {
     }
 }
 
-/// 已打开的文档。
+/// An opened document.
 pub struct ReaderDocument {
     text: TextDocument,
     renderer: CpuRenderer,
@@ -252,7 +252,7 @@ struct SharedFontProvider {
     state: Arc<Mutex<FontState>>,
 }
 
-/// 把「换行分隔的别名 + 字节」整理成字体提供器用的映射。
+/// Turn newline-separated aliases with bytes into a font-provider map.
 fn font_map(fonts: Vec<(String, Arc<[u8]>)>) -> HashMap<String, Arc<[u8]>> {
     let mut map = HashMap::new();
     for (names, bytes) in fonts {
@@ -274,10 +274,10 @@ struct FontState {
     fonts: HashMap<String, Arc<[u8]>>,
     policy: FontMatchPolicy,
     fallback: Option<Arc<[u8]>>,
-    /// 按需解析系统字体。
+    /// Resolve system fonts on demand.
     ///
-    /// 只做「族名 → 字体文件」的映射并按需读取，不会像 fontdb 那样把整机字体
-    /// 都扫一遍；内嵌字体的文档根本不会走到这里，缺字体的文档才真正读文件。
+    /// Maps family names to font files and reads them on demand instead of scanning
+    /// every installed font like fontdb; documents with embedded fonts never get here.
     system: Option<SystemFonts>,
 }
 
@@ -320,24 +320,24 @@ impl FontProvider for SharedFontProvider {
         let mut state = self
             .state
             .lock()
-            .map_err(|_| FontError::new("字体状态锁失效"))?;
-        // 1. 外部注入的字体（Web 端的本机字体、手动加载的字体）。
+            .map_err(|_| FontError::new("font state lock poisoned"))?;
+        // 1. Injected fonts (local fonts on the web, manually loaded fonts).
         if let Some(bytes) = lookup_local_font(&state.fonts, request, &state.policy) {
             return Ok(Some(bytes));
         }
-        // 2. 系统字体：只读文档真正用到的那个文件。
+        // 2. System fonts: read only the file the document actually uses.
         if let Some(system) = state.system.as_mut()
             && let Some(bytes) = system.load(request)?
         {
             return Ok(Some(bytes));
         }
-        // 3. 显式设置的最终兜底字体。
+        // 3. Explicitly configured final fallback font.
         Ok(state.fallback.clone())
     }
 }
 
 impl ReaderError {
-    /// 文档需要密码才能打开。
+    /// The document requires a password.
     pub fn is_password_required(&self) -> bool {
         matches!(
             self,
@@ -347,7 +347,7 @@ impl ReaderError {
         )
     }
 
-    /// 提供的密码不正确。
+    /// The supplied password is incorrect.
     pub fn is_password_incorrect(&self) -> bool {
         matches!(
             self,
@@ -359,12 +359,12 @@ impl ReaderError {
 }
 
 impl ReaderDocument {
-    /// 从内存字节打开 OFD、PDF 或 DOCX 文档，格式按内容探测。
+    /// Open an OFD, PDF or DOCX document from bytes; the format is detected from content.
     pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
         Self::open_bytes_with_password(bytes, None)
     }
 
-    /// 打开加密文档时提供密码。
+    /// Provide a password when opening an encrypted document.
     pub fn open_bytes_with_password(
         bytes: Vec<u8>,
         password: Option<&str>,
@@ -372,10 +372,10 @@ impl ReaderDocument {
         Self::open_with_fonts(bytes, password, None)
     }
 
-    /// 用已有字体打开文档。
+    /// Open a document with fonts already injected.
     ///
-    /// DOCX 在打开时就要排版（Flow → Fixed），字体必须在那之前注入；否则排版结果
-    /// 里就是缺字形的，事后注入字体也不会重新排版。
+    /// DOCX is laid out at open time (Flow → Fixed), so fonts must be injected first;
+    /// otherwise the layout misses glyphs and injecting fonts later will not re-layout.
     pub fn open_bytes_with_fonts(
         bytes: Vec<u8>,
         password: Option<&str>,
@@ -415,12 +415,12 @@ impl ReaderDocument {
         })
     }
 
-    /// 收集文档声明的字体名称，供 Web 端查询本机字体。
+    /// Collect font names declared by the document, used by the web build to query local fonts.
     pub fn font_names(&mut self) -> Result<Vec<String>, ReaderError> {
         Ok(self.text.font_names()?)
     }
 
-    /// 注入本机字体。`names` 用换行分隔 family/fullName/postscriptName。
+    /// Inject local fonts. `names` holds family/fullName/postscriptName separated by newlines.
     pub fn set_local_fonts(&mut self, fonts: Vec<(String, Vec<u8>)>) {
         self.set_local_fonts_shared(
             fonts
@@ -430,92 +430,92 @@ impl ReaderDocument {
         );
     }
 
-    /// 注入本机字体（共享字节）。
+    /// Inject local fonts (shared bytes).
     ///
-    /// 桌面端同时存在「文本会话」和「tile 显示核心」两份文档，字体字节用
-    /// [`Arc`] 共享后只占一份内存，不必为了两边都能渲染而复制整套 CJK 字体。
+    /// The desktop keeps both a text session and a tile display core, so font bytes
+    /// are shared through [`Arc`] instead of copying a full CJK font twice.
     pub fn set_local_fonts_shared(&mut self, fonts: Vec<(String, Arc<[u8]>)>) {
         self.fonts.set_fonts(font_map(fonts));
         self.text.clear_cache();
         self.missing_fonts = false;
     }
 
-    /// 设置字体匹配策略。
+    /// Set the font matching policy.
     pub fn set_font_policy(&mut self, policy: FontMatchPolicy) {
         self.font_policy = policy.clone();
         self.fonts.set_policy(policy);
         self.text.clear_cache();
     }
 
-    /// 当前字体匹配策略。
+    /// Current font matching policy.
     pub fn font_policy(&self) -> &FontMatchPolicy {
         &self.font_policy
     }
 
-    /// 设置最终兜底字体。仅在文字带有 Unicode 信息时使用。
+    /// Set the final fallback font. Only used when the text carries Unicode info.
     pub fn set_fallback_font(&mut self, bytes: Vec<u8>) {
         self.set_fallback_font_shared(Arc::from(bytes));
     }
 
-    /// 设置最终兜底字体（共享字节）。
+    /// Set the final fallback font (shared bytes).
     pub fn set_fallback_font_shared(&mut self, bytes: Arc<[u8]>) {
         self.fonts.set_fallback(Some(bytes));
         self.text.clear_cache();
         self.missing_fonts = false;
     }
 
-    /// 清除最终兜底字体。
+    /// Clear the final fallback font.
     pub fn clear_fallback_font(&mut self) {
         self.fonts.set_fallback(None);
         self.text.clear_cache();
         self.missing_fonts = false;
     }
 
-    /// 释放已解析的页面内容。
+    /// Release parsed page content.
     ///
-    /// 图片型文档（扫描件、报纸）单页解码结果可达几十 MB；生成缩略图会把每页
-    /// 内容都读进缓存，不主动释放的话「打开一个 8 页文档」就能占几百 MB。
-    /// 之后需要时（命中测试、渲染、搜索）会按需重新解析。
+    /// Image-heavy documents (scans, newspapers) can decode dozens of MB per page;
+    /// thumbnails would cache every page, so an 8-page document could take hundreds of MB.
+    /// Content is re-parsed on demand (hit testing, rendering, search).
     pub fn clear_page_cache(&mut self) {
         self.text.clear_cache();
     }
 
-    /// 释放渲染器的图片/字体缓存（默认上限 64 MB，只影响后续渲染速度）。
+    /// Release the renderer image/font caches (64 MB cap; only affects later rendering speed).
     pub fn clear_render_caches(&mut self) {
         self.renderer.clear_caches();
     }
 
-    /// 页面数量。
+    /// Page count.
     pub fn page_count(&self) -> usize {
         self.text.page_count()
     }
 
-    /// 文档大纲。
+    /// Document outline.
     pub fn outline(&self) -> &[OutlineItem] {
         &self.text.info().outline
     }
 
-    /// 文档附件。
+    /// Document attachments.
     pub fn attachments(&self) -> &[AttachmentInfo] {
         self.text.attachments()
     }
 
-    /// 读取附件内容。
+    /// Read attachment content.
     pub fn attachment_bytes(&mut self, id: AttachmentId) -> Result<Vec<u8>, ReaderError> {
         Ok(self.text.attachment_bytes(id)?.to_vec())
     }
 
-    /// 页面尺寸（毫米）。
-    /// 页面尺寸（毫米）。
+    /// Page size in millimeters.
+    /// Page size in millimeters.
     ///
-    /// 只读页面信息、不加载页面内容：打开大文档时连续滚动需要一次性拿到所有
-    /// 页面尺寸，逐页加载内容会让打开耗时随页数线性增长（135 页 PDF 可达数秒）。
+    /// Read page info without loading page content: continuous scrolling needs all
+    /// page sizes up front; loading content per page makes open time linear (a 135-page PDF takes seconds).
     pub fn page_size(&mut self, index: usize) -> Result<(f64, f64), ReaderError> {
         let size = self.text.page_info(index)?.display_size();
         Ok((size.width, size.height))
     }
 
-    /// 命中测试：页面坐标（毫米，左上角原点）落在哪个字符上。
+    /// Hit test: which character contains the given page coordinate (mm, top-left origin).
     pub fn hit_test(
         &mut self,
         page: usize,
@@ -525,7 +525,7 @@ impl ReaderDocument {
         Ok(self.text.hit_test(page, Point::new(x, y))?)
     }
 
-    /// 按锚点与焦点取选择文本。
+    /// Selection text between anchor and focus.
     pub fn selection_text_between(
         &mut self,
         anchor: TextPosition,
@@ -534,7 +534,7 @@ impl ReaderDocument {
         Ok(self.text.selection_text(&Selection { anchor, focus })?)
     }
 
-    /// 选择覆盖的页面矩形（毫米）。
+    /// Page rectangles covered by the selection (mm).
     pub fn selection_rects_between(
         &mut self,
         anchor: TextPosition,
@@ -547,12 +547,12 @@ impl ReaderDocument {
             .collect())
     }
 
-    /// 读取一页的纯文本。
+    /// Read the plain text of one page.
     pub fn page_text(&mut self, index: usize) -> Result<String, ReaderError> {
         Ok(self.text.page_text(index)?)
     }
 
-    /// 跨页搜索。
+    /// Cross-page search.
     pub fn search(&mut self, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
         let query = SearchQuery {
             text: query.to_owned(),
@@ -572,7 +572,7 @@ impl ReaderDocument {
             .collect())
     }
 
-    /// 按页面字符偏移执行跨页选择。
+    /// Cross-page selection by page character offsets.
     pub fn selection_text(
         &mut self,
         start_page: usize,
@@ -589,13 +589,13 @@ impl ReaderDocument {
         Ok(self.text.selection_text(&selection)?)
     }
 
-    /// 渲染指定页。
+    /// Render the given page.
     pub fn render_page(&mut self, index: usize, dpi: f64) -> Result<RenderedPage, ReaderError> {
         let page = self.load_page(index)?;
         self.render_loaded(&page, dpi)
     }
 
-    /// 渲染指定页为缩略图，按页面尺寸计算 DPI，使长边不超过 `max_dimension`。
+    /// Render a page as a thumbnail, choosing a DPI so the longer side fits `max_dimension`.
     pub fn render_thumbnail(
         &mut self,
         index: usize,
@@ -606,9 +606,9 @@ impl ReaderDocument {
         self.render_loaded(&page, dpi)
     }
 
-    /// 页面内容树。
+    /// Page content tree.
     ///
-    /// 显示核心用它在自己的光栅器上按任意区域/DPI 渲染；页面只解析一次，之后走缓存。
+    /// The display core rasterizes arbitrary regions/DPI with it; the page is parsed once and cached.
     pub fn page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
         self.load_page(index)
     }
@@ -627,7 +627,7 @@ impl ReaderDocument {
     ) -> Result<RenderedPage, ReaderError> {
         let mut target = RasterTarget::from_size(page.display_size(), dpi)?;
         let result = self.renderer.render_page(page, &mut target);
-        // 无论成功与否都取走诊断，避免残留到下一页。
+        // Drain diagnostics regardless of success so they do not leak into the next page.
         let diagnostics = self.renderer.take_report().diagnostics;
         result?;
         self.missing_fonts = page.content.diagnostics.iter().any(|diagnostic| {
@@ -639,7 +639,7 @@ impl ReaderDocument {
         encode_png(&target, diagnostics)
     }
 
-    /// 最近一次构建页面时是否缺少字体。
+    /// Whether the last page build was missing fonts.
     pub fn has_missing_fonts(&self) -> bool {
         self.missing_fonts
     }
@@ -717,7 +717,7 @@ fn lookup_local_font(
 
     None
 }
-/// 一次阅读会话。
+/// One reading session.
 pub struct ReaderSession {
     document: Option<ReaderDocument>,
     current: usize,
@@ -739,26 +739,26 @@ impl Default for ReaderSession {
 }
 
 impl ReaderSession {
-    /// 释放已解析的页面内容（图片型文档单页可达几十 MB）。
+    /// Release parsed page content (image documents can use dozens of MB per page).
     pub fn clear_page_cache(&mut self) {
         if let Some(document) = self.document.as_mut() {
             document.clear_page_cache();
         }
     }
 
-    /// 释放渲染器缓存（图片解码结果与字体，默认上限 64 MB）。
+    /// Release renderer caches (decoded images and fonts, 64 MB cap).
     pub fn clear_render_caches(&mut self) {
         if let Some(document) = self.document.as_mut() {
             document.clear_render_caches();
         }
     }
 
-    /// 打开文档，返回页数。
+    /// Open a document and return the page count.
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, ReaderError> {
         self.open_bytes_with_password(bytes, None)
     }
 
-    /// 打开加密文档，返回页数。
+    /// Open an encrypted document and return the page count.
     pub fn open_bytes_with_password(
         &mut self,
         bytes: Vec<u8>,
@@ -772,7 +772,7 @@ impl ReaderSession {
         Ok(count)
     }
 
-    /// 用已有字体打开文档（DOCX 排版需要字体在打开前就位）。
+    /// Open a document with fonts already injected (DOCX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,
         bytes: Vec<u8>,
@@ -788,49 +788,49 @@ impl ReaderSession {
         Ok(count)
     }
 
-    /// 是否已打开文档。
+    /// Whether a document is open.
     pub fn is_open(&self) -> bool {
         self.document.is_some()
     }
 
-    /// 页数。
+    /// Page count.
     pub fn page_count(&self) -> usize {
         self.document.as_ref().map_or(0, ReaderDocument::page_count)
     }
 
-    /// 文档大纲；未打开文档时为空。
+    /// Document outline; empty when no document is open.
     pub fn outline(&self) -> &[OutlineItem] {
         self.document
             .as_ref()
             .map_or(&[], |document| document.outline())
     }
 
-    /// 文档附件；未打开文档时为空。
+    /// Document attachments; empty when no document is open.
     pub fn attachments(&self) -> &[AttachmentInfo] {
         self.document
             .as_ref()
             .map_or(&[], |document| document.attachments())
     }
 
-    /// 读取附件内容。
+    /// Read attachment content.
     pub fn attachment_bytes(&mut self, id: AttachmentId) -> Result<Vec<u8>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.attachment_bytes(id)
     }
 
-    /// 页面尺寸（毫米）。
+    /// Page size in millimeters.
     pub fn page_size(&mut self, index: usize) -> Result<(f64, f64), ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.page_size(index)
     }
 
-    /// 取页面内容树，供显示核心按区域/DPI 自行光栅化。
+    /// Get the page content tree so the display core can rasterize regions/DPI itself.
     pub fn page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.page(index)
     }
 
-    /// 一次性取出全部页面尺寸（毫米），供显示核心做连续滚动布局。
+    /// Fetch all page sizes (mm) at once for continuous-scroll layout.
     pub fn page_sizes(&mut self) -> Result<Vec<(f64, f64)>, ReaderError> {
         let count = self.page_count();
         let mut sizes = Vec::with_capacity(count);
@@ -840,7 +840,7 @@ impl ReaderSession {
         Ok(sizes)
     }
 
-    /// 命中测试：页面坐标（毫米，左上角原点）落在哪个字符上。
+    /// Hit test: which character contains the given page coordinate (mm, top-left origin).
     pub fn hit_test(
         &mut self,
         page: usize,
@@ -851,7 +851,7 @@ impl ReaderSession {
         document.hit_test(page, x, y)
     }
 
-    /// 按锚点与焦点取选择文本。
+    /// Selection text between anchor and focus.
     pub fn selection_text_between(
         &mut self,
         anchor: TextPosition,
@@ -861,7 +861,7 @@ impl ReaderSession {
         document.selection_text_between(anchor, focus)
     }
 
-    /// 选择覆盖的页面矩形（毫米）。
+    /// Page rectangles covered by the selection (mm).
     pub fn selection_rects_between(
         &mut self,
         anchor: TextPosition,
@@ -871,12 +871,12 @@ impl ReaderSession {
         document.selection_rects_between(anchor, focus)
     }
 
-    /// 当前页索引（从 0 开始）。
+    /// Current page index (0-based).
     pub fn current_page(&self) -> usize {
         self.current
     }
 
-    /// 设置当前页。
+    /// Set the current page.
     pub fn set_page(&mut self, index: usize) -> Result<(), ReaderError> {
         let count = self.page_count();
         if index >= count {
@@ -886,7 +886,7 @@ impl ReaderSession {
         Ok(())
     }
 
-    /// 下一页；已经是最后一页时返回 `false`。
+    /// Next page; returns `false` when already on the last page.
     pub fn next_page(&mut self) -> bool {
         if self.current + 1 < self.page_count() {
             self.current += 1;
@@ -896,7 +896,7 @@ impl ReaderSession {
         }
     }
 
-    /// 上一页；已经是第一页时返回 `false`。
+    /// Previous page; returns `false` when already on the first page.
     pub fn prev_page(&mut self) -> bool {
         if self.current > 0 {
             self.current -= 1;
@@ -906,13 +906,13 @@ impl ReaderSession {
         }
     }
 
-    /// 渲染当前页。
+    /// Render the current page.
     pub fn render_current(&mut self) -> Result<RenderedPage, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.render_page(self.current, self.dpi)
     }
 
-    /// 渲染指定页（与当前页同一 DPI），用于连续滚动视图。
+    /// Render a page at the current page DPI, used by continuous scrolling.
     pub fn render_page(&mut self, index: usize) -> Result<RenderedPage, ReaderError> {
         let count = self.page_count();
         if index >= count {
@@ -922,26 +922,26 @@ impl ReaderSession {
         document.render_page(index, self.dpi)
     }
 
-    /// 渲染指定页为缩略图（固定 30 DPI）。
+    /// Render a page as a thumbnail (fixed 30 DPI).
     pub fn render_thumbnail(&mut self, index: usize) -> Result<RenderedPage, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.render_thumbnail(index, self.thumbnail_options)
     }
 
-    /// 当前文档声明的字体名称。
+    /// Font names declared by the current document.
     pub fn has_missing_fonts(&self) -> bool {
         self.document
             .as_ref()
             .is_some_and(ReaderDocument::has_missing_fonts)
     }
 
-    /// 跨页搜索。
+    /// Cross-page search.
     pub fn search(&mut self, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.search(query)
     }
 
-    /// 按页面字符偏移执行跨页选择。
+    /// Cross-page selection by page character offsets.
     pub fn selection_text(
         &mut self,
         start_page: usize,
@@ -953,7 +953,7 @@ impl ReaderSession {
         document.selection_text(start_page, start_char, end_page, end_char)
     }
 
-    /// 读取一页纯文本。
+    /// Read the plain text of one page.
     pub fn page_text(&mut self, index: usize) -> Result<String, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.page_text(index)
@@ -964,14 +964,14 @@ impl ReaderSession {
         document.font_names()
     }
 
-    /// 注入本机字体。
+    /// Inject local fonts.
     pub fn set_local_fonts(&mut self, fonts: Vec<(String, Vec<u8>)>) -> Result<(), ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.set_local_fonts(fonts);
         Ok(())
     }
 
-    /// 注入本机字体（共享字节，桌面端两份文档共用同一份字体数据）。
+    /// Inject local fonts (shared bytes; the desktop reuses them across both documents).
     pub fn set_local_fonts_shared(
         &mut self,
         fonts: Vec<(String, Arc<[u8]>)>,
@@ -996,7 +996,7 @@ impl ReaderSession {
         self.set_fallback_font_shared(Arc::from(bytes))
     }
 
-    /// 设置最终兜底字体（共享字节）。
+    /// Set the final fallback font (shared bytes).
     pub fn set_fallback_font_shared(&mut self, bytes: Arc<[u8]>) -> Result<(), ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.set_fallback_font_shared(bytes);
@@ -1009,7 +1009,7 @@ impl ReaderSession {
         }
     }
 
-    /// 设置渲染 DPI。
+    /// Set the render DPI.
     pub fn set_thumbnail_options(&mut self, options: ThumbnailOptions) {
         self.thumbnail_options = options;
     }
@@ -1022,7 +1022,7 @@ impl ReaderSession {
         self.dpi = dpi;
     }
 
-    /// 当前渲染 DPI。
+    /// Current render DPI.
     pub fn dpi(&self) -> f64 {
         self.dpi
     }
@@ -1052,8 +1052,8 @@ mod tests {
         };
         assert!(provider.load(&request).expect("alias").is_some());
 
-        // 关闭系统字体解析：否则未知字体族会被系统里的通用 CJK 字体接住，
-        // 这里要单独验证「注入字体 → 系统字体 → 兜底」的最后一级。
+        // Disable system font resolution: otherwise unknown families fall back to a generic CJK font,
+        // while this test only exercises the last step of "injected -> system -> fallback".
         if let Ok(mut state) = provider.state.lock() {
             state.system = None;
         }
@@ -1075,7 +1075,7 @@ mod tests {
             Matrix, Page, PageInfo, Rect, ResourceStore, Rotation, Scene,
         };
 
-        // 1×1 的 PNG 图片，配一份无法解码的 JBIG2 蒙版。
+        // A 1x1 PNG with an undecodable JBIG2 mask.
         let mut png_bytes = Vec::new();
         {
             let mut encoder = png::Encoder::new(&mut png_bytes, 1, 1);
@@ -1133,7 +1133,7 @@ mod tests {
         assert_eq!(
             rendered.diagnostics.len(),
             1,
-            "诊断: {:?}",
+            "diagnostics: {:?}",
             rendered.diagnostics
         );
         assert_eq!(rendered.diagnostics[0].code, DiagnosticCode::Image);
@@ -1165,7 +1165,7 @@ mod tests {
         document.pages.push(page());
         document.pages.push(page());
         document.outline.push(super::OutlineItem {
-            title: "第一节".to_owned(),
+            title: "Chapter 1".to_owned(),
             destination: Destination {
                 page: 1,
                 point: Point::new(0.0, 0.0),
@@ -1180,7 +1180,7 @@ mod tests {
 
         let reader = super::ReaderDocument::open_bytes(bytes).expect("open ofd");
         assert_eq!(reader.outline().len(), 1);
-        assert_eq!(reader.outline()[0].title, "第一节");
+        assert_eq!(reader.outline()[0].title, "Chapter 1");
         assert_eq!(reader.outline()[0].destination.page, 1);
     }
 
@@ -1289,16 +1289,16 @@ mod tests {
                 .expect("pdf");
         let mut reader = super::ReaderDocument::open_bytes(bytes).expect("open pdf");
 
-        // 两个字形都从页面左上角开始，10 号字高约 2.5 毫米。
+        // Both glyphs start at the page origin; a 10pt glyph is about 2.5 mm tall.
         let start = reader
             .hit_test(0, 1.0, 1.5)
             .expect("hit")
-            .expect("第一个字形");
+            .expect("first glyph");
         assert_eq!(start.char_offset, 0);
         let end = reader
             .hit_test(0, 10.0, 1.5)
             .expect("hit")
-            .expect("第二个字形");
+            .expect("second glyph");
         assert!(end.item >= 1, "end = {end:?}");
 
         let text = reader.selection_text_between(start, end).expect("text");
