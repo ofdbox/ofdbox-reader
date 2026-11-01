@@ -98,30 +98,6 @@ wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
 
 `desktop-iced` uses `features = ["wgpu27"]`, matching iced 0.14's wgpu 27.
 
-## Screenshots
-
-Empty state:
-
-![empty](shot_empty.png)
-
-GPU rendering (Multiple.ofd page 3, zero-copy):
-
-![gpu](shot_gpu.png)
-
-Forced CPU rendering (same page, vello_cpu):
-
-![cpu](shot_cpu.png)
-
-Zoomed in 2.44× — only the visible tiles are rendered and cached:
-
-![tiles zoom](shot_tiles_zoom.png)
-
-Pages with images also go through the GPU backend (Multiple.ofd page 1 / an invoice with 3 images):
-
-![image gpu](shot_image_gpu.png)
-
-![invoice gpu](shot_invoice_gpu.png)
-
 ## Measurements (Multiple.ofd, window 1100×820, tiled)
 
 | Zoom | DPI | Visible tiles | Render time | Cached |
