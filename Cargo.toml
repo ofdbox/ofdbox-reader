@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "desktop", "mobile", "web"]
+members = ["crates/*", "desktop", "desktop-iced", "mobile", "web"]
 default-members = ["crates/ofdbox-reader-core", "crates/ofdbox-reader-ui", "crates/ofdbox-reader-cli", "desktop"]
 
 [workspace.package]
