@@ -19,7 +19,7 @@
 //! 键盘：←/PageUp 上一页，→/PageDown/Space/Enter 下一页，+/- 缩放，r 重新打开。
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use iced::keyboard;
@@ -28,7 +28,7 @@ use iced::widget::shader;
 use iced::widget::shader::Viewport;
 use iced::widget::{button, column, container, row, text, toggler, Space};
 use iced::wgpu;
-use iced::{Alignment, Element, Length, Rectangle, Subscription};
+use iced::{Alignment, Element, Length, Rectangle, Subscription, Task};
 
 use ofdbox_folio::ir::Page;
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
@@ -65,18 +65,120 @@ fn main() -> iced::Result {
         .map(|page| page.saturating_sub(1))
         .unwrap_or(0);
 
-    iced::application(move || App::new(path.clone(), start_page), update, view)
-        .title("OFDBox Reader · iced + wgpu（共享设备）")
-        .window_size((1100.0, 820.0))
-        .subscription(subscription)
-        .run()
+    iced::application(
+        move || {
+            let mut app = App::new_empty(path.clone(), start_page);
+            // 文档解析在后台线程（见 spawn_worker），UI 线程不阻塞
+            app.open_async();
+            app
+        },
+        update,
+        view,
+    )
+    .title("OFDBox Reader · iced + wgpu（共享设备）")
+    .window_size((1100.0, 820.0))
+    .subscription(subscription)
+    .run()
 }
 
 // ==================== 应用状态 ====================
 
+// ==================== 后台文档线程 ====================
+
+/// UI → 后台线程的请求。
+enum WorkerCommand {
+    Open(PathBuf),
+    LoadPage(usize),
+}
+
+/// 后台线程 → UI 的事件。
+#[derive(Debug, Clone)]
+enum WorkerEvent {
+    Opened(usize),
+    Page {
+        index: usize,
+        page: Arc<Page>,
+        size_mm: (f64, f64),
+        elapsed_ms: u128,
+    },
+    Error(String),
+}
+
+/// 起一个常驻线程持有 `ViewCore`。
+///
+/// `ViewCore` 内部的 `DocumentSource` 不是 `Send`，不能跨线程搬运，所以文档解析
+/// （读文件 / 打开 / 解析页面）全部在这个线程里做，UI 线程只收 `Arc<Page>` 去渲染。
+fn spawn_worker(
+    events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
+) -> std::sync::mpsc::Sender<WorkerCommand> {
+    let (commands, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("ofdbox-document".to_owned())
+        .spawn(move || {
+            let mut core: Option<ViewCore> = None;
+            while let Ok(command) = receiver.recv() {
+                match command {
+                    WorkerCommand::Open(path) => {
+                        let result = std::fs::read(&path)
+                            .map_err(|error| format!("读取失败：{error}"))
+                            .and_then(|bytes| {
+                                let mut opened = ViewCore::new();
+                                opened
+                                    .open_bytes(bytes)
+                                    .map_err(|error| format!("打开失败：{error}"))
+                                    .map(|count| (opened, count))
+                            });
+                        match result {
+                            Ok((opened, count)) => {
+                                core = Some(opened);
+                                if events.unbounded_send(WorkerEvent::Opened(count)).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = events.unbounded_send(WorkerEvent::Error(error));
+                            }
+                        }
+                    }
+                    WorkerCommand::LoadPage(index) => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        let started = Instant::now();
+                        match core.page(index) {
+                            Ok(page) => {
+                                let size_mm = core
+                                    .page_sizes()
+                                    .get(index)
+                                    .copied()
+                                    .unwrap_or((210.0, 297.0));
+                                let event = WorkerEvent::Page {
+                                    index,
+                                    page,
+                                    size_mm,
+                                    elapsed_ms: started.elapsed().as_millis(),
+                                };
+                                if events.unbounded_send(event).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                    "页面加载失败：{error}"
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .expect("启动文档线程失败");
+    commands
+}
+
 struct App {
     path: Option<PathBuf>,
-    core: Option<ViewCore>,
+    worker: std::sync::mpsc::Sender<WorkerCommand>,
     page: usize,
     page_count: usize,
     zoom: f64,
@@ -86,9 +188,33 @@ struct App {
     status: String,
 }
 
+/// 后台线程事件接收端。`Subscription::run` 只接受无捕获的函数指针，
+/// 所以接收端放在静态槽里，由 stream 工厂函数取走。
+static WORKER_RECEIVER: std::sync::OnceLock<
+    Mutex<Option<iced::futures::channel::mpsc::UnboundedReceiver<WorkerEvent>>>,
+> = std::sync::OnceLock::new();
+
+fn worker_event_stream() -> impl iced::futures::Stream<Item = Message> {
+    let receiver = WORKER_RECEIVER.get().and_then(|slot| {
+        slot.lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    });
+    iced::futures::stream::unfold(receiver, |receiver| async move {
+        let mut receiver = receiver?;
+        use iced::futures::StreamExt as _;
+        receiver
+            .next()
+            .await
+            .map(|event| (Message::Worker(event), Some(receiver)))
+    })
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     OpenFile,
+    /// 后台文档线程的事件。
+    Worker(WorkerEvent),
     PrevPage,
     NextPage,
     ZoomIn,
@@ -98,86 +224,63 @@ enum Message {
     Key(keyboard::Event),
 }
 
+fn file_name_of(path: &Option<PathBuf>) -> String {
+    path.as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "未打开文档".to_owned())
+}
+
 impl App {
-    fn new(path: Option<PathBuf>, start_page: usize) -> Self {
-        let mut app = Self {
+    fn new_empty(path: Option<PathBuf>, start_page: usize) -> Self {
+        let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+        let slot = WORKER_RECEIVER.get_or_init(|| Mutex::new(None));
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some(receiver);
+        }
+        let worker = spawn_worker(sender);
+        Self {
             path,
-            core: None,
+            worker,
             page: start_page,
             page_count: 0,
             zoom: 1.0,
             render_mode: RenderMode::Gpu,
             scene: None,
             scene_mm: (0.0, 0.0),
-            status: String::new(),
-        };
-        app.open();
-        app
+            status: "正在启动…".into(),
+        }
     }
 
-    fn open(&mut self) {
+    /// 让后台线程打开文档（读文件 + 解析，不阻塞 UI 线程）。
+    fn open_async(&mut self) {
         let Some(path) = self.path.clone() else {
             self.status =
                 "点击「打开文件」选择文档（支持 .ofd / .pdf / .docx；也可以拖入命令行参数）".into();
             return;
         };
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.status = format!("读取失败 {path:?}：{error}");
-                return;
-            }
-        };
-
-        let mut core = ViewCore::new();
-        match core.open_bytes(bytes) {
-            Ok(count) => {
-                self.core = Some(core);
-                self.page_count = count;
-                if self.page >= count {
-                    self.page = 0;
-                }
-                self.load_scene();
-            }
-            Err(error) => self.status = format!("打开失败：{error}"),
-        }
+        self.scene = None;
+        self.page_count = 0;
+        self.status = format!("正在打开 {}…", file_name_of(&self.path));
+        let _ = self.worker.send(WorkerCommand::Open(path));
     }
 
-    /// 把当前页读取成 `Arc<Page>`，交给 iced 的自定义 shader 原语渲染。
-    fn load_scene(&mut self) {
-        let Some(core) = self.core.as_mut() else {
-            return;
-        };
-        if self.page >= core.page_count() {
+    /// 让后台线程解析当前页（生成 Fixed IR），不阻塞 UI 线程。
+    fn load_page_async(&mut self) {
+        if self.page >= self.page_count {
             return;
         }
-
-        let started = Instant::now();
-        match core.page(self.page) {
-            Ok(page) => {
-                self.scene = Some(page);
-                self.scene_mm = core.page_sizes()[self.page];
-                let file_name = self
-                    .path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.status = format!(
-                    "{file_name} · 第 {}/{} 页 · {:.0}×{:.0} mm · 加载 {:.0} ms",
-                    self.page + 1,
-                    self.page_count,
-                    self.scene_mm.0,
-                    self.scene_mm.1,
-                    started.elapsed().as_millis()
-                );
-            }
-            Err(error) => self.status = format!("页面加载失败：{error}"),
-        }
+        self.status = format!(
+            "{} · 正在加载第 {}/{} 页…",
+            file_name_of(&self.path),
+            self.page + 1,
+            self.page_count
+        );
+        let _ = self.worker.send(WorkerCommand::LoadPage(self.page));
     }
 }
 
-fn update(app: &mut App, message: Message) {
+fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
         Message::SetGpu(gpu) => {
             app.render_mode = if gpu { RenderMode::Gpu } else { RenderMode::Cpu };
@@ -190,58 +293,97 @@ fn update(app: &mut App, message: Message) {
                 .pick_file();
             if let Some(path) = picked {
                 app.path = Some(path);
-                app.open();
+                app.open_async();
             }
         }
+        Message::Worker(event) => match event {
+            WorkerEvent::Opened(count) => {
+                app.page_count = count;
+                if app.page >= count {
+                    app.page = 0;
+                }
+                app.load_page_async();
+            }
+            WorkerEvent::Page {
+                index,
+                page,
+                size_mm,
+                elapsed_ms,
+            } => {
+                // 翻页很快时旧页结果可能晚到：直接丢弃
+                if index != app.page {
+                    return Task::none();
+                }
+                app.scene = Some(page);
+                app.scene_mm = size_mm;
+                app.status = format!(
+                    "{} · 第 {}/{} 页 · {:.0}×{:.0} mm · 解析 {} ms",
+                    file_name_of(&app.path),
+                    index + 1,
+                    app.page_count,
+                    size_mm.0,
+                    size_mm.1,
+                    elapsed_ms
+                );
+            }
+            WorkerEvent::Error(error) => app.status = error,
+        },
         Message::PrevPage => {
             if app.page > 0 {
                 app.page -= 1;
-                app.load_scene();
+                app.load_page_async();
             }
         }
         Message::NextPage => {
             if app.page + 1 < app.page_count {
                 app.page += 1;
-                app.load_scene();
+                app.load_page_async();
             }
         }
         Message::ZoomIn => {
             app.zoom = (app.zoom * 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
-            app.load_scene();
         }
         Message::ZoomOut => {
             app.zoom = (app.zoom / 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
-            app.load_scene();
         }
-        Message::Reload => app.open(),
-        Message::Key(event) => {
-            use keyboard::key::Named;
-            if let keyboard::Event::KeyPressed { key, .. } = event {
-                match key.as_ref() {
-                    keyboard::Key::Named(Named::ArrowLeft | Named::PageUp) => {
-                        update(app, Message::PrevPage)
-                    }
-                    keyboard::Key::Named(
-                        Named::ArrowRight | Named::PageDown | Named::Space | Named::Enter,
-                    ) => update(app, Message::NextPage),
-                    keyboard::Key::Character(character) if matches!(character, "+" | "=") => {
-                        update(app, Message::ZoomIn)
-                    }
-                    keyboard::Key::Character(character) if character == "-" => {
-                        update(app, Message::ZoomOut)
-                    }
-                    keyboard::Key::Character(character) if character == "r" => {
-                        update(app, Message::Reload)
-                    }
-                    _ => {}
-                }
+        Message::Reload => {
+            app.open_async();
+        }
+        Message::Key(event) => return handle_key(app, event),
+    }
+    Task::none()
+}
+
+fn handle_key(app: &mut App, event: keyboard::Event) -> Task<Message> {
+    use keyboard::key::Named;
+    if let keyboard::Event::KeyPressed { key, .. } = event {
+        match key.as_ref() {
+            keyboard::Key::Named(Named::ArrowLeft | Named::PageUp) => {
+                return update(app, Message::PrevPage);
             }
+            keyboard::Key::Named(
+                Named::ArrowRight | Named::PageDown | Named::Space | Named::Enter,
+            ) => return update(app, Message::NextPage),
+            keyboard::Key::Character(character) if matches!(character, "+" | "=") => {
+                return update(app, Message::ZoomIn);
+            }
+            keyboard::Key::Character(character) if character == "-" => {
+                return update(app, Message::ZoomOut);
+            }
+            keyboard::Key::Character(character) if character == "r" => {
+                return update(app, Message::Reload);
+            }
+            _ => {}
         }
     }
+    Task::none()
 }
 
 fn subscription(_app: &App) -> Subscription<Message> {
-    keyboard::listen().map(Message::Key)
+    Subscription::batch([
+        keyboard::listen().map(Message::Key),
+        Subscription::run(worker_event_stream),
+    ])
 }
 
 fn view(app: &App) -> Element<'_, Message> {
@@ -260,12 +402,7 @@ fn view(app: &App) -> Element<'_, Message> {
             .into(),
     };
 
-    let file_name = app
-        .path
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "未打开文档".to_owned());
+    let file_name = file_name_of(&app.path);
 
     let toolbar = row![
         button(text("打开文件").size(14))
@@ -588,11 +725,13 @@ impl PagePipeline {
         let widget_width = (bounds.width * scale).max(1.0);
         let widget_height = (bounds.height * scale).max(1.0);
 
-        // 按控件大小选择一个能让整页放得下的 DPI，再乘缩放系数
+        // 按控件大小选择一个能让整页放得下的 DPI，再乘缩放系数。
+        // 量化到 16 DPI 的桶：拖动窗口改变大小时不会每帧都重渲染整页。
         let fit_dpi = (widget_width * 25.4 / width_mm as f32)
             .min(widget_height * 25.4 / height_mm as f32)
             * zoom as f32;
-        let dpi = f64::from(fit_dpi.clamp(16.0, 400.0));
+        let quantized_dpi = (fit_dpi / 16.0).floor() * 16.0;
+        let dpi = f64::from(quantized_dpi.clamp(32.0, 400.0));
         let (texture_width, texture_height) = page_device_size(page_mm, dpi);
 
         // 1:1 像素映射：纹理像素 / 控件物理像素
