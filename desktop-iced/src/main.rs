@@ -18,6 +18,7 @@
 //!
 //! Keyboard: Left/PageUp previous page, Right/PageDown/Space/Enter next page, +/- zoom, r reopen.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -33,7 +34,10 @@ use iced::{Alignment, Element, Length, Rectangle, Subscription, Task};
 use ofdbox_folio::ir::Page;
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
 use ofdbox_reader_view::raster::wgpu::scene_supported_with;
-use ofdbox_reader_view::{CpuRasterizer, ViewCore, dpi_bucket, page_device_size};
+use ofdbox_reader_view::{
+    CpuRasterizer, Rasterizer, TILE_PX, TileKey, TileView, ViewCore, dpi_bucket, page_device_size,
+    tile_range, tile_size,
+};
 
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 4.0;
@@ -391,6 +395,7 @@ fn view(app: &App) -> Element<'_, Message> {
     let stage: Element<'_, Message> = match &app.scene {
         Some(page) => shader(PageScene {
             page: Arc::clone(page),
+            page_index: app.page,
             page_mm: app.scene_mm,
             zoom: app.zoom,
             render_mode: app.render_mode,
@@ -451,6 +456,7 @@ fn view(app: &App) -> Element<'_, Message> {
 
 struct PageScene {
     page: Arc<Page>,
+    page_index: usize,
     page_mm: (f64, f64),
     zoom: f64,
     render_mode: RenderMode,
@@ -468,6 +474,7 @@ impl shader::Program<Message> for PageScene {
     ) -> Self::Primitive {
         PagePrimitive {
             page: Arc::clone(&self.page),
+            page_index: self.page_index,
             page_mm: self.page_mm,
             zoom: self.zoom,
             render_mode: self.render_mode,
@@ -478,6 +485,7 @@ impl shader::Program<Message> for PageScene {
 #[derive(Debug)]
 struct PagePrimitive {
     page: Arc<Page>,
+    page_index: usize,
     page_mm: (f64, f64),
     zoom: f64,
     render_mode: RenderMode,
@@ -494,10 +502,11 @@ impl shader::Primitive for PagePrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        pipeline.prepare_page(
+        pipeline.prepare_frame(
             device,
             queue,
             &self.page,
+            self.page_index,
             self.page_mm,
             self.zoom,
             self.render_mode,
@@ -513,70 +522,44 @@ impl shader::Primitive for PagePrimitive {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        let Some(bind_group) = pipeline.bind_group.as_ref() else {
-            return;
-        };
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("page.blit"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        pass.set_viewport(
-            clip_bounds.x as f32,
-            clip_bounds.y as f32,
-            clip_bounds.width as f32,
-            clip_bounds.height as f32,
-            0.0,
-            1.0,
-        );
-        pass.set_scissor_rect(
-            clip_bounds.x,
-            clip_bounds.y,
-            clip_bounds.width,
-            clip_bounds.height,
-        );
-        pass.set_pipeline(&pipeline.blit);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.draw(0..6, 0..1);
+        pipeline.draw(encoder, target, clip_bounds);
     }
 }
 
-// ==================== wgpu pipeline ====================
+// ==================== tile pipeline ====================
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct CacheKey {
-    /// Page identity (`Arc::as_ptr`).
-    page: usize,
-    dpi: u32,
-    width: u32,
-    height: u32,
-    /// 0 = GPU, 1 = CPU; used to re-render when the backend is switched.
-    render_mode: u8,
+/// Budget for cached tile textures (RGBA bytes + per-tile overhead).
+const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+
+/// A tile texture and everything needed to draw it.
+struct TileEntry {
+    bind_group: wgpu::BindGroup,
+    /// NDC rect of this tile: [left, top, right, bottom].
+    uniform: wgpu::Buffer,
+    bytes: usize,
+    last_used: u64,
+    /// Keeps the underlying texture alive (GPU backend target or CPU upload).
+    _keepalive: TileKeepalive,
+}
+
+enum TileKeepalive {
+    Gpu(WgpuTarget),
+    Cpu(wgpu::Texture),
 }
 
 struct PagePipeline {
     blit: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
-    globals: wgpu::Buffer,
-    bind_group: Option<wgpu::BindGroup>,
-    texture_size: (u32, u32),
-    cached: Option<CacheKey>,
-    /// wgpu context shared with iced (wgpu 27).
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
+    tiles: HashMap<TileKey, TileEntry>,
+    bytes: usize,
+    frame: u64,
+    /// Tiles to draw this frame, in draw order.
+    draw_list: Vec<TileKey>,
+    /// (page pointer, page index, DPI bucket, render mode) the cached tiles belong to.
+    identity: Option<(usize, u32, u32, u8)>,
 }
 
 impl shader::Pipeline for PagePipeline {
@@ -632,13 +615,6 @@ impl shader::Pipeline for PagePipeline {
             ..Default::default()
         });
 
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("page.blit.globals"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("page.blit.pipeline_layout"),
             bind_group_layouts: &[&bind_group_layout],
@@ -686,31 +662,37 @@ impl shader::Pipeline for PagePipeline {
             blit,
             bind_group_layout,
             sampler,
-            globals,
-            bind_group: None,
-            texture_size: (0, 0),
-            cached: None,
             context: None,
             backend: None,
+            tiles: HashMap::new(),
+            bytes: 0,
+            frame: 0,
+            draw_list: Vec::new(),
+            identity: None,
         }
     }
 }
 
 impl PagePipeline {
-    fn write_globals(&self, queue: &wgpu::Queue, scale_x: f32, scale_y: f32) {
-        queue.write_buffer(
-            &self.globals,
-            0,
-            bytemuck::cast_slice(&[scale_x, scale_y, 0.0_f32, 0.0]),
-        );
+    fn ensure_backend(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
+        if self.context.is_none() {
+            let context = Arc::new(WgpuContext::from_device_queue(
+                device.clone(),
+                queue.clone(),
+            ));
+            self.backend = WgpuBackend::from_shared(Arc::clone(&context)).ok();
+            self.context = Some(context);
+        }
+        self.backend.is_some()
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn prepare_page(
+    fn prepare_frame(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         page: &Arc<Page>,
+        page_index: usize,
         page_mm: (f64, f64),
         zoom: f64,
         render_mode: RenderMode,
@@ -719,78 +701,255 @@ impl PagePipeline {
     ) {
         let (width_mm, height_mm) = page_mm;
         if !(width_mm > 0.0 && height_mm > 0.0) {
+            self.draw_list.clear();
             return;
         }
 
-        let scale = viewport.scale_factor();
-        let widget_width = (bounds.width * scale).max(1.0);
-        let widget_height = (bounds.height * scale).max(1.0);
+        let scale_factor = viewport.scale_factor();
+        let widget_width = (bounds.width * scale_factor).max(1.0);
+        let widget_height = (bounds.height * scale_factor).max(1.0);
 
-        // Pick a DPI that fits the whole page into the widget, then apply the zoom factor.
-        // Quantize to 16-DPI buckets so resizing the window does not re-render every frame.
-        let fit_dpi = (widget_width * 25.4 / width_mm as f32)
-            .min(widget_height * 25.4 / height_mm as f32)
-            * zoom as f32;
-        let quantized_dpi = (fit_dpi / 16.0).floor() * 16.0;
-        let dpi = f64::from(quantized_dpi.clamp(32.0, 400.0));
-        let (texture_width, texture_height) = page_device_size(page_mm, dpi);
+        // DPI at zoom 1 that fits the page, then quantized to a 16-DPI bucket for stability.
+        // The display scale is computed separately, so quantization never shrinks the page on screen.
+        let px_per_mm = (widget_width / width_mm as f32).min(widget_height / height_mm as f32);
+        let display_width = width_mm as f32 * px_per_mm * zoom as f32;
+        let base_fit = px_per_mm * 25.4 * zoom as f32;
+        let base_dpi = (base_fit / 16.0).floor() * 16.0;
+        let dpi_value = base_dpi.clamp(32.0, 400.0);
+        let dpi_bucket_value = dpi_bucket(f64::from(dpi_value));
+        let dpi = f64::from(dpi_bucket_value);
 
-        // 1:1 pixel mapping: texture pixels / widget physical pixels
-        self.write_globals(
-            queue,
-            texture_width as f32 / widget_width,
-            texture_height as f32 / widget_height,
-        );
+        let (page_width, page_height) = page_device_size(page_mm, dpi);
+        if page_width == 0 || page_height == 0 {
+            self.draw_list.clear();
+            return;
+        }
 
-        let key = CacheKey {
-            page: Arc::as_ptr(page) as usize,
-            dpi: dpi_bucket(dpi),
-            width: texture_width,
-            height: texture_height,
-            render_mode: match render_mode {
+        // Screen pixels per texture pixel, and the centered page offset in screen pixels.
+        let display_scale = display_width / page_width as f32;
+        let offset_x = (widget_width - page_width as f32 * display_scale) * 0.5;
+        let offset_y = (widget_height - page_height as f32 * display_scale) * 0.5;
+
+        // Visible region in page device pixels (center-cropped when zoomed in).
+        let visible_width = ((widget_width / display_scale).ceil() as u32).min(page_width);
+        let visible_height = ((widget_height / display_scale).ceil() as u32).min(page_height);
+        let x0 = (page_width - visible_width) / 2;
+        let y0 = (page_height - visible_height) / 2;
+
+        let Some((col0, col1, row0, row1)) = tile_range(
+            (page_width, page_height),
+            (x0, y0, x0 + visible_width, y0 + visible_height),
+        ) else {
+            self.draw_list.clear();
+            return;
+        };
+
+        let identity = (
+            Arc::as_ptr(page) as usize,
+            page_index as u32,
+            dpi_bucket_value,
+            match render_mode {
                 RenderMode::Gpu => 0,
                 RenderMode::Cpu => 1,
             },
-        };
-        if self.cached == Some(key) && self.bind_group.is_some() {
+        );
+        if self.identity != Some(identity) {
+            self.tiles.clear();
+            self.bytes = 0;
+            self.identity = Some(identity);
+        }
+
+        if !self.ensure_backend(device, queue) {
+            self.draw_list.clear();
             return;
         }
 
+        self.frame += 1;
         let started = Instant::now();
-        let mut backend_label = match render_mode {
-            RenderMode::Gpu => "GPU (zero-copy)",
-            RenderMode::Cpu => "CPU (manual)",
-        };
-        let view = match render_mode {
-            RenderMode::Cpu => match self.render_cpu(device, queue, page, dpi) {
-                Some(view) => view,
-                None => {
-                    eprintln!("CPU render failed");
-                    return;
-                }
-            },
-            RenderMode::Gpu => match self.render_gpu(device, queue, page, dpi, texture_width, texture_height) {
-                Some(view) => view,
-                None => {
-                    backend_label = "CPU fallback";
-                    match self.render_cpu(device, queue, page, dpi) {
-                        Some(view) => view,
-                        None => {
-                            eprintln!("page render failed: neither wgpu nor CPU produced output");
-                            return;
+        let mut draw_list = Vec::new();
+        let mut rendered = 0usize;
+
+        for row in row0..=row1 {
+            for col in col0..=col1 {
+                let key = TileKey::new(page_index, dpi_bucket_value, col, row);
+                let size = tile_size((page_width, page_height), col, row);
+                let origin = (col * TILE_PX, row * TILE_PX);
+
+                if !self.tiles.contains_key(&key) {
+                    let ok = match render_mode {
+                        RenderMode::Cpu => {
+                            self.render_tile_cpu(device, queue, page, key, size, dpi, origin)
                         }
+                        RenderMode::Gpu => {
+                            self.render_tile_gpu(device, queue, page, key, size, dpi, origin)
+                                || self.render_tile_cpu(device, queue, page, key, size, dpi, origin)
+                        }
+                    };
+                    if !ok {
+                        continue;
                     }
+                    rendered += 1;
                 }
-            },
+
+                // NDC rect of the tile: [left, top, right, bottom].
+                let left = (2.0 * (offset_x + origin.0 as f32 * display_scale) / widget_width) - 1.0;
+                let right = (2.0
+                    * (offset_x + (origin.0 + size.0) as f32 * display_scale)
+                    / widget_width)
+                    - 1.0;
+                let top = 1.0
+                    - (2.0 * (offset_y + origin.1 as f32 * display_scale) / widget_height);
+                let bottom = 1.0
+                    - (2.0
+                        * (offset_y + (origin.1 + size.1) as f32 * display_scale)
+                        / widget_height);
+
+                if let Some(entry) = self.tiles.get_mut(&key) {
+                    entry.last_used = self.frame;
+                    queue.write_buffer(
+                        &entry.uniform,
+                        0,
+                        bytemuck::cast_slice(&[left, top, right, bottom]),
+                    );
+                }
+                draw_list.push(key);
+            }
+        }
+
+        self.draw_list = draw_list;
+        self.evict();
+
+        if rendered > 0 {
+            eprintln!(
+                "tiles: rendered {rendered}, visible {}, cached {} ({:.1} MB), {:.0} ms, {dpi_bucket_value} DPI",
+                self.draw_list.len(),
+                self.tiles.len(),
+                self.bytes as f64 / (1024.0 * 1024.0),
+                started.elapsed().as_millis()
+            );
+        }
+    }
+
+    /// Render one tile with folio's wgpu backend (shared device, no readback).
+    #[allow(clippy::too_many_arguments)]
+    fn render_tile_gpu(
+        &mut self,
+        device: &wgpu::Device,
+        _queue: &wgpu::Queue,
+        page: &Arc<Page>,
+        key: TileKey,
+        size: (u32, u32),
+        dpi: f64,
+        origin: (u32, u32),
+    ) -> bool {
+        let Some(context) = self.context.as_ref() else {
+            return false;
+        };
+        let Some(backend) = self.backend.as_ref() else {
+            return false;
+        };
+        if !scene_supported_with(&page.content, &backend.capabilities()) {
+            return false;
+        }
+        let Ok(target) = WgpuTarget::from_pixels(context, size.0, size.1, dpi) else {
+            return false;
+        };
+        if backend
+            .render_region(
+                &page.content,
+                &target,
+                (f64::from(origin.0), f64::from(origin.1)),
+            )
+            .is_err()
+        {
+            return false;
+        }
+        let view = target.texture().create_view(&wgpu::TextureViewDescriptor::default());
+        self.insert_tile(device, key, size, view, TileKeepalive::Gpu(target))
+    }
+
+    /// Render one tile with vello_cpu, then upload it as a texture.
+    #[allow(clippy::too_many_arguments)]
+    fn render_tile_cpu(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        page: &Arc<Page>,
+        key: TileKey,
+        size: (u32, u32),
+        dpi: f64,
+        origin: (u32, u32),
+    ) -> bool {
+        let mut cpu = CpuRasterizer::new();
+        let view = TileView {
+            key,
+            size_px: size,
+            origin_px: (f64::from(origin.0), f64::from(origin.1)),
+            dpi,
+        };
+        let Ok(image) = cpu.rasterize(page, &view) else {
+            return false;
         };
 
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("page.tile.cpu"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.0 * 4),
+                rows_per_image: Some(size.1),
+            },
+            wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.insert_tile(device, key, size, view, TileKeepalive::Cpu(texture))
+    }
+
+    fn insert_tile(
+        &mut self,
+        device: &wgpu::Device,
+        key: TileKey,
+        size: (u32, u32),
+        view: wgpu::TextureView,
+        keepalive: TileKeepalive,
+    ) -> bool {
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("page.tile.rect"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("page.blit.bind_group"),
+            label: Some("page.tile.bind_group"),
             layout: &self.bind_group_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.globals.as_entire_binding(),
+                    resource: uniform.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -803,97 +962,89 @@ impl PagePipeline {
             ],
         });
 
-        self.bind_group = Some(bind_group);
-        self.texture_size = (texture_width, texture_height);
-        self.cached = Some(key);
-
-        eprintln!(
-            "render page: {backend_label} · {texture_width}×{texture_height} · {dpi:.0} DPI · {:.0} ms (no readback)",
-            started.elapsed().as_millis()
-        );
-    }
-
-    /// Render into a texture with folio's wgpu backend (shares iced's device/queue, no readback).
-    fn render_gpu(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        page: &Arc<Page>,
-        dpi: f64,
-        texture_width: u32,
-        texture_height: u32,
-    ) -> Option<wgpu::TextureView> {
-        if self.context.is_none() {
-            let context = Arc::new(WgpuContext::from_device_queue(
-                device.clone(),
-                queue.clone(),
-            ));
-            self.backend = WgpuBackend::from_shared(Arc::clone(&context)).ok();
-            self.context = Some(context);
-        }
-
-        let context = self.context.as_ref()?;
-        let backend = self.backend.as_ref()?;
-
-        // Check the real capabilities declared by the backend: images are supported; radial gradients
-        // and non-solid text/stroke paints still degrade.
-        if !scene_supported_with(&page.content, &backend.capabilities()) {
-            return None;
-        }
-
-        let target = WgpuTarget::from_pixels(context, texture_width, texture_height, dpi).ok()?;
-        backend
-            .render_region(&page.content, &target, (0.0, 0.0))
-            .ok()?;
-        Some(target.texture().create_view(&wgpu::TextureViewDescriptor::default()))
-    }
-
-    /// Pages the wgpu backend cannot handle fall back to vello_cpu, then get uploaded as a texture.
-    fn render_cpu(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        page: &Arc<Page>,
-        dpi: f64,
-    ) -> Option<wgpu::TextureView> {
-        let mut cpu = CpuRasterizer::new();
-        let image = cpu.rasterize_page(page, dpi).ok()?;
-
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("page.cpu"),
-            size: wgpu::Extent3d {
-                width: image.width,
-                height: image.height,
-                depth_or_array_layers: 1,
+        let bytes = size.0 as usize * size.1 as usize * 4 + 256;
+        self.tiles.insert(
+            key,
+            TileEntry {
+                bind_group,
+                uniform,
+                bytes,
+                last_used: self.frame,
+                _keepalive: keepalive,
             },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+        );
+        self.bytes += bytes;
+        true
+    }
+
+    /// Drop least-recently-used tiles that are not visible in this frame.
+    fn evict(&mut self) {
+        if self.bytes <= TILE_BUDGET_BYTES {
+            return;
+        }
+        let mut keys: Vec<TileKey> = self.tiles.keys().copied().collect();
+        keys.sort_by_key(|key| self.tiles.get(key).map(|entry| entry.last_used).unwrap_or(0));
+        for key in keys {
+            if self.bytes <= TILE_BUDGET_BYTES {
+                break;
+            }
+            if self.draw_list.contains(&key) {
+                continue;
+            }
+            if let Some(entry) = self.tiles.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+        }
+    }
+
+    fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        clip_bounds: &Rectangle<u32>,
+    ) {
+        if self.draw_list.is_empty() {
+            return;
+        }
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("page.tiles"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
         });
 
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &image.data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(image.width * 4),
-                rows_per_image: Some(image.height),
-            },
-            wgpu::Extent3d {
-                width: image.width,
-                height: image.height,
-                depth_or_array_layers: 1,
-            },
+        pass.set_viewport(
+            clip_bounds.x as f32,
+            clip_bounds.y as f32,
+            clip_bounds.width as f32,
+            clip_bounds.height as f32,
+            0.0,
+            1.0,
         );
+        pass.set_scissor_rect(
+            clip_bounds.x,
+            clip_bounds.y,
+            clip_bounds.width,
+            clip_bounds.height,
+        );
+        pass.set_pipeline(&self.blit);
 
-        Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+        for key in &self.draw_list {
+            let Some(entry) = self.tiles.get(key) else {
+                continue;
+            };
+            pass.set_bind_group(0, &entry.bind_group, &[]);
+            pass.draw(0..6, 0..1);
+        }
     }
 }

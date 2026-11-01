@@ -45,19 +45,27 @@ Still executed on the UI thread:
 Page texture DPI is **quantized to 16-DPI buckets**, so resizing the window does not re-render the
 page on every frame.
 
-## Render pipeline (zero-copy)
+## Render pipeline (zero-copy, tiled)
 
 ```text
 iced's wgpu 27 device/queue
   └─ WgpuContext::from_device_queue(iced_device, iced_queue)   ← shares iced's device
        └─ WgpuBackend::render_region                            ← folio's wgpu compute backend
-            └─ WgpuTarget texture (Rgba8Unorm, page result)
-                 └─ iced custom shader primitive: fullscreen quad samples it into iced's target
+            └─ WgpuTarget texture per tile (Rgba8Unorm)
+                 └─ iced custom shader primitive: one quad per visible tile, positioned by NDC
 ```
 
 - No CPU readback anywhere (`read_rgba` is not used);
-- the page texture is rebuilt only on page change / zoom / window resize / backend switch;
-- every frame is a single textured quad.
+- the page is cut into 512×512 tiles (`TILE_PX` from `ofdbox-reader-view`), keyed by
+  `TileKey(page, dpi_bucket, col, row)`, same scheme as the web/desktop readers;
+- only tiles intersecting the visible region are rendered; textures are cached in an LRU
+  (96 MB budget) and only the visible ones are drawn;
+- tile textures are rebuilt on page change / DPI bucket change / backend switch;
+- the display scale is computed separately from the render DPI, so DPI quantization never
+  shrinks the page on screen.
+
+Tile work happening in a single `prepare`: at zoom 1 a typical A4 page needs 4 tiles (~19 ms);
+zooming in re-renders only the visible tiles instead of the whole page.
 
 ## When does it fall back to CPU?
 
@@ -104,32 +112,44 @@ Forced CPU rendering (same page, vello_cpu):
 
 ![cpu](shot_cpu.png)
 
+Zoomed in 2.44× — only the visible tiles are rendered and cached:
+
+![tiles zoom](shot_tiles_zoom.png)
+
 Pages with images also go through the GPU backend (Multiple.ofd page 1 / an invoice with 3 images):
 
 ![image gpu](shot_image_gpu.png)
 
 ![invoice gpu](shot_invoice_gpu.png)
 
-## Measurements (Multiple.ofd / invoice, window 1100×820)
+## Measurements (Multiple.ofd, window 1100×820, tiled)
 
-| Page | Backend | Size | Time |
-|---|---|---|---|
-| Multiple page 3 | GPU (zero-copy) | 778×1100 @94 DPI | **12–24 ms** |
-| Multiple page 3 | CPU (vello_cpu) | 778×1100 @94 DPI | **50–56 ms** |
-| Multiple page 1 (has an image) | GPU (zero-copy) | 778×1100 @94 DPI | ~70 ms |
-| invoice with 3 images | GPU (zero-copy) | 1626×1084 @196 DPI | ~385 ms |
+| Zoom | DPI | Visible tiles | Render time | Cached |
+|---|---|---|---|---|
+| 1.0 | 80 | 4 | 19 ms | 2.4 MB |
+| 1.25 | 112 | 6 | 61 ms | 4.6 MB |
+| 1.56 | 144 | 9 | 54 ms | 7.0 MB |
+| 1.95 | 176 | 12 | 63 ms | 11.4 MB |
+| 2.44 | 224 | 12 | 59 ms | 10.9 MB |
 
-> The first GPU render includes shader compilation (~1 s); afterwards the driver cache applies.
-> Numbers come from a `dev` profile. The earlier 2–3 s figures measured through
-> `WgpuRasterizer::rasterize` were dominated by **CPU readback**, not rendering — with zero-copy,
-> GPU is roughly 3× faster than the CPU backend.
+At zoom 2.44 the whole page would need ~24 tiles; only the 12 visible ones are rendered, so
+roughly half the work (and half the texture memory) compared with full-page rendering.
+Per-tile overhead is still noticeable (~5 ms/tile, mostly one submit/wait per tile), so a
+single band render for the visible region would be the next optimization.
+
+Earlier whole-page numbers for reference: page 3 at 94 DPI took 12–24 ms (GPU) vs 50–56 ms (CPU).
+
+> First GPU render includes shader compilation (~1 s); afterwards the driver cache applies.
+> The earlier 2–3 s figures measured through `WgpuRasterizer::rasterize` were dominated by
+> **CPU readback**, not rendering — with zero-copy, GPU is roughly 3× faster than the CPU backend.
 
 ## Takeaways
 
 1. End-to-end path works: open (button or CLI) → folio wgpu backend sharing iced's device →
-   custom shader primitive blits the texture, no readback;
+   tiled render → custom shader primitive blits the tiles, no readback;
 2. wgpu version mismatch is solved (folio `gpu27` + reader-view `wgpu27`);
 3. zero-copy GPU rendering is ~3× faster than vello_cpu; pages with images also use the GPU;
-4. document parsing runs on a background thread; page rendering is still on the UI thread
-   (12–24 ms warm) — good enough for page-at-a-time rendering, but tiling is the next step;
-5. Next: tile queue + scrolling/zooming (port the `web_tiles` approach to textures), then a full UI.
+4. document parsing runs on a background thread; rendering is tiled (visible tiles only, LRU
+   texture cache) — panning/scrolling still needs an off-screen tile scheduler;
+5. Next: single band render for the visible region (to cut the per-tile submit overhead), then
+   scrolling with a tile queue (port the `web_tiles` LIFO scheduler), then a full UI.

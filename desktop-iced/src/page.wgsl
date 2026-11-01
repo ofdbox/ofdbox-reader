@@ -1,10 +1,11 @@
-// Blit the page texture (Rgba8Unorm) produced by folio's wgpu backend into iced's target texture.
+// Blit one page tile from folio's wgpu backend into iced's target texture.
 //
-// The vertex shader builds a fullscreen quad from `vertex_index` and scales it by the uniform
-// `texture pixels / widget physical pixels` so the mapping stays 1:1.
+// Each tile is a quad positioned by a per-tile NDC rect written from the host;
+// tile textures are sampled 1:1, no CPU readback.
 
 struct Globals {
-    scale: vec4<f32>,
+    /// NDC rect of the tile: (left, top, right, bottom).
+    rect: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -23,17 +24,8 @@ struct VertexOutput {
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
-    // Two triangles covering the whole clip area (NDC: y points up)
-    var positions = array<vec2<f32>, 6>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(1.0, -1.0),
-        vec2<f32>(1.0, 1.0),
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(1.0, 1.0),
-        vec2<f32>(-1.0, 1.0),
-    );
-    // Matches the positions above (UV: v = 0 is the top of the texture)
-    var uvs = array<vec2<f32>, 6>(
+    // Quad corners in [0, 1] with y pointing down (texture space).
+    var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 1.0),
         vec2<f32>(1.0, 1.0),
         vec2<f32>(1.0, 0.0),
@@ -41,10 +33,11 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
         vec2<f32>(1.0, 0.0),
         vec2<f32>(0.0, 0.0),
     );
+    let corner = corners[index];
 
     var output: VertexOutput;
-    output.position = vec4<f32>(positions[index] * globals.scale.xy, 0.0, 1.0);
-    output.uv = uvs[index];
+    output.position = vec4<f32>(mix(globals.rect.xy, globals.rect.zw, corner), 0.0, 1.0);
+    output.uv = corner;
     return output;
 }
 
