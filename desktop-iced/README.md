@@ -7,32 +7,36 @@ The existing `desktop` crate (Dioxus/wry) is left untouched; this is the native 
 
 ## Status
 
-Feature parity with the Dioxus desktop is in progress. Implemented so far:
+Feature parity with the Dioxus desktop is complete for the main reader flows:
 
 | Feature | Notes |
 |---|---|
-| Open document | `Open file` button or CLI argument (`.ofd` / `.pdf` / `.docx` / `.md`) |
+| Open document | `Open` button, CLI argument, or recent list (`.ofd` / `.pdf` / `.docx` / `.md`) |
+| Recent documents | sidebar tab, persisted to `%APPDATA%/ofdbox-reader/recent.txt`, clear button |
 | Page navigation | previous/next, page indicator, Home/End |
 | Zoom modes | 1:1, fit width, fit height, fit page, free zoom (±) |
 | Continuous scrolling | stacked pages with gap, wheel scrolling, page jump |
 | Tiled rendering | only visible tiles are rendered; textures cached (96 MB LRU) |
 | Thumbnails sidebar | generated on the document thread, click to jump |
-| Outline sidebar | outline tree with indented titles |
-| Attachments sidebar | list + save to disk |
+| Outline sidebar | outline tree with indented titles, click to jump |
+| Attachments sidebar | list, open in the default application, save to disk |
 | Search + highlights | query on the document thread, results list, yellow highlight quads on the page |
+| Text selection + copy | drag to select, blue highlight quads, floating card with copy (Ctrl+C) |
 | Password dialog | encrypted documents prompt for the password (retry on wrong password) |
 | Font loading dialog | shown when the document reports missing fonts; pick `.ttf`/`.otf`/`.ttc` files, re-renders |
 | Settings dialog | scene compaction level (off / safe / balanced / aggressive) |
 | Render backend toggle | GPU (folio wgpu) ↔ CPU (vello_cpu), per-page fallback to CPU |
 | Theme | dark / light |
-| Status bar | file, page, zoom, mode, page size, DPI, backend, compaction, parse time |
+| Status bar | file, page, zoom, mode, page size, DPI, backend, compaction, parse time, selection |
 
-Pending: text selection/copy, attachment viewing (open in external app), recent files / drag & drop,
-thumbnail virtualization for very long documents, prefetching and off-thread tile rendering.
+Not ported on purpose: the Dioxus floating panel's diagnostics/cross-page selection debug
+sections and the Dioxus-specific web tile protocol. Thumbnail virtualization, prefetching and
+off-thread tile rendering are performance follow-ups, not missing features.
 
 Note: the OFD text layer produced by the converter stores one character per text item, so
 multi-character search only matches inside a single item for those documents. The Dioxus version
 behaves the same; fixing it belongs to the document front end (folio), not to this UI.
+Selection text is normalized (per-glyph lines are joined) before preview and copy.
 
 ## Architecture
 
@@ -42,9 +46,10 @@ UI thread (iced)                                  document thread
     ├─ plan.rs      layout + tile placements           ├─ open (with password)
     ├─ page_view.rs iced shader primitive              ├─ page parsing  -> Arc<Scene>
     │    ├─ folio WgpuBackend::render_region           ├─ outline / attachments
-    │    └─ overlay pipeline (search/selection)        ├─ thumbnails (CPU raster)
-    └─ worker.rs commands ───────────────────────────▶ ├─ search + highlight rects
-                   ◀──────────────────── WorkerEvent   └─ fonts / compaction / save
+    │    ├─ overlay pipeline (search/selection)        ├─ thumbnails (CPU raster)
+    │    └─ pointer events -> page millimetres         ├─ search + highlight rects
+    └─ worker.rs commands ───────────────────────────▶ ├─ hit test / selection
+                   ◀──────────────────── WorkerEvent   └─ fonts / compaction / open attachment
 ```
 
 - The UI thread keeps a plain-data mirror of the view parameters (page sizes, zoom, mode,
@@ -56,6 +61,8 @@ UI thread (iced)                                  document thread
 - Highlight rectangles come from `ViewCore::search_with_highlights` (page millimetres) and are
   converted to NDC quads on the UI thread, then drawn by a small overlay pipeline on top of the
   tiles.
+- Pointer events from the shader widget are converted to page millimetres inside `PageScene`;
+  the worker turns them into `TextPosition`s (`hit_test`) and selection text/rects.
 
 ## Run
 
@@ -65,6 +72,7 @@ cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd
 # developer/test flags:
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --search 国 --tab search
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
+cargo run -p ofdbox-reader-desktop-iced -- --tab recent
 ```
 
 ## Keyboard shortcuts
@@ -80,17 +88,17 @@ cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
 | `p` | fit page |
 | `c` | toggle continuous scrolling |
 | `o` | open file dialog |
+| `Ctrl+C` | copy the selected text |
 | `Esc` | close password dialog |
 
 ## Measurements
 
-Window 1200×860, `dev` profile, Multiple.ofd:
+Window 1200×860, `dev` profile:
 
 | Action | Result |
 |---|---|
-| First page, 12 visible tiles @217 DPI | 24 ms (GPU) |
+| First page, 12 visible tiles @217 DPI (Multiple.ofd) | 24 ms (GPU) |
 | Scroll one viewport | 4 new tiles, 14 ms (12 tiles reused from cache) |
 | Whole page, CPU backend | 159 ms for the same 12 tiles |
 | Search `国` on the newspaper (8 pages) | 407 highlight rects on page 1, drawn as overlay quads |
-
-Wheel deltas are converted to 48 px scroll steps; scrolling is clamped to the document layout.
+| Drag-select 4 characters + Ctrl+C | selection painted, clipboard contains `近平发表` |

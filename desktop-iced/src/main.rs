@@ -24,10 +24,10 @@ use iced::window;
 use iced::{Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
 
 use ofdbox_folio::ir::{CompactLevel, Scene};
-use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo};
+use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition};
 use ofdbox_reader_view::{DisplayMode, OverlayKind, PageOverlay, TILE_PX, clamp_zoom, zoom_for_mode};
 
-use page_view::{OverlayQuad, PageScene, RenderMode};
+use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, RenderMode};
 use plan::{ViewParams, current_page, plan};
 use worker::{WorkerCommand, WorkerEvent};
 
@@ -42,6 +42,7 @@ enum SidebarTab {
     Outline,
     Attachments,
     Search,
+    Recent,
 }
 
 impl SidebarTab {
@@ -51,6 +52,7 @@ impl SidebarTab {
             Self::Outline => "大纲",
             Self::Attachments => "附件",
             Self::Search => "搜索",
+            Self::Recent => "最近",
         }
     }
 }
@@ -95,6 +97,9 @@ struct App {
     compact_level: CompactLevel,
     missing_fonts: bool,
     font_status: Option<String>,
+    selection_anchor: Option<TextPosition>,
+    selected_text: Option<String>,
+    recent: Vec<PathBuf>,
     pending_search: Option<String>,
     pending_settings: bool,
     pending_tab: Option<SidebarTab>,
@@ -127,6 +132,7 @@ fn worker_event_stream() -> impl Stream<Item = Message> {
 #[derive(Debug, Clone)]
 enum Message {
     OpenFile,
+    OpenFileFrom(PathBuf),
     Worker(WorkerEvent),
     PrevPage,
     NextPage,
@@ -152,7 +158,18 @@ enum Message {
     PasswordSubmit,
     PasswordCancel,
     SaveAttachment(AttachmentId),
+    OpenAttachment(AttachmentId),
+    ClearRecent,
+    Page(PageEvent),
+    CopySelection,
+    CloseSelection,
     Key(keyboard::Event),
+}
+
+impl From<PageEvent> for Message {
+    fn from(event: PageEvent) -> Self {
+        Self::Page(event)
+    }
 }
 
 impl App {
@@ -193,6 +210,9 @@ impl App {
             compact_level: CompactLevel::Safe,
             missing_fonts: false,
             font_status: None,
+            selection_anchor: None,
+            selected_text: None,
+            recent: load_recent(),
             pending_search: None,
             pending_settings: false,
             pending_tab: None,
@@ -223,6 +243,7 @@ impl App {
                         "outline" => Some(SidebarTab::Outline),
                         "attachments" => Some(SidebarTab::Attachments),
                         "search" => Some(SidebarTab::Search),
+                        "recent" => Some(SidebarTab::Recent),
                         _ => None,
                     });
                     index += 2;
@@ -245,6 +266,13 @@ impl App {
                 password: None,
             });
             app.status = "正在打开文档…".to_owned();
+        }
+
+        if let Some(tab) = app.pending_tab.take() {
+            app.sidebar = Some(tab);
+            if tab == SidebarTab::Thumbnails {
+                app.request_thumbnails();
+            }
         }
 
         (app, window::latest().map(Message::WindowFound))
@@ -434,9 +462,14 @@ impl App {
         self.search_hits.clear();
         self.search_overlays.clear();
         self.selection_overlays.clear();
+        self.selection_anchor = None;
+        self.selected_text = None;
         self.missing_fonts = missing_fonts;
         self.font_status = None;
         self.mode = DisplayMode::FitWidth;
+        if let Some(path) = self.path.clone() {
+            note_recent(&mut self.recent, path);
+        }
         self.status = format!("{} · {} 页", self.doc_name, count);
         self.refresh_plan();
         let _ = self.worker.send(WorkerCommand::LoadPage(0));
@@ -460,6 +493,9 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::OpenFileFrom(path) => {
+                self.open_path(path);
+            }
             Message::OpenFile => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter("文档", &["ofd", "pdf", "docx", "md"])
@@ -509,6 +545,21 @@ impl App {
                     self.status =
                         format!("搜索命中 {total} 处 / {} 页", self.search_overlays.len());
                 }
+                WorkerEvent::Hit { position } => {
+                    if position.is_some() {
+                        self.selection_anchor = position;
+                    }
+                }
+                WorkerEvent::Selection { text, overlays } => {
+                    self.selection_overlays = overlays;
+                    let text = normalize_selection(&text);
+                    if text.is_empty() {
+                        self.selected_text = None;
+                    } else {
+                        self.status = format!("已选择 {} 个字符", text.chars().count());
+                        self.selected_text = Some(text);
+                    }
+                }
                 WorkerEvent::Invalidated => {
                     self.pages.clear();
                     self.thumbnails.clear();
@@ -533,6 +584,9 @@ impl App {
                 }
                 WorkerEvent::AttachmentSaved { name, path } => {
                     self.status = format!("已保存 {name} → {}", path.display());
+                }
+                WorkerEvent::AttachmentOpened { name } => {
+                    self.status = format!("正在打开附件 {name}");
                 }
                 WorkerEvent::Error(error) => self.status = error,
             },
@@ -651,6 +705,13 @@ impl App {
                 self.password = None;
                 self.status = "已取消".to_owned();
             }
+            Message::OpenAttachment(id) => {
+                let _ = self.worker.send(WorkerCommand::OpenAttachment { id });
+            }
+            Message::ClearRecent => {
+                self.recent.clear();
+                save_recent(&self.recent);
+            }
             Message::SaveAttachment(id) => {
                 let name = self
                     .attachments
@@ -662,11 +723,48 @@ impl App {
                     let _ = self.worker.send(WorkerCommand::SaveAttachment { id, path });
                 }
             }
+            Message::Page(event) => match event {
+                PageEvent::Press(point) => {
+                    self.selection_anchor = None;
+                    self.selected_text = None;
+                    self.selection_overlays.clear();
+                    self.request_hit(point);
+                }
+                PageEvent::Move(point) => {
+                    if self.selection_anchor.is_some() {
+                        self.request_selection(point);
+                    }
+                }
+                PageEvent::Release(point) => {
+                    if self.selection_anchor.is_some() {
+                        self.request_selection(point);
+                    }
+                }
+            },
+            Message::CopySelection => {
+                if let Some(text) = self.selected_text.clone() {
+                    self.status = format!("已复制 {} 个字符", text.chars().count());
+                    return iced::clipboard::write::<Message>(text);
+                }
+            }
+            Message::CloseSelection => {
+                self.selection_anchor = None;
+                self.selected_text = None;
+                self.selection_overlays.clear();
+            }
             Message::Key(event) => {
-                if let keyboard::Event::KeyPressed { key, .. } = &event
-                    && let Some(message) = key_message(key.as_ref(), self)
+                if let keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                } = &event
                 {
-                    return self.update(message);
+                    if modifiers.control()
+                        && matches!(key.as_ref(), keyboard::Key::Character("c" | "C"))
+                    {
+                        return self.update(Message::CopySelection);
+                    }
+                    if let Some(message) = key_message(key.as_ref(), self) {
+                        return self.update(message);
+                    }
                 }
             }
         }
@@ -711,6 +809,9 @@ impl App {
             .height(Length::Fill);
 
         let mut content: Element<'_, Message> = base.into();
+        if self.selected_text.is_some() {
+            content = stack![content, self.selection_card()].into();
+        }
         if self.password.is_some() {
             content = stack![content, self.password_overlay()].into();
         } else if self.settings_open {
@@ -751,6 +852,7 @@ impl App {
             SidebarTab::Outline,
             SidebarTab::Attachments,
             SidebarTab::Search,
+            SidebarTab::Recent,
         ] {
             let active = self.sidebar == Some(tab);
             side = side.push(
@@ -763,7 +865,7 @@ impl App {
 
         container(
             row![
-                button("打开文件").on_press(Message::OpenFile),
+                button("打开").on_press(Message::OpenFile),
                 button("上一页").on_press(Message::PrevPage),
                 text(page_label).width(Length::Fixed(64.0)),
                 button("下一页").on_press(Message::NextPage),
@@ -775,7 +877,6 @@ impl App {
                 button("+").on_press(Message::ZoomIn),
                 Space::new().width(Length::Fixed(6.0)),
                 toggler(self.continuous)
-                    .label("连续滚动")
                     .on_toggle(Message::ToggleContinuous),
                 Space::new().width(Length::Fixed(6.0)),
                 side,
@@ -785,7 +886,6 @@ impl App {
                     .on_press(Message::ToggleRenderMode),
                 button("设置").padding([4, 6]).on_press(Message::ToggleSettings),
                 toggler(self.dark)
-                    .label("深色")
                     .on_toggle(|_| Message::ToggleTheme),
             ]
             .spacing(4)
@@ -819,6 +919,7 @@ impl App {
             viewport_px: self.viewport_px,
             pages: self.pages.clone(),
             overlays: self.overlay_quads(),
+            dpr: self.dpr,
             session: self.session,
             render_mode: self.render_mode,
         })
@@ -834,6 +935,7 @@ impl App {
             SidebarTab::Outline => self.outline_panel(),
             SidebarTab::Attachments => self.attachments_panel(),
             SidebarTab::Search => self.search_panel(),
+            SidebarTab::Recent => self.recent_panel(),
         };
         container(
             column![text(tab.label()).size(15), content]
@@ -899,6 +1001,9 @@ impl App {
             list = list.push(
                 row![
                     text(attachment.name.clone()).size(12).width(Length::Fill),
+                    button("打开")
+                        .padding([2, 6])
+                        .on_press(Message::OpenAttachment(attachment.id)),
                     button("保存")
                         .padding([2, 6])
                         .on_press(Message::SaveAttachment(attachment.id)),
@@ -906,6 +1011,28 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
+        scrollable(list).height(Length::Fill).into()
+    }
+
+    fn recent_panel(&self) -> Element<'_, Message> {
+        if self.recent.is_empty() {
+            return text("还没有打开过文档").size(12).into();
+        }
+        let mut list = column![].spacing(2);
+        for path in &self.recent {
+            list = list.push(
+                button(text(file_name(path)).size(12))
+                    .padding([2, 6])
+                    .width(Length::Fill)
+                    .style(button::text)
+                    .on_press(Message::OpenFileFrom(path.clone())),
+            );
+        }
+        list = list.push(
+            button("清空最近")
+                .padding([2, 6])
+                .on_press(Message::ClearRecent),
+        );
         scrollable(list).height(Length::Fill).into()
     }
 
@@ -959,6 +1086,9 @@ impl App {
         if let Some(ms) = self.last_parse_ms {
             parts.push(format!("解析 {ms} ms"));
         }
+        if let Some(text) = self.selected_text.as_ref() {
+            parts.push(format!("已选 {} 字", text.chars().count()));
+        }
         parts.push(self.status.clone());
         container(text(parts.join("  ·  ")).size(12))
             .width(Length::Fill)
@@ -966,6 +1096,58 @@ impl App {
             .padding([4, 8])
             .style(container::bordered_box)
             .into()
+    }
+
+    fn request_hit(&mut self, point: PagePoint) {
+        let _ = self.worker.send(WorkerCommand::HitTest {
+            page: point.page,
+            x_mm: point.x_mm,
+            y_mm: point.y_mm,
+        });
+    }
+
+    fn request_selection(&mut self, point: PagePoint) {
+        let Some(anchor) = self.selection_anchor else {
+            return;
+        };
+        let _ = self.worker.send(WorkerCommand::SelectTo {
+            anchor,
+            page: point.page,
+            x_mm: point.x_mm,
+            y_mm: point.y_mm,
+        });
+    }
+
+    fn selection_card(&self) -> Element<'_, Message> {
+        let Some(selected) = self.selected_text.as_ref() else {
+            return Space::new().into();
+        };
+        let preview: String = selected.chars().take(160).collect();
+        let card = container(
+            column![
+                text(format!("已选择 {} 个字符", selected.chars().count())).size(12),
+                text(preview).size(11),
+                row![
+                    button("复制").on_press(Message::CopySelection),
+                    button("关闭").on_press(Message::CloseSelection),
+                ]
+                .spacing(6),
+            ]
+            .spacing(6)
+            .width(Length::Fixed(320.0)),
+        )
+        .padding(12)
+        .style(container::bordered_box);
+
+        column![
+            Space::new().height(Length::Fill),
+            row![Space::new().width(Length::Fill), card]
+                .width(Length::Fill)
+                .padding(16),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     fn overlay_quads(&self) -> Vec<OverlayQuad> {
@@ -1113,6 +1295,25 @@ impl App {
     }
 }
 
+/// Join per-glyph text items into readable text.
+///
+/// Some documents (OFD converted from PDF) store one character per text item, so the raw
+/// selection is one character per line; those lines are concatenated. Documents with real
+/// line items keep their line breaks.
+fn normalize_selection(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let per_glyph = lines.len() > 1 && lines.iter().all(|line| line.chars().count() <= 1);
+    if per_glyph {
+        lines.concat()
+    } else {
+        lines.join("\n")
+    }
+}
+
 fn compact_label(level: CompactLevel) -> &'static str {
     match level {
         CompactLevel::Off => "关闭",
@@ -1120,6 +1321,46 @@ fn compact_label(level: CompactLevel) -> &'static str {
         CompactLevel::Balanced => "均衡",
         CompactLevel::Aggressive => "激进",
     }
+}
+
+fn recent_file() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("ofdbox-reader").join("recent.txt")
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    let Ok(contents) = std::fs::read_to_string(recent_file()) else {
+        return Vec::new();
+    };
+    contents
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| PathBuf::from(line.trim()))
+        .take(16)
+        .collect()
+}
+
+fn save_recent(paths: &[PathBuf]) {
+    let file = recent_file();
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let contents: String = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = std::fs::write(file, contents);
+}
+
+fn note_recent(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    paths.retain(|existing| existing != &path);
+    paths.insert(0, path);
+    paths.truncate(12);
+    save_recent(paths);
 }
 
 fn file_name(path: &std::path::Path) -> String {

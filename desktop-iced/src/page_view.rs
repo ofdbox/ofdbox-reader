@@ -17,7 +17,7 @@ use iced::widget::shader::{self, Viewport};
 use ofdbox_folio::ir::Scene;
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
 use ofdbox_reader_view::raster::wgpu::scene_supported_with;
-use ofdbox_reader_view::{CpuRasterizer, TileKey, TilePlacement, TileView};
+use ofdbox_reader_view::{CpuRasterizer, TILE_PX, TileKey, TilePlacement, TileView};
 
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
 const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
@@ -40,6 +40,22 @@ impl RenderMode {
     }
 }
 
+/// Pointer position on a page, in page millimetres.
+#[derive(Debug, Clone, Copy)]
+pub struct PagePoint {
+    pub page: usize,
+    pub x_mm: f64,
+    pub y_mm: f64,
+}
+
+/// Pointer events emitted by the page shader (text selection).
+#[derive(Debug, Clone, Copy)]
+pub enum PageEvent {
+    Press(PagePoint),
+    Move(PagePoint),
+    Release(PagePoint),
+}
+
 /// One highlight rectangle in NDC: `[left, top, right, bottom]` plus straight RGBA.
 #[derive(Debug, Clone, Copy)]
 pub struct OverlayQuad {
@@ -53,14 +69,44 @@ pub struct PageScene {
     pub viewport_px: (u32, u32),
     pub pages: HashMap<u32, Arc<Scene>>,
     pub overlays: Vec<OverlayQuad>,
+    /// Device pixel ratio, used to turn cursor positions into page millimetres.
+    pub dpr: f32,
     /// Increments whenever the tile cache must be dropped (new document, invalidation).
     pub session: u64,
     pub render_mode: RenderMode,
 }
 
-impl<Message> shader::Program<Message> for PageScene {
+impl<Message> shader::Program<Message> for PageScene
+where
+    Message: From<PageEvent>,
+{
     type State = ();
     type Primitive = PagePrimitive;
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<shader::Action<Message>> {
+        let iced::Event::Mouse(mouse_event) = event else {
+            return None;
+        };
+        let page_event = match mouse_event {
+            mouse::Event::ButtonPressed(mouse::Button::Left) => {
+                PageEvent::Press(self.page_point(bounds, cursor)?)
+            }
+            mouse::Event::CursorMoved { .. } => {
+                PageEvent::Move(self.page_point(bounds, cursor)?)
+            }
+            mouse::Event::ButtonReleased(mouse::Button::Left) => {
+                PageEvent::Release(self.page_point(bounds, cursor)?)
+            }
+            _ => return None,
+        };
+        Some(shader::Action::publish(Message::from(page_event)))
+    }
 
     fn draw(
         &self,
@@ -120,6 +166,33 @@ impl shader::Primitive for PagePrimitive {
         clip_bounds: &Rectangle<u32>,
     ) {
         pipeline.draw(encoder, target, clip_bounds);
+    }
+}
+
+impl PageScene {
+    /// Cursor position inside the shader widget -> page millimetres, when over a tile.
+    fn page_point(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<PagePoint> {
+        let position = cursor.position()?;
+        let device_x = (position.x - bounds.x) * self.dpr;
+        let device_y = (position.y - bounds.y) * self.dpr;
+        for placement in &self.placements {
+            let x0 = placement.x as f32;
+            let y0 = placement.y as f32;
+            let x1 = x0 + placement.width as f32;
+            let y1 = y0 + placement.height as f32;
+            if device_x < x0 || device_y < y0 || device_x >= x1 || device_y >= y1 {
+                continue;
+            }
+            let dpi = placement.key.dpi as f32;
+            let page_x = (placement.key.col * TILE_PX) as f32 + (device_x - x0);
+            let page_y = (placement.key.row * TILE_PX) as f32 + (device_y - y0);
+            return Some(PagePoint {
+                page: placement.key.page as usize,
+                x_mm: f64::from(page_x) * 25.4 / f64::from(dpi),
+                y_mm: f64::from(page_y) * 25.4 / f64::from(dpi),
+            });
+        }
+        None
     }
 }
 

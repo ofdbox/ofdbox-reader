@@ -21,6 +21,16 @@ fn main() {
             Err(error) => println!("page {index}: error {error}"),
         }
     }
+    let outline = session.outline().to_vec();
+    println!("outline items: {}", outline.len());
+    for item in outline.iter().take(5) {
+        println!("  - {} (page {})", item.title, item.destination.page);
+    }
+    let attachments = session.attachments().to_vec();
+    println!("attachments: {}", attachments.len());
+    for attachment in &attachments {
+        println!("  - {} ({:?}, {} bytes)", attachment.name, attachment.format, attachment.size);
+    }
     for query in ["China", "中国"] {
         match session.search(query) {
             Ok(hits) => println!("search {query:?}: {} hits", hits.len()),

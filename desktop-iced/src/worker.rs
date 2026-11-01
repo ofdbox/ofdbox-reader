@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{
-    AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, ThumbnailOptions,
+    AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
 };
 use ofdbox_reader_view::{CpuRasterizer, PageOverlay, ViewCore};
 
@@ -33,6 +33,20 @@ pub enum WorkerCommand {
     },
     SetCompactLevel(CompactLevel),
     LoadFonts(Vec<(String, Vec<u8>)>),
+    OpenAttachment {
+        id: AttachmentId,
+    },
+    HitTest {
+        page: usize,
+        x_mm: f64,
+        y_mm: f64,
+    },
+    SelectTo {
+        anchor: TextPosition,
+        page: usize,
+        x_mm: f64,
+        y_mm: f64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +73,13 @@ pub enum WorkerEvent {
         hits: Vec<SearchHitInfo>,
         highlights: Vec<PageOverlay>,
     },
+    Hit {
+        position: Option<TextPosition>,
+    },
+    Selection {
+        text: String,
+        overlays: Vec<PageOverlay>,
+    },
     /// Render caches were dropped (compact level or fonts changed); reload pages.
     Invalidated,
     PasswordRequired,
@@ -66,6 +87,9 @@ pub enum WorkerEvent {
     AttachmentSaved {
         name: String,
         path: PathBuf,
+    },
+    AttachmentOpened {
+        name: String,
     },
     Error(String),
 }
@@ -230,6 +254,97 @@ pub fn spawn(
                             Err(error) => {
                                 let _ = events
                                     .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                            }
+                        }
+                    }
+                    WorkerCommand::HitTest { page, x_mm, y_mm } => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        match core.hit_test(page, x_mm, y_mm) {
+                            Ok(position) => {
+                                let _ = events.unbounded_send(WorkerEvent::Hit { position });
+                            }
+                            Err(error) => {
+                                let _ =
+                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
+                            }
+                        }
+                    }
+                    WorkerCommand::SelectTo {
+                        anchor,
+                        page,
+                        x_mm,
+                        y_mm,
+                    } => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        let focus = match core.hit_test(page, x_mm, y_mm) {
+                            Ok(Some(focus)) => focus,
+                            Ok(None) => continue,
+                            Err(error) => {
+                                let _ =
+                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                continue;
+                            }
+                        };
+                        let text = core
+                            .session_mut()
+                            .selection_text_between(anchor, focus)
+                            .unwrap_or_default();
+                        match core.selection_highlights(anchor, focus) {
+                            Ok(overlays) => {
+                                let _ = events
+                                    .unbounded_send(WorkerEvent::Selection { text, overlays });
+                            }
+                            Err(error) => {
+                                let _ =
+                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
+                            }
+                        }
+                    }
+                    WorkerCommand::OpenAttachment { id } => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        let bytes = match core.session_mut().attachment_bytes(id) {
+                            Ok(bytes) => bytes,
+                            Err(error) => {
+                                let _ = events
+                                    .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                continue;
+                            }
+                        };
+                        let name = core
+                            .session()
+                            .attachments()
+                            .iter()
+                            .find(|attachment| attachment.id == id)
+                            .map(|attachment| attachment.name.clone())
+                            .unwrap_or_else(|| "attachment.bin".to_owned());
+                        let path = std::env::temp_dir().join(&name);
+                        if let Err(error) = std::fs::write(&path, bytes) {
+                            let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                "failed to write attachment: {error}"
+                            )));
+                            continue;
+                        }
+                        #[cfg(target_os = "windows")]
+                        let spawned = std::process::Command::new("cmd")
+                            .args(["/C", "start", "", &path.to_string_lossy()])
+                            .spawn();
+                        #[cfg(not(target_os = "windows"))]
+                        let spawned = std::process::Command::new("xdg-open").arg(&path).spawn();
+                        match spawned {
+                            Ok(_) => {
+                                let _ = events
+                                    .unbounded_send(WorkerEvent::AttachmentOpened { name });
+                            }
+                            Err(error) => {
+                                let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                    "failed to open attachment: {error}"
+                                )));
                             }
                         }
                     }
