@@ -10,12 +10,12 @@ description = "OFDBox Reader 的显示核心：视图参数 → 帧计划 → ti
 
 [features]
 default = []
-# 启用 canvas2d Presenter（仅 wasm 目标有效）。
+# Enables the canvas2d presenter (wasm targets only).
 canvas = []
-# 启用 wgpu 光栅后端（复用 ofdbox-folio-render 的 compute 管线）。
-# `wgpu` 是 `wgpu30` 的向后兼容别名；`wgpu27` 用于和 iced 等还停留在 wgpu 27 的框架共享设备。
-# 两者只能启用一个（folio 侧同样会 compile_error）。
-wgpu = ["wgpu30"]
+# Enables the wgpu raster backend (reuses the compute pipeline of ofdbox-folio-render).
+# `wgpu` is a backward-compatible alias for `wgpu30`; `wgpu27` is for frameworks such as
+# iced that still depend on wgpu 27 and want to share the device. Enable only one of them
+# (folio also raises a compile_error when both are enabled).
 wgpu30 = ["ofdbox-folio/gpu30", "dep:wgpu"]
 wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
 

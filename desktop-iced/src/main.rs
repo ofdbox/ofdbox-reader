@@ -1,22 +1,22 @@
-//! desktop-iced：打开文档 + wgpu 渲染页面（共享 iced 的 wgpu 27 设备，零拷贝）。
+//! desktop-iced: open a document + render pages with wgpu (shares iced's wgpu 27 device, zero-copy).
 //!
-//! 用法：
+//! Usage:
 //! ```powershell
-//! cargo run -p ofdbox-reader-desktop-iced            # 从「打开文件」按钮选择文档
-//! cargo run -p ofdbox-reader-desktop-iced -- <文档路径> [起始页码]
+//! cargo run -p ofdbox-reader-desktop-iced            # pick a document with the "Open file" button
+//! cargo run -p ofdbox-reader-desktop-iced -- <document path> [start page]
 //! ```
 //!
-//! 渲染链路：
+//! Render pipeline:
 //! ```text
-//! iced 的 wgpu 27 device/queue
-//!   └─ WgpuContext::from_device_queue        （与 iced 共享同一个 GPU 设备）
-//!        └─ WgpuBackend::render_region       （folio 的 wgpu compute 后端）
-//!             └─ WgpuTarget 纹理            （页面渲染结果，Rgba8Unorm）
-//!                  └─ 自定义 shader 原语     （在全屏四边形上采样，贴进 iced 的目标纹理）
+//! iced's wgpu 27 device/queue
+//!   `- WgpuContext::from_device_queue        (shares the same GPU device as iced)
+//!        `- WgpuBackend::render_region       (folio's wgpu compute backend)
+//!             `- WgpuTarget texture        (page render result, Rgba8Unorm)
+//!                  `- custom shader primitive  (samples it on a fullscreen quad into iced's target texture)
 //! ```
-//! 整个过程没有 CPU 回读。
+//! No CPU readback anywhere in this path.
 //!
-//! 键盘：←/PageUp 上一页，→/PageDown/Space/Enter 下一页，+/- 缩放，r 重新打开。
+//! Keyboard: Left/PageUp previous page, Right/PageDown/Space/Enter next page, +/- zoom, r reopen.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -38,12 +38,12 @@ use ofdbox_reader_view::{CpuRasterizer, ViewCore, dpi_bucket, page_device_size};
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 4.0;
 
-/// 页面渲染后端选择。
+/// Page render backend selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RenderMode {
-    /// folio wgpu 后端（共享 iced 设备）；页面含图片/混合模式时自动回退 CPU。
+/// folio wgpu backend (shares iced's device); falls back to CPU when the backend cannot render the page.
     Gpu,
-    /// 强制 vello_cpu 渲染。
+/// Force vello_cpu rendering.
     Cpu,
 }
 
@@ -68,7 +68,7 @@ fn main() -> iced::Result {
     iced::application(
         move || {
             let mut app = App::new_empty(path.clone(), start_page);
-            // 文档解析在后台线程（见 spawn_worker），UI 线程不阻塞
+// Document parsing happens on a background thread (see spawn_worker); the UI thread never blocks.
             app.open_async();
             app
         },
@@ -81,17 +81,17 @@ fn main() -> iced::Result {
     .run()
 }
 
-// ==================== 应用状态 ====================
+// ==================== App state ====================
 
-// ==================== 后台文档线程 ====================
+// ==================== Background document thread ====================
 
-/// UI → 后台线程的请求。
+/// Requests from the UI thread to the background document thread.
 enum WorkerCommand {
     Open(PathBuf),
     LoadPage(usize),
 }
 
-/// 后台线程 → UI 的事件。
+/// Events from the background document thread to the UI.
 #[derive(Debug, Clone)]
 enum WorkerEvent {
     Opened(usize),
@@ -104,10 +104,11 @@ enum WorkerEvent {
     Error(String),
 }
 
-/// 起一个常驻线程持有 `ViewCore`。
+/// Spawns a long-lived thread that owns `ViewCore`.
 ///
-/// `ViewCore` 内部的 `DocumentSource` 不是 `Send`，不能跨线程搬运，所以文档解析
-/// （读文件 / 打开 / 解析页面）全部在这个线程里做，UI 线程只收 `Arc<Page>` 去渲染。
+/// `ViewCore` holds a `DocumentSource` that is not `Send`, so it cannot be moved
+/// across threads. All parsing (read file / open / parse page) happens here; the UI
+/// thread only receives `Arc<Page>` and renders it.
 fn spawn_worker(
     events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
 ) -> std::sync::mpsc::Sender<WorkerCommand> {
@@ -120,12 +121,12 @@ fn spawn_worker(
                 match command {
                     WorkerCommand::Open(path) => {
                         let result = std::fs::read(&path)
-                            .map_err(|error| format!("读取失败：{error}"))
+                            .map_err(|error| format!("failed to read: {error}"))
                             .and_then(|bytes| {
                                 let mut opened = ViewCore::new();
                                 opened
                                     .open_bytes(bytes)
-                                    .map_err(|error| format!("打开失败：{error}"))
+                                    .map_err(|error| format!("failed to open: {error}"))
                                     .map(|count| (opened, count))
                             });
                         match result {
@@ -164,7 +165,7 @@ fn spawn_worker(
                             }
                             Err(error) => {
                                 let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                    "页面加载失败：{error}"
+                                    "failed to load page: {error}"
                                 )));
                             }
                         }
@@ -172,7 +173,7 @@ fn spawn_worker(
                 }
             }
         })
-        .expect("启动文档线程失败");
+        .expect("failed to spawn the document thread");
     commands
 }
 
@@ -188,8 +189,8 @@ struct App {
     status: String,
 }
 
-/// 后台线程事件接收端。`Subscription::run` 只接受无捕获的函数指针，
-/// 所以接收端放在静态槽里，由 stream 工厂函数取走。
+/// Receiver of background-thread events. `Subscription::run` only accepts capture-free
+/// function pointers, so the receiver lives in a static slot taken by the stream factory.
 static WORKER_RECEIVER: std::sync::OnceLock<
     Mutex<Option<iced::futures::channel::mpsc::UnboundedReceiver<WorkerEvent>>>,
 > = std::sync::OnceLock::new();
@@ -213,7 +214,7 @@ fn worker_event_stream() -> impl iced::futures::Stream<Item = Message> {
 #[derive(Debug, Clone)]
 enum Message {
     OpenFile,
-    /// 后台文档线程的事件。
+    /// Events from the background document thread.
     Worker(WorkerEvent),
     PrevPage,
     NextPage,
@@ -252,7 +253,7 @@ impl App {
         }
     }
 
-    /// 让后台线程打开文档（读文件 + 解析，不阻塞 UI 线程）。
+    /// Ask the background thread to open the document (read + parse, non-blocking).
     fn open_async(&mut self) {
         let Some(path) = self.path.clone() else {
             self.status =
@@ -265,7 +266,7 @@ impl App {
         let _ = self.worker.send(WorkerCommand::Open(path));
     }
 
-    /// 让后台线程解析当前页（生成 Fixed IR），不阻塞 UI 线程。
+    /// Ask the background thread to parse the current page (build Fixed IR), non-blocking.
     fn load_page_async(&mut self) {
         if self.page >= self.page_count {
             return;
@@ -310,7 +311,7 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
                 size_mm,
                 elapsed_ms,
             } => {
-                // 翻页很快时旧页结果可能晚到：直接丢弃
+                // A stale result from a previous page can arrive after a fast flip: drop it.
                 if index != app.page {
                     return Task::none();
                 }
@@ -446,7 +447,7 @@ fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-// ==================== iced 自定义 shader 原语 ====================
+// ==================== iced custom shader primitive ====================
 
 struct PageScene {
     page: Arc<Page>,
@@ -552,16 +553,16 @@ impl shader::Primitive for PagePrimitive {
     }
 }
 
-// ==================== wgpu 管线 ====================
+// ==================== wgpu pipeline ====================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CacheKey {
-    /// 页面 identity（`Arc::as_ptr`）。
+    /// Page identity (`Arc::as_ptr`).
     page: usize,
     dpi: u32,
     width: u32,
     height: u32,
-    /// 0 = GPU，1 = CPU；切换后端时据此重新渲染。
+    /// 0 = GPU, 1 = CPU; used to re-render when the backend is switched.
     render_mode: u8,
 }
 
@@ -573,7 +574,7 @@ struct PagePipeline {
     bind_group: Option<wgpu::BindGroup>,
     texture_size: (u32, u32),
     cached: Option<CacheKey>,
-    /// 与 iced 共享的 wgpu 上下文（wgpu 27）。
+    /// wgpu context shared with iced (wgpu 27).
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
 }
@@ -725,8 +726,8 @@ impl PagePipeline {
         let widget_width = (bounds.width * scale).max(1.0);
         let widget_height = (bounds.height * scale).max(1.0);
 
-        // 按控件大小选择一个能让整页放得下的 DPI，再乘缩放系数。
-        // 量化到 16 DPI 的桶：拖动窗口改变大小时不会每帧都重渲染整页。
+        // Pick a DPI that fits the whole page into the widget, then apply the zoom factor.
+        // Quantize to 16-DPI buckets so resizing the window does not re-render every frame.
         let fit_dpi = (widget_width * 25.4 / width_mm as f32)
             .min(widget_height * 25.4 / height_mm as f32)
             * zoom as f32;
@@ -734,7 +735,7 @@ impl PagePipeline {
         let dpi = f64::from(quantized_dpi.clamp(32.0, 400.0));
         let (texture_width, texture_height) = page_device_size(page_mm, dpi);
 
-        // 1:1 像素映射：纹理像素 / 控件物理像素
+        // 1:1 pixel mapping: texture pixels / widget physical pixels
         self.write_globals(
             queue,
             texture_width as f32 / widget_width,
@@ -757,25 +758,25 @@ impl PagePipeline {
 
         let started = Instant::now();
         let mut backend_label = match render_mode {
-            RenderMode::Gpu => "GPU（零拷贝）",
-            RenderMode::Cpu => "CPU（手动）",
+            RenderMode::Gpu => "GPU (zero-copy)",
+            RenderMode::Cpu => "CPU (manual)",
         };
         let view = match render_mode {
             RenderMode::Cpu => match self.render_cpu(device, queue, page, dpi) {
                 Some(view) => view,
                 None => {
-                    eprintln!("CPU 渲染失败");
+                    eprintln!("CPU render failed");
                     return;
                 }
             },
             RenderMode::Gpu => match self.render_gpu(device, queue, page, dpi, texture_width, texture_height) {
                 Some(view) => view,
                 None => {
-                    backend_label = "CPU 回退";
+                    backend_label = "CPU fallback";
                     match self.render_cpu(device, queue, page, dpi) {
                         Some(view) => view,
                         None => {
-                            eprintln!("页面渲染失败：wgpu 与 CPU 都没有产出");
+                            eprintln!("page render failed: neither wgpu nor CPU produced output");
                             return;
                         }
                     }
@@ -807,12 +808,12 @@ impl PagePipeline {
         self.cached = Some(key);
 
         eprintln!(
-            "渲染页面：{backend_label} · {texture_width}×{texture_height} · {dpi:.0} DPI · {:.0} ms（无回读）",
+            "render page: {backend_label} · {texture_width}×{texture_height} · {dpi:.0} DPI · {:.0} ms (no readback)",
             started.elapsed().as_millis()
         );
     }
 
-    /// 用 folio 的 wgpu 后端渲染到纹理（共享 iced 的 device/queue，不回读）。
+    /// Render into a texture with folio's wgpu backend (shares iced's device/queue, no readback).
     fn render_gpu(
         &mut self,
         device: &wgpu::Device,
@@ -834,7 +835,8 @@ impl PagePipeline {
         let context = self.context.as_ref()?;
         let backend = self.backend.as_ref()?;
 
-        // 用后端声明的真实能力判断：图片已支持；径向渐变/非纯色文本或描边仍会降级
+        // Check the real capabilities declared by the backend: images are supported; radial gradients
+        // and non-solid text/stroke paints still degrade.
         if !scene_supported_with(&page.content, &backend.capabilities()) {
             return None;
         }
@@ -846,7 +848,7 @@ impl PagePipeline {
         Some(target.texture().create_view(&wgpu::TextureViewDescriptor::default()))
     }
 
-    /// wgpu 后端不支持的页面（图片/混合模式）回退到 vello_cpu，再上传成纹理。
+    /// Pages the wgpu backend cannot handle fall back to vello_cpu, then get uploaded as a texture.
     fn render_cpu(
         &self,
         device: &wgpu::Device,

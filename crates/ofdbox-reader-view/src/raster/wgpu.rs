@@ -63,7 +63,8 @@ impl WgpuRasterizer {
 impl Rasterizer for WgpuRasterizer {
     fn rasterize(&mut self, page: &Page, view: &TileView) -> Result<TileImage, RasterError> {
         if !scene_supported_with(&page.content, &self.backend.capabilities()) {
-            // 后端还不支持的绘制（径向渐变/非纯色文本或描边等）整页回退 CPU，避免丢内容。
+            // Draws the backend cannot handle yet (radial gradients, non-solid text/stroke)
+            // fall back to CPU for the whole page so nothing is dropped.
             return self.cpu_fallback.rasterize(page, view);
         }
         let target =
@@ -102,7 +103,7 @@ impl Rasterizer for WgpuRasterizer {
     }
 }
 
-/// 场景能否被当前 wgpu 后端完整渲染（保守默认值，见 [`scene_supported_with`]）。
+/// Whether the scene can be fully rendered by the current wgpu backend (conservative defaults; see [`scene_supported_with`]).
 pub fn scene_supported(scene: &Scene) -> bool {
     scene_supported_with(
         scene,
@@ -118,10 +119,11 @@ pub fn scene_supported(scene: &Scene) -> bool {
     )
 }
 
-/// 按后端真实能力判断场景能否完整渲染。
+/// Check against the backend's real capabilities.
 ///
-/// 图片、线性渐变、裁剪、描边、文字轮廓已支持；**径向渐变、非纯色文本填充、非纯色描边**
-/// 后端会降级或跳过，此时交给 CPU（vello_cpu）保证画面正确。
+/// Images, linear gradients, clips, strokes and text outlines are supported; **radial gradients,
+/// non-solid text fills and non-solid strokes** are degraded or skipped, so they go to the CPU
+/// (vello_cpu) to keep the output correct.
 pub fn scene_supported_with(scene: &Scene, capabilities: &WgpuCapabilities) -> bool {
     group_supported(&scene.root, capabilities)
 }
@@ -140,14 +142,14 @@ fn group_supported(group: &Group, capabilities: &WgpuCapabilities) -> bool {
                 }
             }
             Element::Text(text) => {
-                // 非纯色填充的文本（渐变填充）后端不支持，交给 CPU
+                // Non-solid text fills (gradients) are not supported by the backend: use CPU
                 if !matches!(text.fill, Some(Paint::Color(_))) {
                     return false;
                 }
             }
             Element::Path(path) => {
                 if matches!(path.fill, Some(Paint::RadialGradient(_))) {
-                    // 后端会把径向渐变压成纯色，属于降级，交给 CPU
+                    // The backend flattens radial gradients to a solid color (degraded): use CPU
                     return false;
                 }
                 if let Some(stroke) = &path.stroke

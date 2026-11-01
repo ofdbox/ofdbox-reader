@@ -1,7 +1,7 @@
-// 把 folio wgpu 后端渲染出来的页面纹理（Rgba8Unorm）贴到 iced 的目标纹理上。
+// Blit the page texture (Rgba8Unorm) produced by folio's wgpu backend into iced's target texture.
 //
-// 顶点着色器用内置 vertex_index 生成一个全屏矩形，再按 uniform 里的
-// 「纹理像素 / 控件物理像素」缩放，保证 1:1 像素。
+// The vertex shader builds a fullscreen quad from `vertex_index` and scales it by the uniform
+// `texture pixels / widget physical pixels` so the mapping stays 1:1.
 
 struct Globals {
     scale: vec4<f32>,
@@ -23,7 +23,7 @@ struct VertexOutput {
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
-    // 覆盖整个裁剪区的两个三角形（NDC：y 向上）
+    // Two triangles covering the whole clip area (NDC: y points up)
     var positions = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(1.0, -1.0),
@@ -32,7 +32,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
         vec2<f32>(1.0, 1.0),
         vec2<f32>(-1.0, 1.0),
     );
-    // 与顶点一一对应（UV：v = 0 在纹理顶部）
+    // Matches the positions above (UV: v = 0 is the top of the texture)
     var uvs = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 1.0),
         vec2<f32>(1.0, 1.0),
@@ -54,13 +54,13 @@ fn srgb_to_linear(channel: vec3<f32>) -> vec3<f32> {
     return select(high, low, channel <= vec3<f32>(0.04045));
 }
 
-// 目标纹理是 unorm：直接原样输出
+// Target texture is unorm: output the sampled value as-is
 @fragment
 fn fs_unorm(input: VertexOutput) -> @location(0) vec4<f32> {
     return textureSample(page_texture, page_sampler, input.uv);
 }
 
-// 目标纹理是 sRGB：采样值本身已是 sRGB 编码，先解码成线性再交给硬件编码
+// Target texture is sRGB: the sampled value is already sRGB-encoded, decode to linear first
 @fragment
 fn fs_srgb(input: VertexOutput) -> @location(0) vec4<f32> {
     let sampled = textureSample(page_texture, page_sampler, input.uv);

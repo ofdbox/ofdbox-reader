@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "OFDBox Reader 的 iced + wgpu 验证原型（打开文档 + wgpu 渲染页面，共享 iced 的 wgpu 27 设备）"
+description = "OFDBox Reader prototype on iced: open a document and render pages with wgpu 27 shared with iced (zero-copy)"
 
 [[bin]]
 name = "ofdbox-reader-desktop-iced"
@@ -16,6 +16,6 @@ path = "src/main.rs"
 iced = "0.14"
 bytemuck = { version = "1.20", features = ["derive"] }
 rfd = { workspace = true }
-# wgpu 27：和 iced 0.14 使用同一 wgpu 主版本，才能共享 iced 的 device/queue（零拷贝）
+# wgpu 27: same major version as iced 0.14, so we can share iced's device/queue (zero-copy)
 ofdbox-folio = { workspace = true, features = ["gpu27"] }
 ofdbox-reader-view = { workspace = true, features = ["wgpu27"] }
