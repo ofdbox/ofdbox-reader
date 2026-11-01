@@ -2,6 +2,7 @@
 //!
 //! 用法：
 //! ```powershell
+//! cargo run -p ofdbox-reader-desktop-iced            # 从「打开文件」按钮选择文档
 //! cargo run -p ofdbox-reader-desktop-iced -- <文档路径> [起始页码]
 //! ```
 //!
@@ -25,9 +26,9 @@ use iced::keyboard;
 use iced::mouse;
 use iced::widget::shader;
 use iced::widget::shader::Viewport;
-use iced::widget::{column, container, text};
+use iced::widget::{button, column, container, row, text, Space};
 use iced::wgpu;
-use iced::{Element, Length, Rectangle, Subscription};
+use iced::{Alignment, Element, Length, Rectangle, Subscription};
 
 use ofdbox_folio::ir::Page;
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
@@ -68,6 +69,7 @@ struct App {
 
 #[derive(Debug, Clone)]
 enum Message {
+    OpenFile,
     PrevPage,
     NextPage,
     ZoomIn,
@@ -94,7 +96,8 @@ impl App {
 
     fn open(&mut self) {
         let Some(path) = self.path.clone() else {
-            self.status = "用法：cargo run -p ofdbox-reader-desktop-iced -- <文档路径>".into();
+            self.status =
+                "点击「打开文件」选择文档（支持 .ofd / .pdf / .docx；也可以拖入命令行参数）".into();
             return;
         };
         let bytes = match std::fs::read(&path) {
@@ -155,6 +158,17 @@ impl App {
 
 fn update(app: &mut App, message: Message) {
     match message {
+        Message::OpenFile => {
+            let picked = rfd::FileDialog::new()
+                .add_filter("文档", &["ofd", "pdf", "docx"])
+                .add_filter("所有文件", &["*"])
+                .set_title("打开文档")
+                .pick_file();
+            if let Some(path) = picked {
+                app.path = Some(path);
+                app.open();
+            }
+        }
         Message::PrevPage => {
             if app.page > 0 {
                 app.page -= 1;
@@ -216,10 +230,44 @@ fn view(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .into(),
-        None => text(&app.status).size(16).into(),
+        None => container(text(&app.status).size(16))
+            .center(Length::Fill)
+            .into(),
     };
 
+    let file_name = app
+        .path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "未打开文档".to_owned());
+
+    let toolbar = row![
+        button(text("打开文件").size(14))
+            .padding([6, 14])
+            .on_press(Message::OpenFile),
+        Space::new().width(12.0),
+        button(text("上一页").size(13))
+            .padding([5, 10])
+            .on_press(Message::PrevPage),
+        button(text("下一页").size(13))
+            .padding([5, 10])
+            .on_press(Message::NextPage),
+        button(text("放大").size(13))
+            .padding([5, 10])
+            .on_press(Message::ZoomIn),
+        button(text("缩小").size(13))
+            .padding([5, 10])
+            .on_press(Message::ZoomOut),
+        Space::new().width(Length::Fill),
+        text(file_name).size(13),
+    ]
+    .align_y(Alignment::Center)
+    .padding([6, 8])
+    .spacing(4);
+
     column![
+        toolbar,
         container(stage)
             .width(Length::Fill)
             .height(Length::Fill)

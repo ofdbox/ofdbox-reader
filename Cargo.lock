@@ -5692,6 +5692,7 @@ dependencies = [
  "iced",
  "ofdbox-folio",
  "ofdbox-reader-view",
+ "rfd",
 ]
 
 [[package]]

@@ -6,10 +6,14 @@
 ## 运行
 
 ```powershell
-cargo run -p ofdbox-reader-desktop-iced -- <文档路径> [起始页码]
+cargo run -p ofdbox-reader-desktop-iced
 ```
 
-键盘：`←/PageUp` 上一页，`→/PageDown/Space/Enter` 下一页，`+/-` 缩放，`r` 重新打开。
+启动后点左上角「**打开文件**」选择文档（`.ofd` / `.pdf` / `.docx`）。
+也支持命令行直接传文件（方便调试）：`-- <文档路径> [起始页码]`。
+
+工具栏：打开文件 / 上一页 / 下一页 / 放大 / 缩小；键盘同样可用：
+`←/PageUp` 上一页，`→/PageDown/Space/Enter` 下一页，`+/-` 缩放，`r` 重新打开。
 
 ## 渲染链路（零拷贝）
 
@@ -41,9 +45,13 @@ wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
 
 ## 截图
 
-wgpu 后端（零拷贝，Multiple.ofd 第 2 页）：
+启动后（未打开文档）：
 
-![zero-copy](shot_zerocopy.png)
+![empty](shot_empty.png)
+
+打开 `Multiple.ofd` 第 2 页（wgpu 后端，零拷贝）：
+
+![opened](shot_opened.png)
 
 wgpu 后端不支持的页面自动回退 CPU（第 1 页含图片）：
 
@@ -61,7 +69,7 @@ wgpu 后端不支持的页面自动回退 CPU（第 1 页含图片）：
 
 ## 结论
 
-1. ✅ **链路打通**：打开文档 → folio wgpu 后端（共享 iced 设备）→ 自定义 shader 原语贴图，零回读；
+1. ✅ **链路打通**：打开文档（按钮/命令行）→ folio wgpu 后端（共享 iced 设备）→ 自定义 shader 原语贴图，零回读；
 2. ✅ wgpu 版本对齐问题解决（folio `gpu27` + reader-view `wgpu27`）；
 3. ⚠️ folio 的 wgpu 后端本身在文本密集页上偏慢，且图片/混合模式页面会回退 CPU——要真正用它做阅读器主渲染器，需要 folio 侧做批处理 + 补图片支持；
-4. 下一步：tile 队列 + 滚动缩放（复用 `web_tiles` 思路，换成纹理缓存），再补 UI。
+4. 下一步：tile 队列 + 滚动缩放（复用 `web_tiles` 思路，换成纹理缓存），再补完整 UI。
