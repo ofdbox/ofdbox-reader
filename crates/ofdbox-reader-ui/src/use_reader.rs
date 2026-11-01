@@ -264,9 +264,10 @@ pub fn use_reader_with_thumbnails(generate_thumbnails: bool) -> ReaderHandle {
         selection_rects: use_signal(Vec::new),
         selected_text: use_signal(|| None::<String>),
         zoom: use_signal(|| 1.0_f64),
-        mode: use_signal(|| DisplayMode::FitWidth),
+        // Default reading mode: actual size (1:1) with continuous scrolling.
+        mode: use_signal(|| DisplayMode::ActualSize),
         stage_size: use_signal(|| (0.0_f64, 0.0_f64)),
-        continuous: use_signal(|| false),
+        continuous: use_signal(|| true),
         page_urls: use_signal(Vec::new),
         page_sizes: use_signal(Vec::new),
         tile_base: use_signal(|| None::<String>),
