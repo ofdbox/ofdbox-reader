@@ -96,6 +96,7 @@ struct App {
     settings_open: bool,
     compact_level: CompactLevel,
     missing_fonts: bool,
+    pending_fonts: bool,
     font_status: Option<String>,
     selection_anchor: Option<TextPosition>,
     selected_text: Option<String>,
@@ -209,6 +210,7 @@ impl App {
             settings_open: false,
             compact_level: CompactLevel::Safe,
             missing_fonts: false,
+            pending_fonts: false,
             font_status: None,
             selection_anchor: None,
             selected_text: None,
@@ -235,6 +237,10 @@ impl App {
                 }
                 "--settings" => {
                     app.pending_settings = true;
+                    index += 1;
+                }
+                "--fonts" => {
+                    app.pending_fonts = true;
                     index += 1;
                 }
                 "--tab" => {
@@ -464,7 +470,8 @@ impl App {
         self.selection_overlays.clear();
         self.selection_anchor = None;
         self.selected_text = None;
-        self.missing_fonts = missing_fonts;
+        self.missing_fonts = missing_fonts || self.pending_fonts;
+        self.pending_fonts = false;
         self.font_status = None;
         self.mode = DisplayMode::FitWidth;
         if let Some(path) = self.path.clone() {

@@ -73,6 +73,7 @@ cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --search 国 --tab search
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
 cargo run -p ofdbox-reader-desktop-iced -- --tab recent
+cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --fonts
 ```
 
 ## Keyboard shortcuts
