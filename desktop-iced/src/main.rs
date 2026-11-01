@@ -1,1050 +1,919 @@
-//! desktop-iced: open a document + render pages with wgpu (shares iced's wgpu 27 device, zero-copy).
+//! desktop-iced: OFDBox Reader on iced + wgpu 27.
 //!
-//! Usage:
-//! ```powershell
-//! cargo run -p ofdbox-reader-desktop-iced            # pick a document with the "Open file" button
-//! cargo run -p ofdbox-reader-desktop-iced -- <document path> [start page]
-//! ```
-//!
-//! Render pipeline:
-//! ```text
-//! iced's wgpu 27 device/queue
-//!   `- WgpuContext::from_device_queue        (shares the same GPU device as iced)
-//!        `- WgpuBackend::render_region       (folio's wgpu compute backend)
-//!             `- WgpuTarget texture        (page render result, Rgba8Unorm)
-//!                  `- custom shader primitive  (samples it on a fullscreen quad into iced's target texture)
-//! ```
-//! No CPU readback anywhere in this path.
-//!
-//! Keyboard: Left/PageUp previous page, Right/PageDown/Space/Enter next page, +/- zoom, r reopen.
+//! The document lives on a background thread (`worker`); the UI thread keeps only plain data
+//! (page sizes, view parameters) and computes layout/tile placements locally (`plan`).
+//! Tiles are rendered by folio's wgpu backend into textures shared with iced (`page_view`).
+
+mod page_view;
+mod plan;
+mod worker;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use iced::futures::channel::mpsc::{Sender, UnboundedReceiver};
+use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard;
 use iced::mouse;
 use iced::widget::shader;
-use iced::widget::shader::Viewport;
-use iced::widget::{button, column, container, row, text, toggler, Space};
-use iced::wgpu;
-use iced::{Alignment, Element, Length, Rectangle, Subscription, Task};
+use iced::widget::{
+    button, column, container, image, row, scrollable, stack, text, text_input, toggler, Space,
+};
+use iced::window;
+use iced::{Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
 
 use ofdbox_folio::ir::Page;
-use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
-use ofdbox_reader_view::raster::wgpu::scene_supported_with;
-use ofdbox_reader_view::{
-    CpuRasterizer, Rasterizer, TILE_PX, TileKey, TileView, ViewCore, dpi_bucket, page_device_size,
-    tile_range, tile_size,
-};
+use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo};
+use ofdbox_reader_view::{DisplayMode, clamp_zoom, zoom_for_mode};
 
-const MIN_ZOOM: f64 = 0.5;
-const MAX_ZOOM: f64 = 4.0;
+use page_view::{PageScene, RenderMode};
+use plan::{ViewParams, current_page, plan};
+use worker::{WorkerCommand, WorkerEvent};
 
-/// Page render backend selection.
+const TOOLBAR_HEIGHT: f32 = 44.0;
+const STATUS_HEIGHT: f32 = 28.0;
+const SIDEBAR_WIDTH: f32 = 220.0;
+const SCROLL_STEP: f64 = 48.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RenderMode {
-/// folio wgpu backend (shares iced's device); falls back to CPU when the backend cannot render the page.
-    Gpu,
-/// Force vello_cpu rendering.
-    Cpu,
+enum SidebarTab {
+    Thumbnails,
+    Outline,
+    Attachments,
+    Search,
 }
 
-impl RenderMode {
+impl SidebarTab {
     fn label(self) -> &'static str {
         match self {
-            Self::Gpu => "GPU 渲染（零拷贝，不支持时回退 CPU）",
-            Self::Cpu => "CPU 渲染（vello_cpu）",
+            Self::Thumbnails => "缩略图",
+            Self::Outline => "大纲",
+            Self::Attachments => "附件",
+            Self::Search => "搜索",
         }
     }
 }
 
-fn main() -> iced::Result {
-    let mut args = std::env::args().skip(1);
-    let path = args.next().map(PathBuf::from);
-    let start_page = args
-        .next()
-        .and_then(|value| value.parse::<usize>().ok())
-        .map(|page| page.saturating_sub(1))
-        .unwrap_or(0);
-
-    iced::application(
-        move || {
-            let mut app = App::new_empty(path.clone(), start_page);
-// Document parsing happens on a background thread (see spawn_worker); the UI thread never blocks.
-            app.open_async();
-            app
-        },
-        update,
-        view,
-    )
-    .title("OFDBox Reader · iced + wgpu（共享设备）")
-    .window_size((1100.0, 820.0))
-    .subscription(subscription)
-    .run()
-}
-
-// ==================== App state ====================
-
-// ==================== Background document thread ====================
-
-/// Requests from the UI thread to the background document thread.
-enum WorkerCommand {
-    Open(PathBuf),
-    LoadPage(usize),
-}
-
-/// Events from the background document thread to the UI.
-#[derive(Debug, Clone)]
-enum WorkerEvent {
-    Opened(usize),
-    Page {
-        index: usize,
-        page: Arc<Page>,
-        size_mm: (f64, f64),
-        elapsed_ms: u128,
-    },
-    Error(String),
-}
-
-/// Spawns a long-lived thread that owns `ViewCore`.
-///
-/// `ViewCore` holds a `DocumentSource` that is not `Send`, so it cannot be moved
-/// across threads. All parsing (read file / open / parse page) happens here; the UI
-/// thread only receives `Arc<Page>` and renders it.
-fn spawn_worker(
-    events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
-) -> std::sync::mpsc::Sender<WorkerCommand> {
-    let (commands, receiver) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("ofdbox-document".to_owned())
-        .spawn(move || {
-            let mut core: Option<ViewCore> = None;
-            while let Ok(command) = receiver.recv() {
-                match command {
-                    WorkerCommand::Open(path) => {
-                        let result = std::fs::read(&path)
-                            .map_err(|error| format!("failed to read: {error}"))
-                            .and_then(|bytes| {
-                                let mut opened = ViewCore::new();
-                                opened
-                                    .open_bytes(bytes)
-                                    .map_err(|error| format!("failed to open: {error}"))
-                                    .map(|count| (opened, count))
-                            });
-                        match result {
-                            Ok((opened, count)) => {
-                                core = Some(opened);
-                                if events.unbounded_send(WorkerEvent::Opened(count)).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                let _ = events.unbounded_send(WorkerEvent::Error(error));
-                            }
-                        }
-                    }
-                    WorkerCommand::LoadPage(index) => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        let started = Instant::now();
-                        match core.page(index) {
-                            Ok(page) => {
-                                let size_mm = core
-                                    .page_sizes()
-                                    .get(index)
-                                    .copied()
-                                    .unwrap_or((210.0, 297.0));
-                                let event = WorkerEvent::Page {
-                                    index,
-                                    page,
-                                    size_mm,
-                                    elapsed_ms: started.elapsed().as_millis(),
-                                };
-                                if events.unbounded_send(event).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                    "failed to load page: {error}"
-                                )));
-                            }
-                        }
-                    }
-                }
-            }
-        })
-        .expect("failed to spawn the document thread");
-    commands
+struct PasswordPrompt {
+    input: String,
+    message: String,
 }
 
 struct App {
-    path: Option<PathBuf>,
     worker: std::sync::mpsc::Sender<WorkerCommand>,
-    page: usize,
-    page_count: usize,
+    window_id: Option<window::Id>,
+    window_size: (f32, f32),
+    dpr: f32,
+
+    path: Option<PathBuf>,
+    doc_name: String,
+    session: u64,
+    page_sizes: Vec<(f64, f64)>,
+    current: usize,
     zoom: f64,
+    mode: DisplayMode,
+    continuous: bool,
+    scroll: (f64, f64),
+
+    layout: Option<ofdbox_reader_view::DocumentLayout>,
+    placements: Vec<ofdbox_reader_view::TilePlacement>,
+    viewport_px: (u32, u32),
+    dpi: u32,
+    pages: HashMap<u32, Arc<Page>>,
     render_mode: RenderMode,
-    scene: Option<Arc<Page>>,
-    scene_mm: (f64, f64),
+
+    outline: Vec<OutlineItem>,
+    attachments: Vec<AttachmentInfo>,
+    thumbnails: HashMap<usize, image::Handle>,
+    sidebar: Option<SidebarTab>,
+    search_query: String,
+    search_hits: Vec<SearchHitInfo>,
+
+    password: Option<PasswordPrompt>,
+    dark: bool,
+    page_mm: Option<(f64, f64)>,
+    last_parse_ms: Option<u128>,
     status: String,
 }
 
-/// Receiver of background-thread events. `Subscription::run` only accepts capture-free
-/// function pointers, so the receiver lives in a static slot taken by the stream factory.
-static WORKER_RECEIVER: std::sync::OnceLock<
-    Mutex<Option<iced::futures::channel::mpsc::UnboundedReceiver<WorkerEvent>>>,
-> = std::sync::OnceLock::new();
+static WORKER_RECEIVER: OnceLock<Mutex<Option<UnboundedReceiver<WorkerEvent>>>> = OnceLock::new();
 
-fn worker_event_stream() -> impl iced::futures::Stream<Item = Message> {
-    let receiver = WORKER_RECEIVER.get().and_then(|slot| {
-        slot.lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-    });
-    iced::futures::stream::unfold(receiver, |receiver| async move {
-        let mut receiver = receiver?;
-        use iced::futures::StreamExt as _;
-        receiver
-            .next()
-            .await
-            .map(|event| (Message::Worker(event), Some(receiver)))
+fn worker_event_stream() -> impl Stream<Item = Message> {
+    iced::stream::channel(8, |mut output: Sender<Message>| async move {
+        let receiver = WORKER_RECEIVER
+            .get()
+            .and_then(|slot| slot.lock().ok().and_then(|mut slot| slot.take()));
+        let Some(mut receiver) = receiver else {
+            return;
+        };
+        while let Some(event) = receiver.next().await {
+            if output.send(Message::Worker(event)).await.is_err() {
+                break;
+            }
+        }
     })
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     OpenFile,
-    /// Events from the background document thread.
     Worker(WorkerEvent),
     PrevPage,
     NextPage,
+    GoToPage(usize),
+    SetMode(DisplayMode),
     ZoomIn,
     ZoomOut,
-    Reload,
-    SetGpu(bool),
+    ToggleContinuous(bool),
+    ToggleTheme,
+    ToggleRenderMode,
+    ToggleSidebar(SidebarTab),
+    SearchChanged(String),
+    SearchSubmit,
+    Scroll(mouse::ScrollDelta),
+    Resize(Size),
+    WindowFound(Option<window::Id>),
+    ScaleFactor(f32),
+    PasswordInput(String),
+    PasswordSubmit,
+    PasswordCancel,
+    SaveAttachment(AttachmentId),
     Key(keyboard::Event),
 }
 
-fn file_name_of(path: &Option<PathBuf>) -> String {
-    path.as_ref()
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "未打开文档".to_owned())
-}
-
 impl App {
-    fn new_empty(path: Option<PathBuf>, start_page: usize) -> Self {
+    fn new() -> (Self, Task<Message>) {
         let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
-        let slot = WORKER_RECEIVER.get_or_init(|| Mutex::new(None));
-        if let Ok(mut slot) = slot.lock() {
-            *slot = Some(receiver);
-        }
-        let worker = spawn_worker(sender);
-        Self {
-            path,
+        let worker = worker::spawn(sender);
+        let _ = WORKER_RECEIVER.set(Mutex::new(Some(receiver)));
+
+        let mut app = Self {
             worker,
-            page: start_page,
-            page_count: 0,
+            window_id: None,
+            window_size: (1200.0, 860.0),
+            dpr: 1.0,
+            path: None,
+            doc_name: String::new(),
+            session: 0,
+            page_sizes: Vec::new(),
+            current: 0,
             zoom: 1.0,
+            mode: DisplayMode::FitWidth,
+            continuous: false,
+            scroll: (0.0, 0.0),
+            layout: None,
+            placements: Vec::new(),
+            viewport_px: (1, 1),
+            dpi: 96,
+            pages: HashMap::new(),
             render_mode: RenderMode::Gpu,
-            scene: None,
-            scene_mm: (0.0, 0.0),
-            status: "正在启动…".into(),
+            outline: Vec::new(),
+            attachments: Vec::new(),
+            thumbnails: HashMap::new(),
+            sidebar: None,
+            search_query: String::new(),
+            search_hits: Vec::new(),
+            password: None,
+            dark: true,
+            page_mm: None,
+            last_parse_ms: None,
+            status: "打开一个文档开始".to_owned(),
+        };
+
+        if let Some(path) = std::env::args().nth(1).map(PathBuf::from) {
+            app.doc_name = file_name(&path);
+            app.path = Some(path.clone());
+            let _ = app.worker.send(WorkerCommand::Open {
+                path,
+                password: None,
+            });
+            app.status = "正在打开文档…".to_owned();
+        }
+
+        (app, window::latest().map(Message::WindowFound))
+    }
+
+    fn viewport_css(&self) -> (f64, f64) {
+        let sidebar = if self.sidebar.is_some() {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
+        (
+            f64::from((self.window_size.0 - sidebar).max(120.0)),
+            f64::from((self.window_size.1 - TOOLBAR_HEIGHT - STATUS_HEIGHT).max(120.0)),
+        )
+    }
+
+    fn params(&self) -> ViewParams {
+        ViewParams {
+            page_sizes: self.page_sizes.clone(),
+            current: self.current,
+            zoom: self.zoom,
+            mode: self.mode,
+            continuous: self.continuous,
+            scroll: self.scroll,
+            viewport_css: self.viewport_css(),
+            dpr: self.dpr,
         }
     }
 
-    /// Ask the background thread to open the document (read + parse, non-blocking).
-    fn open_async(&mut self) {
-        let Some(path) = self.path.clone() else {
-            self.status =
-                "点击「打开文件」选择文档（支持 .ofd / .pdf / .docx；也可以拖入命令行参数）".into();
+    fn effective_zoom(&self) -> f64 {
+        if self.mode.is_fit() {
+            clamp_zoom(zoom_for_mode(
+                self.mode,
+                self.viewport_css(),
+                &self.page_sizes,
+                self.current,
+                self.zoom,
+            ))
+        } else {
+            clamp_zoom(self.zoom)
+        }
+    }
+
+    fn refresh_plan(&mut self) {
+        if self.page_sizes.is_empty() {
+            self.placements.clear();
+            self.layout = None;
+            return;
+        }
+        let params = self.params();
+        if self.mode.is_fit() {
+            self.zoom = params.effective_zoom();
+        }
+        let Some(computed) = plan(&params) else {
+            self.placements.clear();
             return;
         };
-        self.scene = None;
-        self.page_count = 0;
-        self.status = format!("正在打开 {}…", file_name_of(&self.path));
-        let _ = self.worker.send(WorkerCommand::Open(path));
+        self.scroll = computed
+            .layout
+            .clamp_scroll(self.scroll, params.viewport_css);
+        self.viewport_px = computed.viewport_px;
+        self.dpi = computed.dpi;
+        self.placements = computed.placements;
+        if self.continuous {
+            self.current = current_page(&computed.layout, self.scroll, self.viewport_css());
+        }
+        self.layout = Some(computed.layout);
+
+        let mut requested = std::collections::HashSet::new();
+        for placement in &self.placements {
+            let page = placement.key.page;
+            if !self.pages.contains_key(&page) && requested.insert(page) {
+                let _ = self.worker.send(WorkerCommand::LoadPage(page as usize));
+            }
+        }
     }
 
-    /// Ask the background thread to parse the current page (build Fixed IR), non-blocking.
-    fn load_page_async(&mut self) {
-        if self.page >= self.page_count {
+    fn apply_zoom(&mut self, requested: f64) {
+        let old = self.effective_zoom();
+        let new = clamp_zoom(requested);
+        let (width, height) = self.viewport_css();
+        let center = (self.scroll.0 + width * 0.5, self.scroll.1 + height * 0.5);
+        let ratio = new / old.max(0.01);
+        self.mode = DisplayMode::Custom;
+        self.zoom = new;
+        self.scroll = (
+            (center.0 * ratio - width * 0.5).max(0.0),
+            (center.1 * ratio - height * 0.5).max(0.0),
+        );
+        self.refresh_plan();
+    }
+
+    fn set_mode(&mut self, mode: DisplayMode) {
+        self.mode = mode;
+        if mode.is_fit() {
+            self.zoom = zoom_for_mode(
+                mode,
+                self.viewport_css(),
+                &self.page_sizes,
+                self.current,
+                self.zoom,
+            );
+        }
+        self.scroll = (0.0, 0.0);
+        self.refresh_plan();
+    }
+
+    fn step(&mut self, delta: i32) {
+        if self.page_sizes.is_empty() {
             return;
         }
-        self.status = format!(
-            "{} · 正在加载第 {}/{} 页…",
-            file_name_of(&self.path),
-            self.page + 1,
-            self.page_count
-        );
-        let _ = self.worker.send(WorkerCommand::LoadPage(self.page));
-    }
-}
-
-fn update(app: &mut App, message: Message) -> Task<Message> {
-    match message {
-        Message::SetGpu(gpu) => {
-            app.render_mode = if gpu { RenderMode::Gpu } else { RenderMode::Cpu };
+        if self.continuous {
+            let dy = f64::from(delta) * self.viewport_css().1 * 0.9;
+            self.scroll.1 = (self.scroll.1 + dy).max(0.0);
+            self.refresh_plan();
+        } else {
+            let last = self.page_sizes.len().saturating_sub(1);
+            let next = if delta < 0 {
+                self.current.saturating_sub(delta.unsigned_abs() as usize)
+            } else {
+                self.current.saturating_add(delta as usize).min(last)
+            };
+            self.go_to_page(next);
         }
-        Message::OpenFile => {
-            let picked = rfd::FileDialog::new()
-                .add_filter("文档", &["ofd", "pdf", "docx"])
-                .add_filter("所有文件", &["*"])
-                .set_title("打开文档")
-                .pick_file();
-            if let Some(path) = picked {
-                app.path = Some(path);
-                app.open_async();
+    }
+
+    fn go_to_page(&mut self, page: usize) {
+        if self.page_sizes.is_empty() {
+            return;
+        }
+        self.current = page.min(self.page_sizes.len() - 1);
+        if self.continuous {
+            self.refresh_plan();
+            if let Some(layout) = self.layout.as_ref()
+                && let Some(slot) = layout.slots.iter().find(|slot| slot.page == self.current)
+            {
+                self.scroll.1 = slot.top_px;
+            }
+        } else {
+            self.scroll = (0.0, 0.0);
+        }
+        self.refresh_plan();
+    }
+
+    fn scroll_by(&mut self, dy: f64) {
+        self.scroll.1 += dy;
+        self.refresh_plan();
+    }
+
+    fn request_thumbnails(&mut self) {
+        let limit = self.page_sizes.len().min(64);
+        for page in 0..limit {
+            if !self.thumbnails.contains_key(&page) {
+                let _ = self.worker.send(WorkerCommand::LoadThumbnail {
+                    page,
+                    max_dimension: 200,
+                });
             }
         }
-        Message::Worker(event) => match event {
-            WorkerEvent::Opened(count) => {
-                app.page_count = count;
-                if app.page >= count {
-                    app.page = 0;
+    }
+
+    fn open_path(&mut self, path: PathBuf) {
+        self.doc_name = file_name(&path);
+        self.path = Some(path.clone());
+        self.status = format!("正在打开 {}…", self.doc_name);
+        let _ = self.worker.send(WorkerCommand::Open {
+            path,
+            password: None,
+        });
+    }
+
+    fn when_opened(&mut self, count: usize, page_sizes: Vec<(f64, f64)>) {
+        self.session += 1;
+        self.page_sizes = if page_sizes.is_empty() {
+            vec![(210.0, 297.0); count]
+        } else {
+            page_sizes
+        };
+        self.current = 0;
+        self.scroll = (0.0, 0.0);
+        self.pages.clear();
+        self.thumbnails.clear();
+        self.outline.clear();
+        self.attachments.clear();
+        self.search_hits.clear();
+        self.mode = DisplayMode::FitWidth;
+        self.status = format!("{} · {} 页", self.doc_name, count);
+        self.refresh_plan();
+        let _ = self.worker.send(WorkerCommand::LoadPage(0));
+        let _ = self.worker.send(WorkerCommand::LoadOutline);
+        let _ = self.worker.send(WorkerCommand::LoadAttachments);
+        if self.sidebar == Some(SidebarTab::Thumbnails) {
+            self.request_thumbnails();
+        }
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::OpenFile => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("文档", &["ofd", "pdf", "docx", "md"])
+                    .add_filter("所有文件", &["*"])
+                    .pick_file()
+                {
+                    self.open_path(path);
                 }
-                app.load_page_async();
             }
-            WorkerEvent::Page {
-                index,
-                page,
-                size_mm,
-                elapsed_ms,
-            } => {
-                // A stale result from a previous page can arrive after a fast flip: drop it.
-                if index != app.page {
-                    return Task::none();
+            Message::Worker(event) => match event {
+                WorkerEvent::Opened { count, page_sizes } => {
+                    self.when_opened(count, page_sizes);
                 }
-                app.scene = Some(page);
-                app.scene_mm = size_mm;
-                app.status = format!(
-                    "{} · 第 {}/{} 页 · {:.0}×{:.0} mm · 解析 {} ms",
-                    file_name_of(&app.path),
-                    index + 1,
-                    app.page_count,
-                    size_mm.0,
-                    size_mm.1,
-                    elapsed_ms
-                );
+                WorkerEvent::Page {
+                    index,
+                    page,
+                    size_mm,
+                    elapsed_ms,
+                } => {
+                    self.pages.insert(index as u32, page);
+                    self.page_mm = Some(size_mm);
+                    self.last_parse_ms = Some(elapsed_ms);
+                    self.refresh_plan();
+                }
+                WorkerEvent::Outline(outline) => self.outline = outline,
+                WorkerEvent::Attachments(attachments) => self.attachments = attachments,
+                WorkerEvent::Thumbnail {
+                    page,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    self.thumbnails
+                        .insert(page, image::Handle::from_rgba(width, height, rgba));
+                }
+                WorkerEvent::Search(hits) => {
+                    self.search_hits = hits;
+                    self.sidebar = Some(SidebarTab::Search);
+                }
+                WorkerEvent::PasswordRequired => {
+                    self.password = Some(PasswordPrompt {
+                        input: String::new(),
+                        message: "此文档已加密，请输入密码".to_owned(),
+                    });
+                    self.status = "需要密码".to_owned();
+                }
+                WorkerEvent::PasswordIncorrect => {
+                    if let Some(prompt) = self.password.as_mut() {
+                        prompt.message = "密码错误，请重试".to_owned();
+                    }
+                    self.status = "密码错误".to_owned();
+                }
+                WorkerEvent::AttachmentSaved { name, path } => {
+                    self.status = format!("已保存 {name} → {}", path.display());
+                }
+                WorkerEvent::Error(error) => self.status = error,
+            },
+            Message::PrevPage => self.step(-1),
+            Message::NextPage => self.step(1),
+            Message::GoToPage(page) => self.go_to_page(page),
+            Message::SetMode(mode) => self.set_mode(mode),
+            Message::ZoomIn => self.apply_zoom(self.effective_zoom() * 1.25),
+            Message::ZoomOut => self.apply_zoom(self.effective_zoom() / 1.25),
+            Message::ToggleContinuous(continuous) => {
+                self.continuous = continuous;
+                self.scroll = (0.0, 0.0);
+                self.refresh_plan();
             }
-            WorkerEvent::Error(error) => app.status = error,
-        },
-        Message::PrevPage => {
-            if app.page > 0 {
-                app.page -= 1;
-                app.load_page_async();
+            Message::ToggleTheme => self.dark = !self.dark,
+            Message::ToggleRenderMode => {
+                self.render_mode = match self.render_mode {
+                    RenderMode::Gpu => RenderMode::Cpu,
+                    RenderMode::Cpu => RenderMode::Gpu,
+                };
+                self.status = format!("{} 渲染", self.render_mode.label());
+            }
+            Message::ToggleSidebar(tab) => {
+                self.sidebar = if self.sidebar == Some(tab) {
+                    None
+                } else {
+                    Some(tab)
+                };
+                if self.sidebar == Some(SidebarTab::Thumbnails) {
+                    self.request_thumbnails();
+                }
+                self.refresh_plan();
+            }
+            Message::SearchChanged(query) => self.search_query = query,
+            Message::SearchSubmit => {
+                if !self.search_query.trim().is_empty() {
+                    let _ = self
+                        .worker
+                        .send(WorkerCommand::Search(self.search_query.clone()));
+                    self.status = format!("搜索「{}」…", self.search_query);
+                }
+            }
+            Message::Scroll(delta) => {
+                let dy = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+                };
+                // Wheel deltas are negative when scrolling down.
+                self.scroll_by(-f64::from(dy) * SCROLL_STEP);
+            }
+            Message::Resize(size) => {
+                self.window_size = (size.width, size.height);
+                self.refresh_plan();
+            }
+            Message::WindowFound(id) => {
+                self.window_id = id;
+                if let Some(id) = id {
+                    return window::scale_factor(id).map(Message::ScaleFactor);
+                }
+            }
+            Message::ScaleFactor(factor) => {
+                self.dpr = factor.max(0.5);
+                self.refresh_plan();
+            }
+            Message::PasswordInput(input) => {
+                if let Some(prompt) = self.password.as_mut() {
+                    prompt.input = input;
+                }
+            }
+            Message::PasswordSubmit => {
+                if let Some(input) = self.password.as_ref().map(|prompt| prompt.input.clone())
+                    && let Some(path) = self.path.clone()
+                {
+                    let _ = self.worker.send(WorkerCommand::Open {
+                        path,
+                        password: Some(input),
+                    });
+                    self.status = "正在校验密码…".to_owned();
+                }
+            }
+            Message::PasswordCancel => {
+                self.password = None;
+                self.status = "已取消".to_owned();
+            }
+            Message::SaveAttachment(id) => {
+                let name = self
+                    .attachments
+                    .iter()
+                    .find(|attachment| attachment.id == id)
+                    .map(|attachment| attachment.name.clone())
+                    .unwrap_or_else(|| "attachment.bin".to_owned());
+                if let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() {
+                    let _ = self.worker.send(WorkerCommand::SaveAttachment { id, path });
+                }
+            }
+            Message::Key(event) => {
+                if let keyboard::Event::KeyPressed { key, .. } = &event
+                    && let Some(message) = key_message(key.as_ref(), self)
+                {
+                    return self.update(message);
+                }
             }
         }
-        Message::NextPage => {
-            if app.page + 1 < app.page_count {
-                app.page += 1;
-                app.load_page_async();
-            }
-        }
-        Message::ZoomIn => {
-            app.zoom = (app.zoom * 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
-        }
-        Message::ZoomOut => {
-            app.zoom = (app.zoom / 1.25).clamp(MIN_ZOOM, MAX_ZOOM);
-        }
-        Message::Reload => {
-            app.open_async();
-        }
-        Message::Key(event) => return handle_key(app, event),
+        Task::none()
     }
-    Task::none()
-}
 
-fn handle_key(app: &mut App, event: keyboard::Event) -> Task<Message> {
-    use keyboard::key::Named;
-    if let keyboard::Event::KeyPressed { key, .. } = event {
-        match key.as_ref() {
-            keyboard::Key::Named(Named::ArrowLeft | Named::PageUp) => {
-                return update(app, Message::PrevPage);
-            }
-            keyboard::Key::Named(
-                Named::ArrowRight | Named::PageDown | Named::Space | Named::Enter,
-            ) => return update(app, Message::NextPage),
-            keyboard::Key::Character(character) if matches!(character, "+" | "=") => {
-                return update(app, Message::ZoomIn);
-            }
-            keyboard::Key::Character(character) if character == "-" => {
-                return update(app, Message::ZoomOut);
-            }
-            keyboard::Key::Character(character) if character == "r" => {
-                return update(app, Message::Reload);
-            }
-            _ => {}
+    fn theme(&self) -> Theme {
+        if self.dark {
+            Theme::Dark
+        } else {
+            Theme::Light
         }
     }
-    Task::none()
-}
 
-fn subscription(_app: &App) -> Subscription<Message> {
-    Subscription::batch([
-        keyboard::listen().map(Message::Key),
-        Subscription::run(worker_event_stream),
-    ])
-}
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            Subscription::run(worker_event_stream),
+            keyboard::listen().map(Message::Key),
+            iced::event::listen_with(|event, _status, _window| match event {
+                iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                    Some(Message::Scroll(delta))
+                }
+                _ => None,
+            }),
+            window::resize_events().map(|(_, size)| Message::Resize(size)),
+        ])
+    }
 
-fn view(app: &App) -> Element<'_, Message> {
-    let stage: Element<'_, Message> = match &app.scene {
-        Some(page) => shader(PageScene {
-            page: Arc::clone(page),
-            page_index: app.page,
-            page_mm: app.scene_mm,
-            zoom: app.zoom,
-            render_mode: app.render_mode,
+    fn view(&self) -> Element<'_, Message> {
+        let toolbar = self.toolbar();
+        let body: Element<'_, Message> = if self.sidebar.is_some() {
+            row![self.sidebar(), self.page_area()]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            self.page_area()
+        };
+        let status = self.status_bar();
+        let base = column![toolbar, body, status]
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        if self.password.is_some() {
+            stack![base, self.password_overlay()].into()
+        } else {
+            base.into()
+        }
+    }
+
+    fn toolbar(&self) -> Element<'_, Message> {
+        let count = self.page_sizes.len();
+        let page_label = if count == 0 {
+            "0 / 0".to_owned()
+        } else {
+            format!("{} / {}", self.current + 1, count)
+        };
+
+        let mut modes = row![].spacing(4);
+        for (mode, label) in [
+            (DisplayMode::ActualSize, "1:1"),
+            (DisplayMode::FitWidth, "适宽"),
+            (DisplayMode::FitHeight, "适高"),
+            (DisplayMode::FitPage, "整页"),
+        ] {
+            let active = self.mode == mode;
+            modes = modes.push(
+                button(text(label))
+                    .padding([4, 8])
+                    .style(if active { button::primary } else { button::secondary })
+                    .on_press(Message::SetMode(mode)),
+            );
+        }
+
+        let mut side = row![].spacing(2);
+        for tab in [
+            SidebarTab::Thumbnails,
+            SidebarTab::Outline,
+            SidebarTab::Attachments,
+            SidebarTab::Search,
+        ] {
+            let active = self.sidebar == Some(tab);
+            side = side.push(
+                button(text(tab.label()))
+                    .padding([4, 6])
+                    .style(if active { button::primary } else { button::secondary })
+                    .on_press(Message::ToggleSidebar(tab)),
+            );
+        }
+
+        container(
+            row![
+                button("打开文件").on_press(Message::OpenFile),
+                button("上一页").on_press(Message::PrevPage),
+                text(page_label).width(Length::Fixed(64.0)),
+                button("下一页").on_press(Message::NextPage),
+                Space::new().width(Length::Fixed(6.0)),
+                modes,
+                Space::new().width(Length::Fixed(6.0)),
+                button("−").on_press(Message::ZoomOut),
+                text(format!("{:.0}%", self.effective_zoom() * 100.0)).width(Length::Fixed(52.0)),
+                button("+").on_press(Message::ZoomIn),
+                Space::new().width(Length::Fixed(6.0)),
+                toggler(self.continuous)
+                    .label("连续滚动")
+                    .on_toggle(Message::ToggleContinuous),
+                Space::new().width(Length::Fixed(6.0)),
+                side,
+                Space::new().width(Length::Fill),
+                button(text(format!("{} 渲染", self.render_mode.label())))
+                    .padding([4, 6])
+                    .on_press(Message::ToggleRenderMode),
+                toggler(self.dark)
+                    .label("深色")
+                    .on_toggle(|_| Message::ToggleTheme),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .padding([6, 8]),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(TOOLBAR_HEIGHT))
+        .style(container::bordered_box)
+        .into()
+    }
+
+    fn page_area(&self) -> Element<'_, Message> {
+        if self.placements.is_empty() {
+            return container(
+                text(if self.page_sizes.is_empty() {
+                    "打开一个文档开始"
+                } else {
+                    "正在渲染…"
+                })
+                .size(18),
+            )
+            .center(Length::Fill)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        }
+
+        shader(PageScene {
+            placements: self.placements.clone(),
+            viewport_px: self.viewport_px,
+            pages: self.pages.clone(),
+            session: self.session,
+            render_mode: self.render_mode,
         })
         .width(Length::Fill)
         .height(Length::Fill)
-        .into(),
-        None => container(text(&app.status).size(16))
-            .center(Length::Fill)
-            .into(),
-    };
+        .into()
+    }
 
-    let file_name = file_name_of(&app.path);
-
-    let toolbar = row![
-        button(text("打开文件").size(14))
-            .padding([6, 14])
-            .on_press(Message::OpenFile),
-        Space::new().width(12.0),
-        button(text("上一页").size(13))
-            .padding([5, 10])
-            .on_press(Message::PrevPage),
-        button(text("下一页").size(13))
-            .padding([5, 10])
-            .on_press(Message::NextPage),
-        button(text("放大").size(13))
-            .padding([5, 10])
-            .on_press(Message::ZoomIn),
-        button(text("缩小").size(13))
-            .padding([5, 10])
-            .on_press(Message::ZoomOut),
-        Space::new().width(10.0),
-        toggler(matches!(app.render_mode, RenderMode::Gpu))
-            .label("GPU 渲染")
-            .on_toggle(Message::SetGpu),
-        Space::new().width(Length::Fill),
-        text(file_name).size(13),
-    ]
-    .align_y(Alignment::Center)
-    .padding([6, 8])
-    .spacing(4);
-
-    column![
-        toolbar,
-        container(stage)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(8),
+    fn sidebar(&self) -> Element<'_, Message> {
+        let tab = self.sidebar.unwrap_or(SidebarTab::Thumbnails);
+        let content: Element<'_, Message> = match tab {
+            SidebarTab::Thumbnails => self.thumbnails_panel(),
+            SidebarTab::Outline => self.outline_panel(),
+            SidebarTab::Attachments => self.attachments_panel(),
+            SidebarTab::Search => self.search_panel(),
+        };
         container(
-            text(format!("{} · {}", app.status, app.render_mode.label())).size(13)
+            column![text(tab.label()).size(15), content]
+                .spacing(8)
+                .padding(8),
         )
-        .padding(6),
-    ]
-    .into()
-}
-
-// ==================== iced custom shader primitive ====================
-
-struct PageScene {
-    page: Arc<Page>,
-    page_index: usize,
-    page_mm: (f64, f64),
-    zoom: f64,
-    render_mode: RenderMode,
-}
-
-impl shader::Program<Message> for PageScene {
-    type State = ();
-    type Primitive = PagePrimitive;
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        _cursor: mouse::Cursor,
-        _bounds: Rectangle,
-    ) -> Self::Primitive {
-        PagePrimitive {
-            page: Arc::clone(&self.page),
-            page_index: self.page_index,
-            page_mm: self.page_mm,
-            zoom: self.zoom,
-            render_mode: self.render_mode,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct PagePrimitive {
-    page: Arc<Page>,
-    page_index: usize,
-    page_mm: (f64, f64),
-    zoom: f64,
-    render_mode: RenderMode,
-}
-
-impl shader::Primitive for PagePrimitive {
-    type Pipeline = PagePipeline;
-
-    fn prepare(
-        &self,
-        pipeline: &mut Self::Pipeline,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        bounds: &Rectangle,
-        viewport: &Viewport,
-    ) {
-        pipeline.prepare_frame(
-            device,
-            queue,
-            &self.page,
-            self.page_index,
-            self.page_mm,
-            self.zoom,
-            self.render_mode,
-            bounds,
-            viewport,
-        );
+        .width(Length::Fixed(SIDEBAR_WIDTH))
+        .height(Length::Fill)
+        .style(container::bordered_box)
+        .into()
     }
 
-    fn render(
-        &self,
-        pipeline: &Self::Pipeline,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        clip_bounds: &Rectangle<u32>,
-    ) {
-        pipeline.draw(encoder, target, clip_bounds);
-    }
-}
-
-// ==================== tile pipeline ====================
-
-/// Budget for cached tile textures (RGBA bytes + per-tile overhead).
-const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
-
-/// A tile texture and everything needed to draw it.
-struct TileEntry {
-    bind_group: wgpu::BindGroup,
-    /// NDC rect of this tile: [left, top, right, bottom].
-    uniform: wgpu::Buffer,
-    bytes: usize,
-    last_used: u64,
-    /// Keeps the underlying texture alive (GPU backend target or CPU upload).
-    _keepalive: TileKeepalive,
-}
-
-enum TileKeepalive {
-    Gpu(WgpuTarget),
-    Cpu(wgpu::Texture),
-}
-
-struct PagePipeline {
-    blit: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    context: Option<Arc<WgpuContext>>,
-    backend: Option<WgpuBackend>,
-    tiles: HashMap<TileKey, TileEntry>,
-    bytes: usize,
-    frame: u64,
-    /// Tiles to draw this frame, in draw order.
-    draw_list: Vec<TileKey>,
-    /// (page pointer, page index, DPI bucket, render mode) the cached tiles belong to.
-    identity: Option<(usize, u32, u32, u8)>,
-}
-
-impl shader::Pipeline for PagePipeline {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("page.blit.shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                "page.wgsl"
-            ))),
-        });
-
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("page.blit.bind_group_layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("page.blit.sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("page.blit.pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
-
-        let fragment_entry = if format.is_srgb() {
-            "fs_srgb"
-        } else {
-            "fs_unorm"
-        };
-
-        let blit = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("page.blit.pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(fragment_entry),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            multiview: None,
-            cache: None,
-        });
-
-        let _ = queue;
-
-        Self {
-            blit,
-            bind_group_layout,
-            sampler,
-            context: None,
-            backend: None,
-            tiles: HashMap::new(),
-            bytes: 0,
-            frame: 0,
-            draw_list: Vec::new(),
-            identity: None,
-        }
-    }
-}
-
-impl PagePipeline {
-    fn ensure_backend(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        if self.context.is_none() {
-            let context = Arc::new(WgpuContext::from_device_queue(
-                device.clone(),
-                queue.clone(),
-            ));
-            self.backend = WgpuBackend::from_shared(Arc::clone(&context)).ok();
-            self.context = Some(context);
-        }
-        self.backend.is_some()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn prepare_frame(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        page: &Arc<Page>,
-        page_index: usize,
-        page_mm: (f64, f64),
-        zoom: f64,
-        render_mode: RenderMode,
-        bounds: &Rectangle,
-        viewport: &Viewport,
-    ) {
-        let (width_mm, height_mm) = page_mm;
-        if !(width_mm > 0.0 && height_mm > 0.0) {
-            self.draw_list.clear();
-            return;
-        }
-
-        let scale_factor = viewport.scale_factor();
-        let widget_width = (bounds.width * scale_factor).max(1.0);
-        let widget_height = (bounds.height * scale_factor).max(1.0);
-
-        // DPI at zoom 1 that fits the page, then quantized to a 16-DPI bucket for stability.
-        // The display scale is computed separately, so quantization never shrinks the page on screen.
-        let px_per_mm = (widget_width / width_mm as f32).min(widget_height / height_mm as f32);
-        let display_width = width_mm as f32 * px_per_mm * zoom as f32;
-        let base_fit = px_per_mm * 25.4 * zoom as f32;
-        let base_dpi = (base_fit / 16.0).floor() * 16.0;
-        let dpi_value = base_dpi.clamp(32.0, 400.0);
-        let dpi_bucket_value = dpi_bucket(f64::from(dpi_value));
-        let dpi = f64::from(dpi_bucket_value);
-
-        let (page_width, page_height) = page_device_size(page_mm, dpi);
-        if page_width == 0 || page_height == 0 {
-            self.draw_list.clear();
-            return;
-        }
-
-        // Screen pixels per texture pixel, and the centered page offset in screen pixels.
-        let display_scale = display_width / page_width as f32;
-        let offset_x = (widget_width - page_width as f32 * display_scale) * 0.5;
-        let offset_y = (widget_height - page_height as f32 * display_scale) * 0.5;
-
-        // Visible region in page device pixels (center-cropped when zoomed in).
-        let visible_width = ((widget_width / display_scale).ceil() as u32).min(page_width);
-        let visible_height = ((widget_height / display_scale).ceil() as u32).min(page_height);
-        let x0 = (page_width - visible_width) / 2;
-        let y0 = (page_height - visible_height) / 2;
-
-        let Some((col0, col1, row0, row1)) = tile_range(
-            (page_width, page_height),
-            (x0, y0, x0 + visible_width, y0 + visible_height),
-        ) else {
-            self.draw_list.clear();
-            return;
-        };
-
-        let identity = (
-            Arc::as_ptr(page) as usize,
-            page_index as u32,
-            dpi_bucket_value,
-            match render_mode {
-                RenderMode::Gpu => 0,
-                RenderMode::Cpu => 1,
-            },
-        );
-        if self.identity != Some(identity) {
-            self.tiles.clear();
-            self.bytes = 0;
-            self.identity = Some(identity);
-        }
-
-        if !self.ensure_backend(device, queue) {
-            self.draw_list.clear();
-            return;
-        }
-
-        self.frame += 1;
-        let started = Instant::now();
-        let mut draw_list = Vec::new();
-        let mut rendered = 0usize;
-
-        for row in row0..=row1 {
-            for col in col0..=col1 {
-                let key = TileKey::new(page_index, dpi_bucket_value, col, row);
-                let size = tile_size((page_width, page_height), col, row);
-                let origin = (col * TILE_PX, row * TILE_PX);
-
-                if !self.tiles.contains_key(&key) {
-                    let ok = match render_mode {
-                        RenderMode::Cpu => {
-                            self.render_tile_cpu(device, queue, page, key, size, dpi, origin)
-                        }
-                        RenderMode::Gpu => {
-                            self.render_tile_gpu(device, queue, page, key, size, dpi, origin)
-                                || self.render_tile_cpu(device, queue, page, key, size, dpi, origin)
-                        }
-                    };
-                    if !ok {
-                        continue;
-                    }
-                    rendered += 1;
-                }
-
-                // NDC rect of the tile: [left, top, right, bottom].
-                let left = (2.0 * (offset_x + origin.0 as f32 * display_scale) / widget_width) - 1.0;
-                let right = (2.0
-                    * (offset_x + (origin.0 + size.0) as f32 * display_scale)
-                    / widget_width)
-                    - 1.0;
-                let top = 1.0
-                    - (2.0 * (offset_y + origin.1 as f32 * display_scale) / widget_height);
-                let bottom = 1.0
-                    - (2.0
-                        * (offset_y + (origin.1 + size.1) as f32 * display_scale)
-                        / widget_height);
-
-                if let Some(entry) = self.tiles.get_mut(&key) {
-                    entry.last_used = self.frame;
-                    queue.write_buffer(
-                        &entry.uniform,
-                        0,
-                        bytemuck::cast_slice(&[left, top, right, bottom]),
-                    );
-                }
-                draw_list.push(key);
+    fn thumbnails_panel(&self) -> Element<'_, Message> {
+        let mut list = column![].spacing(8);
+        for page in 0..self.page_sizes.len().min(64) {
+            let label = text(format!("第 {} 页", page + 1)).size(12);
+            let preview: Element<'_, Message> = match self.thumbnails.get(&page) {
+                Some(handle) => image(handle.clone())
+                    .width(Length::Fixed(120.0))
+                    .content_fit(ContentFit::Contain)
+                    .into(),
+                None => text("…").size(12).into(),
+            };
+            let mut entry = button(column![preview, label].spacing(4).align_x(Alignment::Center))
+                .padding(4)
+                .width(Length::Fill);
+            if page != self.current {
+                entry = entry.style(button::secondary);
             }
+            list = list.push(entry.on_press(Message::GoToPage(page)));
         }
+        if self.thumbnails.len() < self.page_sizes.len() {
+            list = list.push(text("正在生成缩略图…").size(11));
+        }
+        scrollable(list).height(Length::Fill).into()
+    }
 
-        self.draw_list = draw_list;
-        self.evict();
-
-        if rendered > 0 {
-            eprintln!(
-                "tiles: rendered {rendered}, visible {}, cached {} ({:.1} MB), {:.0} ms, {dpi_bucket_value} DPI",
-                self.draw_list.len(),
-                self.tiles.len(),
-                self.bytes as f64 / (1024.0 * 1024.0),
-                started.elapsed().as_millis()
+    fn outline_panel(&self) -> Element<'_, Message> {
+        if self.outline.is_empty() {
+            return text("无大纲").size(12).into();
+        }
+        let mut flattened = Vec::new();
+        flatten_outline(&self.outline, 0, &mut flattened);
+        let mut list = column![].spacing(2);
+        for (depth, title, page) in flattened {
+            list = list.push(
+                button(text(format!("{}{}", "    ".repeat(depth), title)).size(13))
+                    .padding([2, 6])
+                    .width(Length::Fill)
+                    .style(button::text)
+                    .on_press(Message::GoToPage(page)),
             );
         }
+        scrollable(list).height(Length::Fill).into()
     }
 
-    /// Render one tile with folio's wgpu backend (shared device, no readback).
-    #[allow(clippy::too_many_arguments)]
-    fn render_tile_gpu(
-        &mut self,
-        device: &wgpu::Device,
-        _queue: &wgpu::Queue,
-        page: &Arc<Page>,
-        key: TileKey,
-        size: (u32, u32),
-        dpi: f64,
-        origin: (u32, u32),
-    ) -> bool {
-        let Some(context) = self.context.as_ref() else {
-            return false;
+    fn attachments_panel(&self) -> Element<'_, Message> {
+        if self.attachments.is_empty() {
+            return text("无附件").size(12).into();
+        }
+        let mut list = column![].spacing(6);
+        for attachment in &self.attachments {
+            list = list.push(
+                row![
+                    text(attachment.name.clone()).size(12).width(Length::Fill),
+                    button("保存")
+                        .padding([2, 6])
+                        .on_press(Message::SaveAttachment(attachment.id)),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        scrollable(list).height(Length::Fill).into()
+    }
+
+    fn search_panel(&self) -> Element<'_, Message> {
+        let input = text_input("关键字…", &self.search_query)
+            .on_input(Message::SearchChanged)
+            .on_submit(Message::SearchSubmit);
+        if self.search_hits.is_empty() {
+            return column![
+                input,
+                text(if self.search_query.is_empty() {
+                    "输入关键字后回车"
+                } else {
+                    "无结果"
+                })
+                .size(12),
+            ]
+            .spacing(6)
+            .into();
+        }
+        let mut list = column![input].spacing(6);
+        for hit in &self.search_hits {
+            list = list.push(
+                button(text(format!("第 {} 页", hit.page + 1)).size(13))
+                    .padding([2, 6])
+                    .width(Length::Fill)
+                    .style(button::text)
+                    .on_press(Message::GoToPage(hit.page)),
+            );
+        }
+        scrollable(list).height(Length::Fill).into()
+    }
+
+    fn status_bar(&self) -> Element<'_, Message> {
+        let mut parts = vec![self.doc_name.clone()];
+        if !self.page_sizes.is_empty() {
+            parts.push(format!(
+                "第 {} / {} 页",
+                self.current + 1,
+                self.page_sizes.len()
+            ));
+        }
+        parts.push(format!("{:.0}%", self.effective_zoom() * 100.0));
+        parts.push(self.mode.label().to_owned());
+        if let Some((width, height)) = self.page_mm {
+            parts.push(format!("{width:.0}\u{00d7}{height:.0} mm"));
+        }
+        parts.push(format!("{} DPI", self.dpi));
+        parts.push(format!("{} 渲染", self.render_mode.label()));
+        if let Some(ms) = self.last_parse_ms {
+            parts.push(format!("解析 {ms} ms"));
+        }
+        parts.push(self.status.clone());
+        container(text(parts.join("  ·  ")).size(12))
+            .width(Length::Fill)
+            .height(Length::Fixed(STATUS_HEIGHT))
+            .padding([4, 8])
+            .style(container::bordered_box)
+            .into()
+    }
+
+    fn password_overlay(&self) -> Element<'_, Message> {
+        let Some(prompt) = self.password.as_ref() else {
+            return Space::new().into();
         };
-        let Some(backend) = self.backend.as_ref() else {
-            return false;
-        };
-        if !scene_supported_with(&page.content, &backend.capabilities()) {
-            return false;
-        }
-        let Ok(target) = WgpuTarget::from_pixels(context, size.0, size.1, dpi) else {
-            return false;
-        };
-        if backend
-            .render_region(
-                &page.content,
-                &target,
-                (f64::from(origin.0), f64::from(origin.1)),
-            )
-            .is_err()
-        {
-            return false;
-        }
-        let view = target.texture().create_view(&wgpu::TextureViewDescriptor::default());
-        self.insert_tile(device, key, size, view, TileKeepalive::Gpu(target))
+        let card = container(
+            column![
+                text("加密文档").size(18),
+                text(prompt.message.clone()).size(13),
+                text_input("密码", &prompt.input)
+                    .secure(true)
+                    .on_input(Message::PasswordInput)
+                    .on_submit(Message::PasswordSubmit),
+                row![
+                    button("打开").on_press(Message::PasswordSubmit),
+                    button("取消").on_press(Message::PasswordCancel),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10)
+            .width(Length::Fixed(320.0)),
+        )
+        .padding(20)
+        .style(container::bordered_box);
+
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center(Length::Fill)
+            .style(container::dark)
+            .into()
     }
+}
 
-    /// Render one tile with vello_cpu, then upload it as a texture.
-    #[allow(clippy::too_many_arguments)]
-    fn render_tile_cpu(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        page: &Arc<Page>,
-        key: TileKey,
-        size: (u32, u32),
-        dpi: f64,
-        origin: (u32, u32),
-    ) -> bool {
-        let mut cpu = CpuRasterizer::new();
-        let view = TileView {
-            key,
-            size_px: size,
-            origin_px: (f64::from(origin.0), f64::from(origin.1)),
-            dpi,
-        };
-        let Ok(image) = cpu.rasterize(page, &view) else {
-            return false;
-        };
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
 
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("page.tile.cpu"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &image.data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.0 * 4),
-                rows_per_image: Some(size.1),
-            },
-            wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.insert_tile(device, key, size, view, TileKeepalive::Cpu(texture))
+fn flatten_outline(items: &[OutlineItem], depth: usize, out: &mut Vec<(usize, String, usize)>) {
+    for item in items {
+        out.push((depth, item.title.clone(), item.destination.page));
+        flatten_outline(&item.children, depth + 1, out);
     }
+}
 
-    fn insert_tile(
-        &mut self,
-        device: &wgpu::Device,
-        key: TileKey,
-        size: (u32, u32),
-        view: wgpu::TextureView,
-        keepalive: TileKeepalive,
-    ) -> bool {
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("page.tile.rect"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("page.tile.bind_group"),
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-
-        let bytes = size.0 as usize * size.1 as usize * 4 + 256;
-        self.tiles.insert(
-            key,
-            TileEntry {
-                bind_group,
-                uniform,
-                bytes,
-                last_used: self.frame,
-                _keepalive: keepalive,
-            },
-        );
-        self.bytes += bytes;
-        true
+fn key_message(key: keyboard::Key<&str>, app: &App) -> Option<Message> {
+    use keyboard::Key;
+    use keyboard::key::Named;
+    match key {
+        Key::Named(Named::ArrowLeft) | Key::Named(Named::PageUp) => Some(Message::PrevPage),
+        Key::Named(Named::ArrowRight) | Key::Named(Named::PageDown) | Key::Named(Named::Space) => {
+            Some(Message::NextPage)
+        }
+        Key::Named(Named::Home) => Some(Message::GoToPage(0)),
+        Key::Named(Named::End) => Some(Message::GoToPage(
+            app.page_sizes.len().saturating_sub(1),
+        )),
+        Key::Named(Named::Escape) => Some(Message::PasswordCancel),
+        Key::Character(character) => match character {
+            "+" | "=" => Some(Message::ZoomIn),
+            "-" | "_" => Some(Message::ZoomOut),
+            "0" => Some(Message::SetMode(DisplayMode::ActualSize)),
+            "f" | "F" => Some(Message::SetMode(DisplayMode::FitWidth)),
+            "p" | "P" => Some(Message::SetMode(DisplayMode::FitPage)),
+            "c" | "C" => Some(Message::ToggleContinuous(!app.continuous)),
+            "o" | "O" => Some(Message::OpenFile),
+            _ => None,
+        },
+        _ => None,
     }
+}
 
-    /// Drop least-recently-used tiles that are not visible in this frame.
-    fn evict(&mut self) {
-        if self.bytes <= TILE_BUDGET_BYTES {
-            return;
-        }
-        let mut keys: Vec<TileKey> = self.tiles.keys().copied().collect();
-        keys.sort_by_key(|key| self.tiles.get(key).map(|entry| entry.last_used).unwrap_or(0));
-        for key in keys {
-            if self.bytes <= TILE_BUDGET_BYTES {
-                break;
-            }
-            if self.draw_list.contains(&key) {
-                continue;
-            }
-            if let Some(entry) = self.tiles.remove(&key) {
-                self.bytes = self.bytes.saturating_sub(entry.bytes);
-            }
-        }
-    }
-
-    fn draw(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        clip_bounds: &Rectangle<u32>,
-    ) {
-        if self.draw_list.is_empty() {
-            return;
-        }
-
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("page.tiles"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        pass.set_viewport(
-            clip_bounds.x as f32,
-            clip_bounds.y as f32,
-            clip_bounds.width as f32,
-            clip_bounds.height as f32,
-            0.0,
-            1.0,
-        );
-        pass.set_scissor_rect(
-            clip_bounds.x,
-            clip_bounds.y,
-            clip_bounds.width,
-            clip_bounds.height,
-        );
-        pass.set_pipeline(&self.blit);
-
-        for key in &self.draw_list {
-            let Some(entry) = self.tiles.get(key) else {
-                continue;
-            };
-            pass.set_bind_group(0, &entry.bind_group, &[]);
-            pass.draw(0..6, 0..1);
-        }
-    }
+fn main() -> iced::Result {
+    iced::application(App::new, App::update, App::view)
+        .title("OFDBox Reader · iced")
+        .window_size(Size::new(1200.0, 860.0))
+        .theme(App::theme)
+        .subscription(App::subscription)
+        .run()
 }

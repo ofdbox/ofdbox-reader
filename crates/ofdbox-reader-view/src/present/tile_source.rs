@@ -68,7 +68,7 @@ impl TileSource {
     }
 
     /// Create with the wgpu backend (desktop/WebGPU).
-    #[cfg(feature = "wgpu")]
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
     pub fn with_wgpu(budget_bytes: usize) -> Result<Self, TileSourceError> {
         let rasterizer = crate::raster::wgpu::WgpuRasterizer::new()?;
         Ok(Self {

@@ -52,6 +52,22 @@ pub enum ViewError {
     Reader(#[from] ReaderError),
 }
 
+impl ViewError {
+    /// Whether opening failed because the document needs a password.
+    pub fn is_password_required(&self) -> bool {
+        match self {
+            Self::Reader(error) => error.is_password_required(),
+        }
+    }
+
+    /// Whether the supplied password was incorrect.
+    pub fn is_password_incorrect(&self) -> bool {
+        match self {
+            Self::Reader(error) => error.is_password_incorrect(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct PrevFrame {
     viewport_css: (f64, f64),
@@ -117,6 +133,23 @@ impl ViewCore {
     /// Open a document and return the page count.
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, ViewError> {
         let count = self.session.open_bytes(bytes)?;
+        self.session.set_compact_level(self.compact_level);
+        self.page_sizes = self.session.page_sizes()?;
+        self.current = 0;
+        self.scroll = (0.0, 0.0);
+        self.search_overlays.clear();
+        self.selection_overlays.clear();
+        self.invalidate();
+        Ok(count)
+    }
+
+    /// Open an encrypted document with a password and return the page count.
+    pub fn open_bytes_with_password(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+    ) -> Result<usize, ViewError> {
+        let count = self.session.open_bytes_with_password(bytes, password)?;
         self.session.set_compact_level(self.compact_level);
         self.page_sizes = self.session.page_sizes()?;
         self.current = 0;

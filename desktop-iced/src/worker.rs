@@ -1,0 +1,231 @@
+//! Background document thread.
+//!
+//! `ViewCore` owns a `DocumentSource` that is not `Send`, so it cannot move across threads.
+//! This thread owns the `ViewCore`; the UI thread sends commands and receives plain,
+//! `Send` results (`Arc<Page>`, RGBA thumbnails, outline/attachment/search lists).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use ofdbox_folio::ir::Page;
+use ofdbox_reader_core::{
+    AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, ThumbnailOptions,
+};
+use ofdbox_reader_view::{CpuRasterizer, ViewCore};
+
+pub enum WorkerCommand {
+    Open {
+        path: PathBuf,
+        password: Option<String>,
+    },
+    LoadPage(usize),
+    LoadOutline,
+    LoadAttachments,
+    LoadThumbnail {
+        page: usize,
+        max_dimension: u32,
+    },
+    Search(String),
+    SaveAttachment {
+        id: AttachmentId,
+        path: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum WorkerEvent {
+    Opened {
+        count: usize,
+        page_sizes: Vec<(f64, f64)>,
+    },
+    Page {
+        index: usize,
+        page: Arc<Page>,
+        size_mm: (f64, f64),
+        elapsed_ms: u128,
+    },
+    Outline(Vec<OutlineItem>),
+    Attachments(Vec<AttachmentInfo>),
+    Thumbnail {
+        page: usize,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    Search(Vec<SearchHitInfo>),
+    PasswordRequired,
+    PasswordIncorrect,
+    AttachmentSaved { name: String, path: PathBuf },
+    Error(String),
+}
+
+pub fn spawn(
+    events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
+) -> std::sync::mpsc::Sender<WorkerCommand> {
+    let (commands, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("ofdbox-document".to_owned())
+        .spawn(move || {
+            let mut core: Option<ViewCore> = None;
+            while let Ok(command) = receiver.recv() {
+                match command {
+                    WorkerCommand::Open { path, password } => {
+                        let bytes = match std::fs::read(&path) {
+                            Ok(bytes) => bytes,
+                            Err(error) => {
+                                let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                    "failed to read {path:?}: {error}"
+                                )));
+                                continue;
+                            }
+                        };
+                        let mut candidate = ViewCore::new();
+                        let opened = match password.as_deref() {
+                            Some(password) => {
+                                candidate.open_bytes_with_password(bytes, Some(password))
+                            }
+                            None => candidate.open_bytes(bytes),
+                        };
+                        match opened {
+                            Ok(count) => {
+                                let page_sizes = candidate.page_sizes().to_vec();
+                                core = Some(candidate);
+                                if events
+                                    .unbounded_send(WorkerEvent::Opened { count, page_sizes })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let event = if error.is_password_required() {
+                                    WorkerEvent::PasswordRequired
+                                } else if error.is_password_incorrect() {
+                                    WorkerEvent::PasswordIncorrect
+                                } else {
+                                    WorkerEvent::Error(error.to_string())
+                                };
+                                if events.unbounded_send(event).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    WorkerCommand::LoadPage(index) => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        let started = Instant::now();
+                        match core.page(index) {
+                            Ok(page) => {
+                                let size_mm = core
+                                    .page_sizes()
+                                    .get(index)
+                                    .copied()
+                                    .unwrap_or((210.0, 297.0));
+                                let event = WorkerEvent::Page {
+                                    index,
+                                    page,
+                                    size_mm,
+                                    elapsed_ms: started.elapsed().as_millis(),
+                                };
+                                if events.unbounded_send(event).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = events
+                                    .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                            }
+                        }
+                    }
+                    WorkerCommand::LoadOutline => {
+                        let Some(core) = core.as_ref() else {
+                            continue;
+                        };
+                        let outline = core.session().outline().to_vec();
+                        let _ = events.unbounded_send(WorkerEvent::Outline(outline));
+                    }
+                    WorkerCommand::LoadAttachments => {
+                        let Some(core) = core.as_ref() else {
+                            continue;
+                        };
+                        let attachments = core.session().attachments().to_vec();
+                        let _ = events.unbounded_send(WorkerEvent::Attachments(attachments));
+                    }
+                    WorkerCommand::LoadThumbnail { page, max_dimension } => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        let rendered: Result<_, String> = (|| {
+                            let page = core.page(page).map_err(|error| error.to_string())?;
+                            let size = page.display_size();
+                            let longest = size.width.max(size.height).max(1.0);
+                            let dpi = (f64::from(max_dimension) * 25.4 / longest)
+                                .min(ThumbnailOptions::default().max_dpi)
+                                .clamp(4.0, 300.0);
+                            let mut rasterizer = CpuRasterizer::new();
+                            rasterizer
+                                .rasterize_page(&page, dpi)
+                                .map_err(|error| error.to_string())
+                        })();
+                        if let Ok(image) = rendered {
+                            let event = WorkerEvent::Thumbnail {
+                                page,
+                                width: image.width,
+                                height: image.height,
+                                rgba: image.data,
+                            };
+                            if events.unbounded_send(event).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    WorkerCommand::Search(query) => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        match core.session_mut().search(&query) {
+                            Ok(hits) => {
+                                let _ = events.unbounded_send(WorkerEvent::Search(hits));
+                            }
+                            Err(error) => {
+                                let _ =
+                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
+                            }
+                        }
+                    }
+                    WorkerCommand::SaveAttachment { id, path } => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        match core.session_mut().attachment_bytes(id) {
+                            Ok(bytes) => match std::fs::write(&path, bytes) {
+                                Ok(()) => {
+                                    let name = path
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    let _ = events.unbounded_send(
+                                        WorkerEvent::AttachmentSaved { name, path },
+                                    );
+                                }
+                                Err(error) => {
+                                    let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                        "failed to save attachment: {error}"
+                                    )));
+                                }
+                            },
+                            Err(error) => {
+                                let _ = events
+                                    .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .expect("failed to spawn document thread");
+    commands
+}

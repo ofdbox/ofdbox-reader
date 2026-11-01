@@ -2,3 +2,5 @@
 **/*.rs.bk
 .dx
 .DS_Store
+
+desktop-iced/*.png
