@@ -26,7 +26,7 @@ use iced::keyboard;
 use iced::mouse;
 use iced::widget::shader;
 use iced::widget::shader::Viewport;
-use iced::widget::{button, column, container, row, text, Space};
+use iced::widget::{button, column, container, row, text, toggler, Space};
 use iced::wgpu;
 use iced::{Alignment, Element, Length, Rectangle, Subscription};
 
@@ -37,6 +37,24 @@ use ofdbox_reader_view::{CpuRasterizer, ViewCore, dpi_bucket, page_device_size};
 
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 4.0;
+
+/// 页面渲染后端选择。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenderMode {
+    /// folio wgpu 后端（共享 iced 设备）；页面含图片/混合模式时自动回退 CPU。
+    Gpu,
+    /// 强制 vello_cpu 渲染。
+    Cpu,
+}
+
+impl RenderMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Gpu => "GPU 渲染（零拷贝，不支持时回退 CPU）",
+            Self::Cpu => "CPU 渲染（vello_cpu）",
+        }
+    }
+}
 
 fn main() -> iced::Result {
     let mut args = std::env::args().skip(1);
@@ -62,6 +80,7 @@ struct App {
     page: usize,
     page_count: usize,
     zoom: f64,
+    render_mode: RenderMode,
     scene: Option<Arc<Page>>,
     scene_mm: (f64, f64),
     status: String,
@@ -75,6 +94,7 @@ enum Message {
     ZoomIn,
     ZoomOut,
     Reload,
+    SetGpu(bool),
     Key(keyboard::Event),
 }
 
@@ -86,6 +106,7 @@ impl App {
             page: start_page,
             page_count: 0,
             zoom: 1.0,
+            render_mode: RenderMode::Gpu,
             scene: None,
             scene_mm: (0.0, 0.0),
             status: String::new(),
@@ -143,7 +164,7 @@ impl App {
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.status = format!(
-                    "{file_name} · 第 {}/{} 页 · {:.0}×{:.0} mm · 共享 iced wgpu 27 设备（零拷贝）· 加载 {:.0} ms",
+                    "{file_name} · 第 {}/{} 页 · {:.0}×{:.0} mm · 加载 {:.0} ms",
                     self.page + 1,
                     self.page_count,
                     self.scene_mm.0,
@@ -158,6 +179,9 @@ impl App {
 
 fn update(app: &mut App, message: Message) {
     match message {
+        Message::SetGpu(gpu) => {
+            app.render_mode = if gpu { RenderMode::Gpu } else { RenderMode::Cpu };
+        }
         Message::OpenFile => {
             let picked = rfd::FileDialog::new()
                 .add_filter("文档", &["ofd", "pdf", "docx"])
@@ -226,6 +250,7 @@ fn view(app: &App) -> Element<'_, Message> {
             page: Arc::clone(page),
             page_mm: app.scene_mm,
             zoom: app.zoom,
+            render_mode: app.render_mode,
         })
         .width(Length::Fill)
         .height(Length::Fill)
@@ -259,6 +284,10 @@ fn view(app: &App) -> Element<'_, Message> {
         button(text("缩小").size(13))
             .padding([5, 10])
             .on_press(Message::ZoomOut),
+        Space::new().width(10.0),
+        toggler(matches!(app.render_mode, RenderMode::Gpu))
+            .label("GPU 渲染")
+            .on_toggle(Message::SetGpu),
         Space::new().width(Length::Fill),
         text(file_name).size(13),
     ]
@@ -272,7 +301,10 @@ fn view(app: &App) -> Element<'_, Message> {
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(8),
-        container(text(&app.status).size(13)).padding(6),
+        container(
+            text(format!("{} · {}", app.status, app.render_mode.label())).size(13)
+        )
+        .padding(6),
     ]
     .into()
 }
@@ -283,6 +315,7 @@ struct PageScene {
     page: Arc<Page>,
     page_mm: (f64, f64),
     zoom: f64,
+    render_mode: RenderMode,
 }
 
 impl shader::Program<Message> for PageScene {
@@ -299,6 +332,7 @@ impl shader::Program<Message> for PageScene {
             page: Arc::clone(&self.page),
             page_mm: self.page_mm,
             zoom: self.zoom,
+            render_mode: self.render_mode,
         }
     }
 }
@@ -308,6 +342,7 @@ struct PagePrimitive {
     page: Arc<Page>,
     page_mm: (f64, f64),
     zoom: f64,
+    render_mode: RenderMode,
 }
 
 impl shader::Primitive for PagePrimitive {
@@ -327,6 +362,7 @@ impl shader::Primitive for PagePrimitive {
             &self.page,
             self.page_mm,
             self.zoom,
+            self.render_mode,
             bounds,
             viewport,
         );
@@ -388,6 +424,8 @@ struct CacheKey {
     dpi: u32,
     width: u32,
     height: u32,
+    /// 0 = GPU，1 = CPU；切换后端时据此重新渲染。
+    render_mode: u8,
 }
 
 struct PagePipeline {
@@ -537,6 +575,7 @@ impl PagePipeline {
         page: &Arc<Page>,
         page_mm: (f64, f64),
         zoom: f64,
+        render_mode: RenderMode,
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
@@ -568,25 +607,41 @@ impl PagePipeline {
             dpi: dpi_bucket(dpi),
             width: texture_width,
             height: texture_height,
+            render_mode: match render_mode {
+                RenderMode::Gpu => 0,
+                RenderMode::Cpu => 1,
+            },
         };
         if self.cached == Some(key) && self.bind_group.is_some() {
             return;
         }
 
         let started = Instant::now();
-        let mut backend_label = "wgpu（零拷贝）";
-        let view = match self.render_gpu(device, queue, page, dpi, texture_width, texture_height) {
-            Some(view) => view,
-            None => {
-                backend_label = "CPU 回退";
-                match self.render_cpu(device, queue, page, dpi) {
-                    Some(view) => view,
-                    None => {
-                        eprintln!("页面渲染失败：wgpu 与 CPU 都没有产出");
-                        return;
+        let mut backend_label = match render_mode {
+            RenderMode::Gpu => "GPU（零拷贝）",
+            RenderMode::Cpu => "CPU（手动）",
+        };
+        let view = match render_mode {
+            RenderMode::Cpu => match self.render_cpu(device, queue, page, dpi) {
+                Some(view) => view,
+                None => {
+                    eprintln!("CPU 渲染失败");
+                    return;
+                }
+            },
+            RenderMode::Gpu => match self.render_gpu(device, queue, page, dpi, texture_width, texture_height) {
+                Some(view) => view,
+                None => {
+                    backend_label = "CPU 回退";
+                    match self.render_cpu(device, queue, page, dpi) {
+                        Some(view) => view,
+                        None => {
+                            eprintln!("页面渲染失败：wgpu 与 CPU 都没有产出");
+                            return;
+                        }
                     }
                 }
-            }
+            },
         };
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
