@@ -2,17 +2,17 @@
 //!
 //! `ViewCore` owns a `DocumentSource` that is not `Send`, so it cannot move across threads.
 //! This thread owns the `ViewCore`; the UI thread sends commands and receives plain,
-//! `Send` results (`Arc<Page>`, RGBA thumbnails, outline/attachment/search lists).
+//! `Send` results (`Arc<Scene>`, RGBA thumbnails, outline/attachment/search lists).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ofdbox_folio::ir::Page;
+use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, ThumbnailOptions,
 };
-use ofdbox_reader_view::{CpuRasterizer, ViewCore};
+use ofdbox_reader_view::{CpuRasterizer, PageOverlay, ViewCore};
 
 pub enum WorkerCommand {
     Open {
@@ -31,6 +31,8 @@ pub enum WorkerCommand {
         id: AttachmentId,
         path: PathBuf,
     },
+    SetCompactLevel(CompactLevel),
+    LoadFonts(Vec<(String, Vec<u8>)>),
 }
 
 #[derive(Debug, Clone)]
@@ -38,11 +40,11 @@ pub enum WorkerEvent {
     Opened {
         count: usize,
         page_sizes: Vec<(f64, f64)>,
+        missing_fonts: bool,
     },
     Page {
         index: usize,
-        page: Arc<Page>,
-        size_mm: (f64, f64),
+        scene: Arc<Scene>,
         elapsed_ms: u128,
     },
     Outline(Vec<OutlineItem>),
@@ -53,10 +55,18 @@ pub enum WorkerEvent {
         height: u32,
         rgba: Vec<u8>,
     },
-    Search(Vec<SearchHitInfo>),
+    Search {
+        hits: Vec<SearchHitInfo>,
+        highlights: Vec<PageOverlay>,
+    },
+    /// Render caches were dropped (compact level or fonts changed); reload pages.
+    Invalidated,
     PasswordRequired,
     PasswordIncorrect,
-    AttachmentSaved { name: String, path: PathBuf },
+    AttachmentSaved {
+        name: String,
+        path: PathBuf,
+    },
     Error(String),
 }
 
@@ -90,11 +100,14 @@ pub fn spawn(
                         match opened {
                             Ok(count) => {
                                 let page_sizes = candidate.page_sizes().to_vec();
+                                let missing_fonts = candidate.session().has_missing_fonts();
                                 core = Some(candidate);
-                                if events
-                                    .unbounded_send(WorkerEvent::Opened { count, page_sizes })
-                                    .is_err()
-                                {
+                                let event = WorkerEvent::Opened {
+                                    count,
+                                    page_sizes,
+                                    missing_fonts,
+                                };
+                                if events.unbounded_send(event).is_err() {
                                     break;
                                 }
                             }
@@ -117,17 +130,11 @@ pub fn spawn(
                             continue;
                         };
                         let started = Instant::now();
-                        match core.page(index) {
-                            Ok(page) => {
-                                let size_mm = core
-                                    .page_sizes()
-                                    .get(index)
-                                    .copied()
-                                    .unwrap_or((210.0, 297.0));
+                        match core.scene(index) {
+                            Ok(scene) => {
                                 let event = WorkerEvent::Page {
                                     index,
-                                    page,
-                                    size_mm,
+                                    scene,
                                     elapsed_ms: started.elapsed().as_millis(),
                                 };
                                 if events.unbounded_send(event).is_err() {
@@ -135,8 +142,8 @@ pub fn spawn(
                                 }
                             }
                             Err(error) => {
-                                let _ = events
-                                    .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                let _ =
+                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
                             }
                         }
                     }
@@ -186,9 +193,12 @@ pub fn spawn(
                         let Some(core) = core.as_mut() else {
                             continue;
                         };
-                        match core.session_mut().search(&query) {
-                            Ok(hits) => {
-                                let _ = events.unbounded_send(WorkerEvent::Search(hits));
+                        match core.search_with_highlights(&query) {
+                            Ok((hits, highlights)) => {
+                                let event = WorkerEvent::Search { hits, highlights };
+                                if events.unbounded_send(event).is_err() {
+                                    break;
+                                }
                             }
                             Err(error) => {
                                 let _ =
@@ -222,6 +232,27 @@ pub fn spawn(
                                     .unbounded_send(WorkerEvent::Error(format!("{error}")));
                             }
                         }
+                    }
+                    WorkerCommand::SetCompactLevel(level) => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        core.set_compact_level(level);
+                        core.invalidate();
+                        let _ = events.unbounded_send(WorkerEvent::Invalidated);
+                    }
+                    WorkerCommand::LoadFonts(fonts) => {
+                        let Some(core) = core.as_mut() else {
+                            continue;
+                        };
+                        if let Err(error) = core.session_mut().set_local_fonts(fonts) {
+                            let _ = events
+                                .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                            continue;
+                        }
+                        core.session_mut().clear_page_cache();
+                        core.invalidate();
+                        let _ = events.unbounded_send(WorkerEvent::Invalidated);
                     }
                 }
             }

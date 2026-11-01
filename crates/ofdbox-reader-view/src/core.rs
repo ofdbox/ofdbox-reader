@@ -443,6 +443,37 @@ impl ViewCore {
         Ok(overlays)
     }
 
+    /// Search once and return both the hits (for the result list) and highlight rects.
+    pub fn search_with_highlights(
+        &mut self,
+        query: &str,
+    ) -> Result<(Vec<SearchHitInfo>, Vec<PageOverlay>), ViewError> {
+        let hits = self.session.search(query)?;
+        let mut overlays = Vec::with_capacity(hits.len());
+        for hit in &hits {
+            let anchor = TextPosition {
+                page: hit.page,
+                item: hit.start_item,
+                char_offset: hit.start_char,
+            };
+            let focus = TextPosition {
+                page: hit.page,
+                item: hit.end_item,
+                char_offset: hit.end_char,
+            };
+            let pages = self.session.selection_rects_between(anchor, focus)?;
+            for (page, rects) in pages {
+                overlays.push(PageOverlay {
+                    page,
+                    rects,
+                    kind: OverlayKind::SearchHighlight,
+                });
+            }
+        }
+        self.search_overlays = overlays.clone();
+        Ok((hits, overlays))
+    }
+
     /// Text selection -> highlight rects.
     pub fn selection_highlights(
         &mut self,

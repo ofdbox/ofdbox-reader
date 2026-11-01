@@ -3,6 +3,7 @@
 //! The UI thread computes tile placements ([`plan`](crate::plan)) and passes them here;
 //! each placement becomes one textured quad. Tiles are cached as GPU textures (zero-copy:
 //! folio renders directly into a texture that we sample), with an LRU budget.
+//! Search/selection highlight rectangles are drawn as translucent quads on top.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,10 +14,10 @@ use iced::mouse;
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 
-use ofdbox_folio::ir::Page;
+use ofdbox_folio::ir::Scene;
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
 use ofdbox_reader_view::raster::wgpu::scene_supported_with;
-use ofdbox_reader_view::{CpuRasterizer, Rasterizer, TileKey, TilePlacement, TileView};
+use ofdbox_reader_view::{CpuRasterizer, TileKey, TilePlacement, TileView};
 
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
 const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
@@ -39,12 +40,20 @@ impl RenderMode {
     }
 }
 
+/// One highlight rectangle in NDC: `[left, top, right, bottom]` plus straight RGBA.
+#[derive(Debug, Clone, Copy)]
+pub struct OverlayQuad {
+    pub rect: [f32; 4],
+    pub color: [f32; 4],
+}
+
 /// One frame of the page view: where to draw tiles, and the parsed pages they belong to.
 pub struct PageScene {
     pub placements: Vec<TilePlacement>,
     pub viewport_px: (u32, u32),
-    pub pages: HashMap<u32, Arc<Page>>,
-    /// Increments whenever a new document is opened (invalidates the tile cache).
+    pub pages: HashMap<u32, Arc<Scene>>,
+    pub overlays: Vec<OverlayQuad>,
+    /// Increments whenever the tile cache must be dropped (new document, invalidation).
     pub session: u64,
     pub render_mode: RenderMode,
 }
@@ -63,6 +72,7 @@ impl<Message> shader::Program<Message> for PageScene {
             placements: self.placements.clone(),
             viewport_px: self.viewport_px,
             pages: self.pages.clone(),
+            overlays: self.overlays.clone(),
             session: self.session,
             render_mode: self.render_mode,
         }
@@ -73,7 +83,8 @@ impl<Message> shader::Program<Message> for PageScene {
 pub struct PagePrimitive {
     placements: Vec<TilePlacement>,
     viewport_px: (u32, u32),
-    pages: HashMap<u32, Arc<Page>>,
+    pages: HashMap<u32, Arc<Scene>>,
+    overlays: Vec<OverlayQuad>,
     session: u64,
     render_mode: RenderMode,
 }
@@ -95,6 +106,7 @@ impl shader::Primitive for PagePrimitive {
             &self.placements,
             self.viewport_px,
             &self.pages,
+            &self.overlays,
             self.session,
             self.render_mode,
         );
@@ -126,10 +138,21 @@ enum TileKeepalive {
     Cpu(wgpu::Texture),
 }
 
+/// One overlay vertex: NDC position plus straight RGBA.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct OverlayVertex {
+    position: [f32; 2],
+    color: [f32; 4],
+}
+
 pub struct PagePipeline {
     blit: wgpu::RenderPipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    overlay: wgpu::RenderPipeline,
+    overlay_buffer: Option<wgpu::Buffer>,
+    overlay_vertices: u32,
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
     tiles: HashMap<TileKey, TileEntry>,
@@ -145,6 +168,12 @@ impl shader::Pipeline for PagePipeline {
             label: Some("page.blit.shader"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
                 "page.wgsl"
+            ))),
+        });
+        let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("page.overlay.shader"),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
+                "overlay.wgsl"
             ))),
         });
 
@@ -233,12 +262,64 @@ impl shader::Pipeline for PagePipeline {
             cache: None,
         });
 
+        let overlay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("page.overlay.pipeline_layout"),
+            bind_group_layouts: &[],
+            push_constant_ranges: &[],
+        });
+        let overlay = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("page.overlay.pipeline"),
+            layout: Some(&overlay_layout),
+            vertex: wgpu::VertexState {
+                module: &overlay_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<OverlayVertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x2,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 8,
+                            shader_location: 1,
+                        },
+                    ],
+                }],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &overlay_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview: None,
+            cache: None,
+        });
+
         let _ = queue;
 
         Self {
             blit,
             bind_group_layout,
             sampler,
+            overlay,
+            overlay_buffer: None,
+            overlay_vertices: 0,
             context: None,
             backend: None,
             tiles: HashMap::new(),
@@ -270,7 +351,8 @@ impl PagePipeline {
         queue: &wgpu::Queue,
         placements: &[TilePlacement],
         viewport_px: (u32, u32),
-        pages: &HashMap<u32, Arc<Page>>,
+        pages: &HashMap<u32, Arc<Scene>>,
+        overlays: &[OverlayQuad],
         session: u64,
         render_mode: RenderMode,
     ) {
@@ -286,6 +368,7 @@ impl PagePipeline {
         }
         if !self.ensure_backend(device, queue) {
             self.draw_list.clear();
+            self.overlay_vertices = 0;
             return;
         }
 
@@ -299,7 +382,7 @@ impl PagePipeline {
         for placement in placements {
             let key = placement.key;
             if !self.tiles.contains_key(&key) {
-                let Some(page) = pages.get(&key.page) else {
+                let Some(scene) = pages.get(&key.page) else {
                     continue;
                 };
                 let size = (placement.width, placement.height);
@@ -310,11 +393,11 @@ impl PagePipeline {
                 );
                 let ok = match render_mode {
                     RenderMode::Cpu => {
-                        self.render_tile_cpu(device, queue, page, key, size, dpi, origin)
+                        self.render_tile_cpu(device, queue, scene, key, size, dpi, origin)
                     }
                     RenderMode::Gpu => {
-                        self.render_tile_gpu(device, queue, page, key, size, dpi, origin)
-                            || self.render_tile_cpu(device, queue, page, key, size, dpi, origin)
+                        self.render_tile_gpu(device, queue, scene, key, size, dpi, origin)
+                            || self.render_tile_cpu(device, queue, scene, key, size, dpi, origin)
                     }
                 };
                 if !ok {
@@ -343,6 +426,49 @@ impl PagePipeline {
         self.draw_list = draw_list;
         self.evict();
 
+        // Overlay geometry: two triangles per rectangle.
+        let mut vertices = Vec::with_capacity(overlays.len() * 6);
+        for quad in overlays {
+            let [left, top, right, bottom] = quad.rect;
+            let a = OverlayVertex {
+                position: [left, top],
+                color: quad.color,
+            };
+            let b = OverlayVertex {
+                position: [right, top],
+                color: quad.color,
+            };
+            let c = OverlayVertex {
+                position: [right, bottom],
+                color: quad.color,
+            };
+            let d = OverlayVertex {
+                position: [left, bottom],
+                color: quad.color,
+            };
+            vertices.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+        self.overlay_vertices = vertices.len() as u32;
+        if !vertices.is_empty() {
+            let bytes = bytemuck::cast_slice(&vertices);
+            let needed = bytes.len() as wgpu::BufferAddress;
+            let recreate = self
+                .overlay_buffer
+                .as_ref()
+                .map_or(true, |buffer| buffer.size() < needed);
+            if recreate {
+                self.overlay_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("page.overlay.vertices"),
+                    size: needed.max(64),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(buffer) = self.overlay_buffer.as_ref() {
+                queue.write_buffer(buffer, 0, bytes);
+            }
+        }
+
         if rendered > 0 {
             eprintln!(
                 "tiles: rendered {rendered}, visible {}, cached {} ({:.1} MB), {:.0} ms",
@@ -359,7 +485,7 @@ impl PagePipeline {
         &mut self,
         device: &wgpu::Device,
         _queue: &wgpu::Queue,
-        page: &Arc<Page>,
+        scene: &Arc<Scene>,
         key: TileKey,
         size: (u32, u32),
         dpi: f64,
@@ -371,13 +497,13 @@ impl PagePipeline {
         let Some(backend) = self.backend.as_ref() else {
             return false;
         };
-        if !scene_supported_with(&page.content, &backend.capabilities()) {
+        if !scene_supported_with(scene, &backend.capabilities()) {
             return false;
         }
         let Ok(target) = WgpuTarget::from_pixels(context, size.0, size.1, dpi) else {
             return false;
         };
-        if backend.render_region(&page.content, &target, origin).is_err() {
+        if backend.render_region(scene, &target, origin).is_err() {
             return false;
         }
         let view = target
@@ -391,7 +517,7 @@ impl PagePipeline {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        page: &Arc<Page>,
+        scene: &Arc<Scene>,
         key: TileKey,
         size: (u32, u32),
         dpi: f64,
@@ -404,7 +530,7 @@ impl PagePipeline {
             origin_px: origin,
             dpi,
         };
-        let Ok(image) = cpu.rasterize(page, &view) else {
+        let Ok(image) = cpu.rasterize_scene(scene, &view) else {
             return false;
         };
 
@@ -519,48 +645,83 @@ impl PagePipeline {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        if self.draw_list.is_empty() {
-            return;
+        if !self.draw_list.is_empty() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("page.tiles"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+
+            pass.set_viewport(
+                clip_bounds.x as f32,
+                clip_bounds.y as f32,
+                clip_bounds.width as f32,
+                clip_bounds.height as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(
+                clip_bounds.x,
+                clip_bounds.y,
+                clip_bounds.width,
+                clip_bounds.height,
+            );
+            pass.set_pipeline(&self.blit);
+
+            for key in &self.draw_list {
+                let Some(entry) = self.tiles.get(key) else {
+                    continue;
+                };
+                pass.set_bind_group(0, &entry.bind_group, &[]);
+                pass.draw(0..6, 0..1);
+            }
         }
 
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("page.tiles"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-
-        pass.set_viewport(
-            clip_bounds.x as f32,
-            clip_bounds.y as f32,
-            clip_bounds.width as f32,
-            clip_bounds.height as f32,
-            0.0,
-            1.0,
-        );
-        pass.set_scissor_rect(
-            clip_bounds.x,
-            clip_bounds.y,
-            clip_bounds.width,
-            clip_bounds.height,
-        );
-        pass.set_pipeline(&self.blit);
-
-        for key in &self.draw_list {
-            let Some(entry) = self.tiles.get(key) else {
-                continue;
-            };
-            pass.set_bind_group(0, &entry.bind_group, &[]);
-            pass.draw(0..6, 0..1);
+        if self.overlay_vertices > 0
+            && let Some(buffer) = self.overlay_buffer.as_ref()
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("page.overlays"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_viewport(
+                clip_bounds.x as f32,
+                clip_bounds.y as f32,
+                clip_bounds.width as f32,
+                clip_bounds.height as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(
+                clip_bounds.x,
+                clip_bounds.y,
+                clip_bounds.width,
+                clip_bounds.height,
+            );
+            pass.set_pipeline(&self.overlay);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..self.overlay_vertices, 0..1);
         }
     }
 }

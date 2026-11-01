@@ -23,11 +23,11 @@ use iced::widget::{
 use iced::window;
 use iced::{Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
 
-use ofdbox_folio::ir::Page;
+use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo};
-use ofdbox_reader_view::{DisplayMode, clamp_zoom, zoom_for_mode};
+use ofdbox_reader_view::{DisplayMode, OverlayKind, PageOverlay, TILE_PX, clamp_zoom, zoom_for_mode};
 
-use page_view::{PageScene, RenderMode};
+use page_view::{OverlayQuad, PageScene, RenderMode};
 use plan::{ViewParams, current_page, plan};
 use worker::{WorkerCommand, WorkerEvent};
 
@@ -80,7 +80,7 @@ struct App {
     placements: Vec<ofdbox_reader_view::TilePlacement>,
     viewport_px: (u32, u32),
     dpi: u32,
-    pages: HashMap<u32, Arc<Page>>,
+    pages: HashMap<u32, Arc<Scene>>,
     render_mode: RenderMode,
 
     outline: Vec<OutlineItem>,
@@ -89,6 +89,15 @@ struct App {
     sidebar: Option<SidebarTab>,
     search_query: String,
     search_hits: Vec<SearchHitInfo>,
+    search_overlays: Vec<PageOverlay>,
+    selection_overlays: Vec<PageOverlay>,
+    settings_open: bool,
+    compact_level: CompactLevel,
+    missing_fonts: bool,
+    font_status: Option<String>,
+    pending_search: Option<String>,
+    pending_settings: bool,
+    pending_tab: Option<SidebarTab>,
 
     password: Option<PasswordPrompt>,
     dark: bool,
@@ -128,6 +137,10 @@ enum Message {
     ToggleContinuous(bool),
     ToggleTheme,
     ToggleRenderMode,
+    ToggleSettings,
+    SetCompactLevel(CompactLevel),
+    LoadFonts,
+    FontIgnore,
     ToggleSidebar(SidebarTab),
     SearchChanged(String),
     SearchSubmit,
@@ -174,6 +187,15 @@ impl App {
             sidebar: None,
             search_query: String::new(),
             search_hits: Vec::new(),
+            search_overlays: Vec::new(),
+            selection_overlays: Vec::new(),
+            settings_open: false,
+            compact_level: CompactLevel::Safe,
+            missing_fonts: false,
+            font_status: None,
+            pending_search: None,
+            pending_settings: false,
+            pending_tab: None,
             password: None,
             dark: true,
             page_mm: None,
@@ -181,7 +203,41 @@ impl App {
             status: "打开一个文档开始".to_owned(),
         };
 
-        if let Some(path) = std::env::args().nth(1).map(PathBuf::from) {
+        // Usage: [path] [--search QUERY] [--settings] [--tab thumbnails|outline|attachments|search]
+        let mut path_arg: Option<PathBuf> = None;
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut index = 0;
+        while index < args.len() {
+            match args[index].as_str() {
+                "--search" => {
+                    app.pending_search = args.get(index + 1).cloned();
+                    index += 2;
+                }
+                "--settings" => {
+                    app.pending_settings = true;
+                    index += 1;
+                }
+                "--tab" => {
+                    app.pending_tab = args.get(index + 1).and_then(|name| match name.as_str() {
+                        "thumbnails" => Some(SidebarTab::Thumbnails),
+                        "outline" => Some(SidebarTab::Outline),
+                        "attachments" => Some(SidebarTab::Attachments),
+                        "search" => Some(SidebarTab::Search),
+                        _ => None,
+                    });
+                    index += 2;
+                }
+                other if !other.starts_with("--") => {
+                    if path_arg.is_none() {
+                        path_arg = Some(PathBuf::from(other));
+                    }
+                    index += 1;
+                }
+                _ => index += 1,
+            }
+        }
+
+        if let Some(path) = path_arg {
             app.doc_name = file_name(&path);
             app.path = Some(path.clone());
             let _ = app.worker.send(WorkerCommand::Open {
@@ -257,6 +313,7 @@ impl App {
             self.current = current_page(&computed.layout, self.scroll, self.viewport_css());
         }
         self.layout = Some(computed.layout);
+        self.page_mm = self.page_sizes.get(self.current).copied();
 
         let mut requested = std::collections::HashSet::new();
         for placement in &self.placements {
@@ -361,7 +418,7 @@ impl App {
         });
     }
 
-    fn when_opened(&mut self, count: usize, page_sizes: Vec<(f64, f64)>) {
+    fn when_opened(&mut self, count: usize, page_sizes: Vec<(f64, f64)>, missing_fonts: bool) {
         self.session += 1;
         self.page_sizes = if page_sizes.is_empty() {
             vec![(210.0, 297.0); count]
@@ -375,14 +432,29 @@ impl App {
         self.outline.clear();
         self.attachments.clear();
         self.search_hits.clear();
+        self.search_overlays.clear();
+        self.selection_overlays.clear();
+        self.missing_fonts = missing_fonts;
+        self.font_status = None;
         self.mode = DisplayMode::FitWidth;
         self.status = format!("{} · {} 页", self.doc_name, count);
         self.refresh_plan();
         let _ = self.worker.send(WorkerCommand::LoadPage(0));
         let _ = self.worker.send(WorkerCommand::LoadOutline);
         let _ = self.worker.send(WorkerCommand::LoadAttachments);
+        if let Some(tab) = self.pending_tab.take() {
+            self.sidebar = Some(tab);
+        }
         if self.sidebar == Some(SidebarTab::Thumbnails) {
             self.request_thumbnails();
+        }
+        if let Some(query) = self.pending_search.take() {
+            self.search_query = query.clone();
+            let _ = self.worker.send(WorkerCommand::Search(query));
+        }
+        if self.pending_settings {
+            self.pending_settings = false;
+            self.settings_open = true;
         }
     }
 
@@ -398,17 +470,19 @@ impl App {
                 }
             }
             Message::Worker(event) => match event {
-                WorkerEvent::Opened { count, page_sizes } => {
-                    self.when_opened(count, page_sizes);
+                WorkerEvent::Opened {
+                    count,
+                    page_sizes,
+                    missing_fonts,
+                } => {
+                    self.when_opened(count, page_sizes, missing_fonts);
                 }
                 WorkerEvent::Page {
                     index,
-                    page,
-                    size_mm,
+                    scene,
                     elapsed_ms,
                 } => {
-                    self.pages.insert(index as u32, page);
-                    self.page_mm = Some(size_mm);
+                    self.pages.insert(index as u32, scene);
                     self.last_parse_ms = Some(elapsed_ms);
                     self.refresh_plan();
                 }
@@ -423,9 +497,26 @@ impl App {
                     self.thumbnails
                         .insert(page, image::Handle::from_rgba(width, height, rgba));
                 }
-                WorkerEvent::Search(hits) => {
+                WorkerEvent::Search { hits, highlights } => {
                     self.search_hits = hits;
+                    self.search_overlays = highlights;
                     self.sidebar = Some(SidebarTab::Search);
+                    let total: usize = self
+                        .search_overlays
+                        .iter()
+                        .map(|overlay| overlay.rects.len())
+                        .sum();
+                    self.status =
+                        format!("搜索命中 {total} 处 / {} 页", self.search_overlays.len());
+                }
+                WorkerEvent::Invalidated => {
+                    self.pages.clear();
+                    self.thumbnails.clear();
+                    self.session += 1;
+                    self.missing_fonts = false;
+                    self.font_status = None;
+                    self.status = "已重新加载".to_owned();
+                    self.refresh_plan();
                 }
                 WorkerEvent::PasswordRequired => {
                     self.password = Some(PasswordPrompt {
@@ -463,6 +554,40 @@ impl App {
                     RenderMode::Cpu => RenderMode::Gpu,
                 };
                 self.status = format!("{} 渲染", self.render_mode.label());
+            }
+            Message::ToggleSettings => self.settings_open = !self.settings_open,
+            Message::SetCompactLevel(level) => {
+                self.compact_level = level;
+                self.settings_open = false;
+                self.pages.clear();
+                self.session += 1;
+                let _ = self.worker.send(WorkerCommand::SetCompactLevel(level));
+                self.status = format!("压缩级别：{}", compact_label(level));
+            }
+            Message::LoadFonts => {
+                if let Some(paths) = rfd::FileDialog::new()
+                    .add_filter("字体", &["ttf", "otf", "ttc"])
+                    .pick_files()
+                {
+                    let mut fonts = Vec::new();
+                    for path in paths {
+                        if let Ok(bytes) = std::fs::read(&path) {
+                            let name = path
+                                .file_stem()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            fonts.push((name, bytes));
+                        }
+                    }
+                    if !fonts.is_empty() {
+                        let _ = self.worker.send(WorkerCommand::LoadFonts(fonts));
+                        self.font_status = Some("正在加载字体…".to_owned());
+                    }
+                }
+            }
+            Message::FontIgnore => {
+                self.missing_fonts = false;
+                self.font_status = None;
             }
             Message::ToggleSidebar(tab) => {
                 self.sidebar = if self.sidebar == Some(tab) {
@@ -585,11 +710,15 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill);
 
+        let mut content: Element<'_, Message> = base.into();
         if self.password.is_some() {
-            stack![base, self.password_overlay()].into()
-        } else {
-            base.into()
+            content = stack![content, self.password_overlay()].into();
+        } else if self.settings_open {
+            content = stack![content, self.settings_overlay()].into();
+        } else if self.missing_fonts {
+            content = stack![content, self.font_overlay()].into();
         }
+        content
     }
 
     fn toolbar(&self) -> Element<'_, Message> {
@@ -654,6 +783,7 @@ impl App {
                 button(text(format!("{} 渲染", self.render_mode.label())))
                     .padding([4, 6])
                     .on_press(Message::ToggleRenderMode),
+                button("设置").padding([4, 6]).on_press(Message::ToggleSettings),
                 toggler(self.dark)
                     .label("深色")
                     .on_toggle(|_| Message::ToggleTheme),
@@ -688,6 +818,7 @@ impl App {
             placements: self.placements.clone(),
             viewport_px: self.viewport_px,
             pages: self.pages.clone(),
+            overlays: self.overlay_quads(),
             session: self.session,
             render_mode: self.render_mode,
         })
@@ -824,6 +955,7 @@ impl App {
         }
         parts.push(format!("{} DPI", self.dpi));
         parts.push(format!("{} 渲染", self.render_mode.label()));
+        parts.push(format!("压缩 {}", compact_label(self.compact_level)));
         if let Some(ms) = self.last_parse_ms {
             parts.push(format!("解析 {ms} ms"));
         }
@@ -833,6 +965,118 @@ impl App {
             .height(Length::Fixed(STATUS_HEIGHT))
             .padding([4, 8])
             .style(container::bordered_box)
+            .into()
+    }
+
+    fn overlay_quads(&self) -> Vec<OverlayQuad> {
+        let viewport_width = self.viewport_px.0.max(1) as f32;
+        let viewport_height = self.viewport_px.1.max(1) as f32;
+        let mut quads = Vec::new();
+        let overlays = self
+            .search_overlays
+            .iter()
+            .chain(self.selection_overlays.iter());
+        for overlay in overlays {
+            let Some(placement) = self
+                .placements
+                .iter()
+                .find(|placement| placement.key.page as usize == overlay.page)
+            else {
+                continue;
+            };
+            let origin_x = placement.x as f32 - (placement.key.col * TILE_PX) as f32;
+            let origin_y = placement.y as f32 - (placement.key.row * TILE_PX) as f32;
+            let scale = placement.key.dpi as f32 / 25.4;
+            let color = match overlay.kind {
+                OverlayKind::SearchHighlight => [1.0, 0.82, 0.2, 0.45],
+                OverlayKind::Selection => [0.25, 0.5, 1.0, 0.35],
+            };
+            for rect in &overlay.rects {
+                let x0 = origin_x + rect.x as f32 * scale;
+                let y0 = origin_y + rect.y as f32 * scale;
+                let x1 = x0 + rect.width.max(0.0) as f32 * scale;
+                let y1 = y0 + rect.height.max(0.0) as f32 * scale;
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                quads.push(OverlayQuad {
+                    rect: [
+                        2.0 * x0 / viewport_width - 1.0,
+                        1.0 - 2.0 * y0 / viewport_height,
+                        2.0 * x1 / viewport_width - 1.0,
+                        1.0 - 2.0 * y1 / viewport_height,
+                    ],
+                    color,
+                });
+            }
+        }
+        quads
+    }
+
+    fn settings_overlay(&self) -> Element<'_, Message> {
+        let levels = [
+            (CompactLevel::Off, "关闭压缩", "兼容性最好，绘制最慢"),
+            (CompactLevel::Safe, "安全（默认）", "合并不相交图形，像素一致"),
+            (CompactLevel::Balanced, "均衡", "额外合并裁剪层，速度更快"),
+            (CompactLevel::Aggressive, "激进", "合并相邻文本，速度最快"),
+        ];
+        let mut list = column![text("渲染设置").size(18)].spacing(8);
+        for (level, title, description) in levels {
+            let active = self.compact_level == level;
+            list = list.push(
+                button(
+                    column![text(title).size(14), text(description).size(11)]
+                        .spacing(2)
+                        .align_x(Alignment::Start),
+                )
+                .padding([6, 10])
+                .width(Length::Fill)
+                .style(if active {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::SetCompactLevel(level)),
+            );
+        }
+        list = list.push(button("关闭").on_press(Message::ToggleSettings));
+        container(
+            container(list.width(Length::Fixed(380.0)))
+                .padding(20)
+                .style(container::bordered_box),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center(Length::Fill)
+        .style(container::dark)
+        .into()
+    }
+
+    fn font_overlay(&self) -> Element<'_, Message> {
+        let status = self
+            .font_status
+            .clone()
+            .unwrap_or_else(|| "文档缺少字体，可加载本地字体文件后重新渲染。".to_owned());
+        let card = container(
+            column![
+                text("缺少字体").size(18),
+                text(status).size(12),
+                row![
+                    button("选择字体文件").on_press(Message::LoadFonts),
+                    button("忽略").on_press(Message::FontIgnore),
+                ]
+                .spacing(8),
+            ]
+            .spacing(10)
+            .width(Length::Fixed(360.0)),
+        )
+        .padding(20)
+        .style(container::bordered_box);
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center(Length::Fill)
+            .style(container::dark)
             .into()
     }
 
@@ -866,6 +1110,15 @@ impl App {
             .center(Length::Fill)
             .style(container::dark)
             .into()
+    }
+}
+
+fn compact_label(level: CompactLevel) -> &'static str {
+    match level {
+        CompactLevel::Off => "关闭",
+        CompactLevel::Safe => "安全",
+        CompactLevel::Balanced => "均衡",
+        CompactLevel::Aggressive => "激进",
     }
 }
 
