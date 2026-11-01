@@ -13,7 +13,11 @@ default = []
 # 启用 canvas2d Presenter（仅 wasm 目标有效）。
 canvas = []
 # 启用 wgpu 光栅后端（复用 ofdbox-folio-render 的 compute 管线）。
-wgpu = ["ofdbox-folio/gpu", "dep:wgpu"]
+# `wgpu` 是 `wgpu30` 的向后兼容别名；`wgpu27` 用于和 iced 等还停留在 wgpu 27 的框架共享设备。
+# 两者只能启用一个（folio 侧同样会 compile_error）。
+wgpu = ["wgpu30"]
+wgpu30 = ["ofdbox-folio/gpu30", "dep:wgpu"]
+wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
 
 [dependencies]
 ofdbox-folio.workspace = true
@@ -21,6 +25,7 @@ ofdbox-reader-core.workspace = true
 png.workspace = true
 thiserror.workspace = true
 wgpu = { version = "30", optional = true }
+wgpu27 = { package = "wgpu", version = "27", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
@@ -38,4 +43,4 @@ name = "render_frame"
 
 [[example]]
 name = "render_frame_wgpu"
-required-features = ["wgpu"]
+required-features = ["wgpu30"]

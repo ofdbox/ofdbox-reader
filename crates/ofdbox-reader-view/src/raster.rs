@@ -3,7 +3,10 @@
 //! [`Rasterizer`] lets vello_cpu, wgpu and future native backends be swapped;
 //! the display core only depends on the trait, not on a specific GPU/CPU backend.
 
-#[cfg(feature = "wgpu")]
+#[cfg(all(feature = "wgpu27", feature = "wgpu30"))]
+compile_error!("enable only one of the `wgpu27` and `wgpu30` features");
+
+#[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
 pub mod wgpu;
 
 use std::sync::Arc;

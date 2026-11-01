@@ -4,6 +4,16 @@
 //! blend modes are not supported yet, so such pages fall back to the CPU backend.
 //! Native desktop integration reuses the UI framework device through
 //! [`WgpuRasterizer::with_device_queue`] to avoid a second GPU context in the process.
+//!
+//! The backend targets exactly one wgpu major version, chosen by feature:
+//! `wgpu30` (default through the legacy `wgpu` alias) or `wgpu27` (for UI frameworks
+//! such as iced that still depend on wgpu 27).
+
+#[cfg(all(feature = "wgpu27", feature = "wgpu30"))]
+compile_error!("enable only one of the `wgpu27` and `wgpu30` features");
+
+#[cfg(all(feature = "wgpu27", not(feature = "wgpu30")))]
+use wgpu27 as wgpu;
 
 use std::sync::Arc;
 
