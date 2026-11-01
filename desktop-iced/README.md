@@ -26,10 +26,22 @@ iced 的 wgpu 27 device/queue
 ```
 
 - 没有任何 CPU 回读（`read_rgba` 不再使用）；
-- 页面纹理只在「翻页 / 缩放 / 窗口尺寸变化 / 切换渲染后端」时重建，之后每帧只做一次纹理采样；
-- **后端选择**：
-  - GPU（默认）：folio wgpu 后端；页面含图片/混合模式时自动回退 CPU；
-  - CPU：强制 `vello_cpu` 渲染，再上传成纹理。
+- 页面纹理只在「翻页 / 缩放 / 窗口尺寸变化 / 切换渲染后端」时重建，之后每帧只做一次纹理采样。
+
+## 什么情况下会回退 CPU
+
+回退判断在 `scene_supported_with(scene, &backend.capabilities())`（reader-view），**按 folio wgpu 后端声明的能力**判断：
+
+| 绘制内容 | wgpu 后端 | 处理 |
+|---|---|---|
+| 纯色填充路径 / 描边 / 线性渐变 / 裁剪 / 文字轮廓 | ✅ | GPU |
+| **图片** | ✅（`images: true`） | GPU |
+| 径向渐变 | ❌ 会被压成纯色（降级） | 整页回退 CPU |
+| 渐变填充的文字 | ❌ | 整页回退 CPU |
+| 渐变描边 | ❌ | 整页回退 CPU |
+
+> 注：Fixed IR 里没有混合模式字段（PDF 的 blend mode 在 IR 构建阶段就没有保留），所以
+> 「混合模式」不是这里的实际缺口；真正的缺口只有径向渐变 / 非纯色文本或描边。
 
 ## 相关适配（folio 新增 wgpu27 支持）
 
@@ -59,28 +71,29 @@ GPU 渲染（Multiple.ofd 第 3 页，零拷贝）：
 
 ![cpu](shot_cpu.png)
 
-GPU 模式下页面含图片时自动回退 CPU（第 1 页）：
+**含图片的页面也走 GPU**（Multiple.ofd 第 1 页 / 核酸检测发票，图片由 wgpu 后端绘制）：
 
-![cpu fallback](shot_cpufallback.png)
+![image gpu](shot_image_gpu.png)
 
-## 实测（Multiple.ofd，窗口 1100×820，94 DPI，778×1100）
+![invoice gpu](shot_invoice_gpu.png)
 
-| 页 / 后端 | 说明 | 耗时 |
-|---|---|---|
-| page 3 · GPU | 零拷贝（着色器缓存已热） | **12~24 ms** |
-| page 3 · CPU | vello_cpu | **50~56 ms** |
-| page 2 · GPU | 零拷贝（首次运行含着色器编译） | 首次 ~1.1 s，热后 **16 ms** |
-| page 1 · GPU | 含图片，回退 CPU | ~60 ms |
+## 实测（Multiple.ofd / 发票，窗口 1100×820）
 
-> 重要修正：之前用 `WgpuRasterizer::rasterize`（带 `read_rgba` 回读）测到的 2~3 秒主要是
-> **回读开销**，不是渲染本身。零拷贝链路下 GPU 渲染比 vello_cpu 快约 3 倍；
-> 首次运行的那 1 秒是 wgpu/D3D12 着色器编译，之后走驱动缓存。
-> 数字来自 `dev` profile（依赖 opt-level 3）。
+| 页面 | 后端 | 尺寸 | 耗时 |
+|---|---|---|---|
+| Multiple 第 3 页 | GPU（零拷贝） | 778×1100 @94 DPI | **12~24 ms** |
+| Multiple 第 3 页 | CPU（vello_cpu） | 778×1100 @94 DPI | **50~56 ms** |
+| Multiple 第 1 页（含图片） | GPU（零拷贝） | 778×1100 @94 DPI | ~70 ms |
+| 核酸检测发票（含 3 张图片） | GPU（零拷贝） | 1626×1084 @196 DPI | ~385 ms |
+
+> 首次运行 GPU 会含着色器编译（~1 秒），之后走驱动缓存；数字来自 `dev` profile。
+> 早期用 `WgpuRasterizer::rasterize`（带 `read_rgba`）测到的 2~3 秒主要是**回读开销**，
+> 不是渲染本身——零拷贝后 GPU 比 CPU 快约 3 倍。
 
 ## 结论
 
 1. ✅ **链路打通**：打开文档（按钮/命令行）→ folio wgpu 后端（共享 iced 设备）→ 自定义 shader 原语贴图，零回读；
 2. ✅ wgpu 版本对齐问题解决（folio `gpu27` + reader-view `wgpu27`）；
-3. ✅ 零拷贝下 GPU 渲染实测比 CPU 快约 3 倍；
-4. ⚠️ 图片/混合模式页面仍会回退 CPU（folio wgpu 后端尚未覆盖），真实文档里很常见——需要 folio 侧补齐；
+3. ✅ 零拷贝下 GPU 渲染实测比 CPU 快约 3 倍；图片页面同样走 GPU；
+4. ⚠️ 还剩径向渐变 / 渐变文字 / 渐变描边三类页面会整页回退 CPU——要消除回退需要 folio 的 wgpu 后端补这些绘制能力；
 5. 下一步：tile 队列 + 滚动缩放（复用 `web_tiles` 思路，换成纹理缓存），再补完整 UI。

@@ -32,7 +32,7 @@ use iced::{Alignment, Element, Length, Rectangle, Subscription};
 
 use ofdbox_folio::ir::Page;
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
-use ofdbox_reader_view::raster::wgpu::scene_supported;
+use ofdbox_reader_view::raster::wgpu::scene_supported_with;
 use ofdbox_reader_view::{CpuRasterizer, ViewCore, dpi_bucket, page_device_size};
 
 const MIN_ZOOM: f64 = 0.5;
@@ -683,10 +683,6 @@ impl PagePipeline {
         texture_width: u32,
         texture_height: u32,
     ) -> Option<wgpu::TextureView> {
-        if !scene_supported(&page.content) {
-            return None;
-        }
-
         if self.context.is_none() {
             let context = Arc::new(WgpuContext::from_device_queue(
                 device.clone(),
@@ -698,6 +694,12 @@ impl PagePipeline {
 
         let context = self.context.as_ref()?;
         let backend = self.backend.as_ref()?;
+
+        // 用后端声明的真实能力判断：图片已支持；径向渐变/非纯色文本或描边仍会降级
+        if !scene_supported_with(&page.content, &backend.capabilities()) {
+            return None;
+        }
+
         let target = WgpuTarget::from_pixels(context, texture_width, texture_height, dpi).ok()?;
         backend
             .render_region(&page.content, &target, (0.0, 0.0))

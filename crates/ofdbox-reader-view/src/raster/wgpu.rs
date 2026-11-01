@@ -18,7 +18,7 @@ use wgpu27 as wgpu;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{Element, Group, Page, Paint, Scene};
-use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
+use ofdbox_folio::render::{WgpuBackend, WgpuCapabilities, WgpuContext, WgpuTarget};
 
 use crate::raster::{BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView};
 
@@ -62,8 +62,8 @@ impl WgpuRasterizer {
 
 impl Rasterizer for WgpuRasterizer {
     fn rasterize(&mut self, page: &Page, view: &TileView) -> Result<TileImage, RasterError> {
-        if !scene_supported(&page.content) {
-            // Images/blend modes fall back to CPU so nothing is dropped.
+        if !scene_supported_with(&page.content, &self.backend.capabilities()) {
+            // 后端还不支持的绘制（径向渐变/非纯色文本或描边等）整页回退 CPU，避免丢内容。
             return self.cpu_fallback.rasterize(page, view);
         }
         let target =
@@ -83,7 +83,7 @@ impl Rasterizer for WgpuRasterizer {
         scene: &Scene,
         view: &TileView,
     ) -> Result<TileImage, RasterError> {
-        if !scene_supported(scene) {
+        if !scene_supported_with(scene, &self.backend.capabilities()) {
             return self.cpu_fallback.rasterize_scene(scene, view);
         }
         let target =
@@ -102,28 +102,52 @@ impl Rasterizer for WgpuRasterizer {
     }
 }
 
-/// Whether the scene contains draws the wgpu backend cannot handle (images/non-solid text/blend modes).
+/// 场景能否被当前 wgpu 后端完整渲染（保守默认值，见 [`scene_supported_with`]）。
 pub fn scene_supported(scene: &Scene) -> bool {
-    group_supported(&scene.root)
+    scene_supported_with(
+        scene,
+        &WgpuCapabilities {
+            solid_paths: true,
+            strokes: true,
+            linear_gradients: true,
+            clips: true,
+            text_outlines: true,
+            images: true,
+            blend_modes: false,
+        },
+    )
 }
 
-fn group_supported(group: &Group) -> bool {
+/// 按后端真实能力判断场景能否完整渲染。
+///
+/// 图片、线性渐变、裁剪、描边、文字轮廓已支持；**径向渐变、非纯色文本填充、非纯色描边**
+/// 后端会降级或跳过，此时交给 CPU（vello_cpu）保证画面正确。
+pub fn scene_supported_with(scene: &Scene, capabilities: &WgpuCapabilities) -> bool {
+    group_supported(&scene.root, capabilities)
+}
+
+fn group_supported(group: &Group, capabilities: &WgpuCapabilities) -> bool {
     for element in &group.children {
         match element {
             Element::Group(child) => {
-                if !group_supported(child) {
+                if !group_supported(child, capabilities) {
                     return false;
                 }
             }
-            Element::Image(_) => return false,
+            Element::Image(_) => {
+                if !capabilities.images {
+                    return false;
+                }
+            }
             Element::Text(text) => {
+                // 非纯色填充的文本（渐变填充）后端不支持，交给 CPU
                 if !matches!(text.fill, Some(Paint::Color(_))) {
                     return false;
                 }
             }
             Element::Path(path) => {
-                if let Some(Paint::RadialGradient(_)) = path.fill {
-                    // The backend flattens radial gradients to solid color, which counts as degraded; use CPU.
+                if matches!(path.fill, Some(Paint::RadialGradient(_))) {
+                    // 后端会把径向渐变压成纯色，属于降级，交给 CPU
                     return false;
                 }
                 if let Some(stroke) = &path.stroke
@@ -178,6 +202,15 @@ mod tests {
         let _ = std::mem::size_of::<TextElement>();
         let _ = std::mem::size_of::<GlyphRun>();
         // Text structures are complex; this only checks empty groups are supported, integration tests cover the rest.
-        assert!(group_supported(&Group::default()));
+        let capabilities = WgpuCapabilities {
+            solid_paths: true,
+            strokes: true,
+            linear_gradients: true,
+            clips: true,
+            text_outlines: true,
+            images: true,
+            blend_modes: false,
+        };
+        assert!(group_supported(&Group::default(), &capabilities));
     }
 }
