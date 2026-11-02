@@ -20,7 +20,11 @@ pub mod frame;
 pub mod geometry;
 pub mod layout;
 pub mod present;
-#[cfg(feature = "render-service")]
+#[cfg(all(feature = "render-service", target_arch = "wasm32"))]
+compile_error!(
+    "the `render-service` feature is not available on wasm32: it wraps folio's native render pipeline service"
+);
+#[cfg(all(feature = "render-service", not(target_arch = "wasm32")))]
 pub mod pipeline;
 pub mod raster;
 pub mod tiles;
@@ -47,8 +51,8 @@ pub use raster::{
 };
 pub use tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
 
-/// Asynchronous whole-page previews (folio render pipeline service).
-#[cfg(feature = "render-service")]
+/// Asynchronous whole-page previews (folio render pipeline service, native only).
+#[cfg(all(feature = "render-service", not(target_arch = "wasm32")))]
 pub use pipeline::{
     PagePreviewService, PreviewError, PreviewEvent, PreviewPriority, PreviewRequest,
 };

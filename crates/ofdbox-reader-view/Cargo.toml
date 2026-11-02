@@ -19,6 +19,7 @@ canvas = []
 wgpu30 = ["ofdbox-folio/gpu30", "dep:wgpu"]
 wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
 # Enables folio's asynchronous render pipeline service (whole-page previews).
+# Native only: the service opens documents by path and is not available on wasm32.
 render-service = ["ofdbox-folio/threaded-render"]
 
 [dependencies]
