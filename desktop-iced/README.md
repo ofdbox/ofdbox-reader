@@ -44,6 +44,7 @@ The interactive page stays on the zero-copy tile path (folio's wgpu backend rend
 iced's device). In addition, the reader now consumes folio's asynchronous render pipeline
 service (`feature = "render-service"` on `ofdbox-reader-view`):
 
+- previews render on iced's wgpu device (shared context, no second device);
 - current page preview is requested with `PipelinePriority::High` and the next page with
   `Low` (prefetch);
 - every page change bumps a generation and calls `cancel_before`, so stale snapshots/renders
@@ -58,14 +59,13 @@ Findings while wiring this up:
    the viewport can move onto the pipeline. The remaining requirement is rendering into a
    caller-provided device/texture to keep the zero-copy path (the pipeline currently returns
    RGBA through a readback).
-2. Creating the pipeline's **wgpu** backend inside a process that already owns a wgpu device
-   (iced) can lose the iced device: in wgpu 27 debug builds the default `InstanceFlags` enable
-   `VALIDATION`, which turns on the D3D12 debug layer; that device creation returned
-   `DXGI_ERROR_DEVICE_RESET (0x887A0007)` and the GPU reset lost iced's device
-   (`Surface::present: Parent device is lost`). Release builds and headless tools are
-   unaffected. Previews therefore use the pipeline's CPU backend; `OFDBOX_PREVIEW_GPU=1` opts
-   into the wgpu backend for diagnosis. Full analysis and the fix matrix:
-   `D:\OFDBox-Workspace\wgpu-dx12-debuglayer-rootcause.md`.
+2. Previews no longer create a second GPU device: `PagePipeline::new` publishes the wgpu
+   context built from iced's device (`WgpuContext::from_device_queue`) and the document worker
+   opens the pipeline with `PipelineService::open_path_with_shared_context`. Rendering (and the
+   RGBA readback) therefore happens on iced's own device. This also sidesteps the wgpu 27
+   debug-build D3D12 debug-layer reset described in
+   `D:\OFDBox-Workspace\wgpu-dx12-debuglayer-rootcause.md`; the CPU backend remains as a
+   fallback when the shared context is not ready yet (`OFDBOX_PREVIEW_CPU=1` forces it).
 
 ## Architecture
 
@@ -104,8 +104,8 @@ cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
 cargo run -p ofdbox-reader-desktop-iced -- --tab recent
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --fonts
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --preview-only
-# diagnostics: wgpu/iced logs, and the pipeline's wgpu backend instead of CPU
-$env:OFDBOX_LOG = "info"; $env:OFDBOX_PREVIEW_GPU = "1"
+# diagnostics: wgpu/iced logs; force CPU previews instead of the shared GPU device
+$env:OFDBOX_LOG = "info"; $env:OFDBOX_PREVIEW_CPU = "1"
 ```
 
 ## Keyboard shortcuts

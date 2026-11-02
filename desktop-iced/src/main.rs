@@ -625,7 +625,10 @@ impl App {
                         }
                     }
                 }
-                WorkerEvent::PreviewError { message, .. } => {
+                WorkerEvent::PreviewError { request, message } => {
+                    if request != 0 {
+                        log::warn!("preview request {request} failed: {message}");
+                    }
                     self.status = format!("预览失败：{message}");
                 }
                 WorkerEvent::PreviewQueueFull => {
@@ -978,7 +981,7 @@ impl App {
             self.placements.clone()
         };
         if placements.is_empty() && preview.is_none() {
-            return container(
+            let placeholder = container(
                 text(if self.page_sizes.is_empty() {
                     "打开一个文档开始"
                 } else {
@@ -988,8 +991,23 @@ impl App {
             )
             .center(Length::Fill)
             .width(Length::Fill)
-            .height(Length::Fill)
-            .into();
+            .height(Length::Fill);
+            // Render a tiny shader even before any page exists: creating the primitive publishes
+            // the shared wgpu context (iced's device) for the preview pipeline and warms up the
+            // shader modules.
+            let warmup = shader(PageScene {
+                placements: Vec::new(),
+                viewport_px: self.viewport_px,
+                pages: HashMap::new(),
+                overlays: Vec::new(),
+                preview: None,
+                dpr: self.dpr,
+                session: self.session,
+                render_mode: self.render_mode,
+            })
+            .width(Length::Fixed(1.0))
+            .height(Length::Fixed(1.0));
+            return stack![placeholder, warmup].into();
         }
 
         shader(PageScene {

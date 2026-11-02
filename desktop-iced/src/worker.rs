@@ -393,7 +393,41 @@ pub fn spawn(
                                 let Some(path) = doc_path.clone() else {
                                     continue;
                                 };
-                                match PagePreviewService::open(&path) {
+                                // Reuse iced's wgpu device when the page pipeline has published
+                                // it; otherwise (or when forced) render on the CPU backend.
+                                let opened = if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
+                                    log::info!("preview: CPU backend (forced)");
+                                    PagePreviewService::open(&path)
+                                } else {
+                                    match crate::page_view::shared_wgpu_context() {
+                                        Some(context) => {
+                                            match PagePreviewService::open_with_shared_context(
+                                                &path, context,
+                                            ) {
+                                                Ok(service) => {
+                                                    log::info!(
+                                                        "preview: rendering on iced's shared wgpu device"
+                                                    );
+                                                    Ok(service)
+                                                }
+                                                Err(error) => {
+                                                    log::warn!(
+                                                        "preview: shared wgpu backend failed \
+                                                         ({error}); falling back to CPU"
+                                                    );
+                                                    PagePreviewService::open(&path)
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            log::info!(
+                                                "preview: shared wgpu device not ready, using CPU"
+                                            );
+                                            PagePreviewService::open(&path)
+                                        }
+                                    }
+                                };
+                                match opened {
                                     Ok(service) => preview = Some(service),
                                     Err(error) => {
                                         let _ = events.unbounded_send(WorkerEvent::PreviewError {

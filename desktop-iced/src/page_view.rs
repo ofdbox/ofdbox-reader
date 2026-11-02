@@ -6,7 +6,7 @@
 //! Search/selection highlight rectangles are drawn as translucent quads on top.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use iced::Rectangle;
@@ -21,6 +21,17 @@ use ofdbox_reader_view::{CpuRasterizer, TILE_PX, TileKey, TilePlacement, TileVie
 
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
 const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+
+/// The wgpu context built from iced's device/queue.
+///
+/// Other components (the document worker's preview pipeline) reuse it through
+/// [`shared_wgpu_context`] instead of creating a second GPU device.
+static SHARED_CONTEXT: OnceLock<Arc<WgpuContext>> = OnceLock::new();
+
+/// Returns the wgpu context shared with iced, once the page pipeline has been created.
+pub fn shared_wgpu_context() -> Option<Arc<WgpuContext>> {
+    SHARED_CONTEXT.get().cloned()
+}
 
 /// Which rasterizer to use for page tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,7 +418,11 @@ impl shader::Pipeline for PagePipeline {
             cache: None,
         });
 
-        let _ = queue;
+        let context = Arc::new(WgpuContext::from_device_queue(
+            device.clone(),
+            queue.clone(),
+        ));
+        let _ = SHARED_CONTEXT.set(Arc::clone(&context));
 
         Self {
             blit,
@@ -417,7 +432,7 @@ impl shader::Pipeline for PagePipeline {
             overlay_buffer: None,
             overlay_vertices: 0,
             preview: None,
-            context: None,
+            context: Some(context),
             backend: None,
             tiles: HashMap::new(),
             bytes: 0,
@@ -429,14 +444,11 @@ impl shader::Pipeline for PagePipeline {
 }
 
 impl PagePipeline {
-    fn ensure_backend(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        if self.context.is_none() {
-            let context = Arc::new(WgpuContext::from_device_queue(
-                device.clone(),
-                queue.clone(),
-            ));
-            self.backend = WgpuBackend::from_shared(Arc::clone(&context)).ok();
-            self.context = Some(context);
+    fn ensure_backend(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue) -> bool {
+        if self.backend.is_none()
+            && let Some(context) = self.context.as_ref()
+        {
+            self.backend = WgpuBackend::from_shared(Arc::clone(context)).ok();
         }
         self.backend.is_some()
     }
