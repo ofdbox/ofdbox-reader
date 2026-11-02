@@ -38,6 +38,34 @@ multi-character search only matches inside a single item for those documents. Th
 behaves the same; fixing it belongs to the document front end (folio), not to this UI.
 Selection text is normalized (per-glyph lines are joined) before preview and copy.
 
+## Folio render pipeline integration (previews)
+
+The interactive page stays on the zero-copy tile path (folio's wgpu backend rendering into
+iced's device). In addition, the reader now consumes folio's asynchronous render pipeline
+service (`feature = "render-service"` on `ofdbox-reader-view`):
+
+- current page preview is requested with `PipelinePriority::High` and the next page with
+  `Low` (prefetch);
+- every page change bumps a generation and calls `cancel_before`, so stale snapshots/renders
+  are dropped instead of painted;
+- back-pressure is surfaced in the status bar (`preview queue is full`);
+- frames arrive as straight-alpha RGBA and are uploaded into an iced texture that is drawn
+  underneath the tiles (`--preview-only` renders just the preview for inspection).
+
+Two findings while wiring this up:
+
+1. `PipelineRequest`/`RenderRequest` render the region at the **page origin** only
+   (`RenderRegion::new((0.0, 0.0), dpi)`). The tile grid needs an arbitrary origin, so the
+   service cannot drive the interactive viewport yet.
+2. Creating the pipeline's **wgpu** backend inside a process that already owns a wgpu device
+   (iced) lost the iced device on this machine (`Surface::present: Parent device is lost`).
+   Previews therefore use the pipeline's CPU backend; the wgpu backend remains suitable for
+   headless tools.
+
+Needed from folio before the viewport can move onto the pipeline: an origin/region field in
+the request, and (optionally) rendering into a caller-provided device/texture to keep the
+zero-copy path.
+
 ## Architecture
 
 ```text
@@ -74,6 +102,7 @@ cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --search 国 --t
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
 cargo run -p ofdbox-reader-desktop-iced -- --tab recent
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --fonts
+cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --preview-only
 ```
 
 ## Keyboard shortcuts

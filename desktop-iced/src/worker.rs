@@ -12,7 +12,10 @@ use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
 };
-use ofdbox_reader_view::{CpuRasterizer, PageOverlay, ViewCore};
+use ofdbox_reader_view::{
+    CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewRequest,
+    ViewCore,
+};
 
 pub enum WorkerCommand {
     Open {
@@ -36,6 +39,8 @@ pub enum WorkerCommand {
     OpenAttachment {
         id: AttachmentId,
     },
+    RequestPreview(PreviewRequest),
+    CancelPreviews(u64),
     HitTest {
         page: usize,
         x_mm: f64,
@@ -80,6 +85,19 @@ pub enum WorkerEvent {
         text: String,
         overlays: Vec<PageOverlay>,
     },
+    PreviewFrame {
+        request: u64,
+        generation: u64,
+        page: usize,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    PreviewError {
+        request: u64,
+        message: String,
+    },
+    PreviewQueueFull,
     /// Render caches were dropped (compact level or fonts changed); reload pages.
     Invalidated,
     PasswordRequired,
@@ -102,272 +120,351 @@ pub fn spawn(
         .name("ofdbox-document".to_owned())
         .spawn(move || {
             let mut core: Option<ViewCore> = None;
-            while let Ok(command) = receiver.recv() {
-                match command {
-                    WorkerCommand::Open { path, password } => {
-                        let bytes = match std::fs::read(&path) {
-                            Ok(bytes) => bytes,
-                            Err(error) => {
+            let mut doc_path: Option<PathBuf> = None;
+            let mut preview: Option<PagePreviewService> = None;
+            loop {
+                let command = match receiver.recv_timeout(std::time::Duration::from_millis(8)) {
+                    Ok(command) => Some(command),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                if let Some(command) = command {
+                    match command {
+                        WorkerCommand::Open { path, password } => {
+                            let bytes = match std::fs::read(&path) {
+                                Ok(bytes) => bytes,
+                                Err(error) => {
+                                    let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                        "failed to read {path:?}: {error}"
+                                    )));
+                                    continue;
+                                }
+                            };
+                            let mut candidate = ViewCore::new();
+                            let opened = match password.as_deref() {
+                                Some(password) => {
+                                    candidate.open_bytes_with_password(bytes, Some(password))
+                                }
+                                None => candidate.open_bytes(bytes),
+                            };
+                            match opened {
+                                Ok(count) => {
+                                    let page_sizes = candidate.page_sizes().to_vec();
+                                    let missing_fonts = candidate.session().has_missing_fonts();
+                                    core = Some(candidate);
+                                    doc_path = Some(path.clone());
+                                    let event = WorkerEvent::Opened {
+                                        count,
+                                        page_sizes,
+                                        missing_fonts,
+                                    };
+                                    if events.unbounded_send(event).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(error) => {
+                                    let event = if error.is_password_required() {
+                                        WorkerEvent::PasswordRequired
+                                    } else if error.is_password_incorrect() {
+                                        WorkerEvent::PasswordIncorrect
+                                    } else {
+                                        WorkerEvent::Error(error.to_string())
+                                    };
+                                    if events.unbounded_send(event).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        WorkerCommand::LoadPage(index) => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            let started = Instant::now();
+                            match core.scene(index) {
+                                Ok(scene) => {
+                                    let event = WorkerEvent::Page {
+                                        index,
+                                        scene,
+                                        elapsed_ms: started.elapsed().as_millis(),
+                                    };
+                                    if events.unbounded_send(event).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                }
+                            }
+                        }
+                        WorkerCommand::LoadOutline => {
+                            let Some(core) = core.as_ref() else {
+                                continue;
+                            };
+                            let outline = core.session().outline().to_vec();
+                            let _ = events.unbounded_send(WorkerEvent::Outline(outline));
+                        }
+                        WorkerCommand::LoadAttachments => {
+                            let Some(core) = core.as_ref() else {
+                                continue;
+                            };
+                            let attachments = core.session().attachments().to_vec();
+                            let _ = events.unbounded_send(WorkerEvent::Attachments(attachments));
+                        }
+                        WorkerCommand::LoadThumbnail {
+                            page,
+                            max_dimension,
+                        } => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            let rendered: Result<_, String> = (|| {
+                                let page = core.page(page).map_err(|error| error.to_string())?;
+                                let size = page.display_size();
+                                let longest = size.width.max(size.height).max(1.0);
+                                let dpi = (f64::from(max_dimension) * 25.4 / longest)
+                                    .min(ThumbnailOptions::default().max_dpi)
+                                    .clamp(4.0, 300.0);
+                                let mut rasterizer = CpuRasterizer::new();
+                                rasterizer
+                                    .rasterize_page(&page, dpi)
+                                    .map_err(|error| error.to_string())
+                            })();
+                            if let Ok(image) = rendered {
+                                let event = WorkerEvent::Thumbnail {
+                                    page,
+                                    width: image.width,
+                                    height: image.height,
+                                    rgba: image.data,
+                                };
+                                if events.unbounded_send(event).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        WorkerCommand::Search(query) => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            match core.search_with_highlights(&query) {
+                                Ok((hits, highlights)) => {
+                                    let event = WorkerEvent::Search { hits, highlights };
+                                    if events.unbounded_send(event).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                }
+                            }
+                        }
+                        WorkerCommand::SaveAttachment { id, path } => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            match core.session_mut().attachment_bytes(id) {
+                                Ok(bytes) => {
+                                    match std::fs::write(&path, bytes) {
+                                        Ok(()) => {
+                                            let name = path
+                                                .file_name()
+                                                .map(|name| name.to_string_lossy().into_owned())
+                                                .unwrap_or_default();
+                                            let _ = events.unbounded_send(
+                                                WorkerEvent::AttachmentSaved { name, path },
+                                            );
+                                        }
+                                        Err(error) => {
+                                            let _ = events.unbounded_send(WorkerEvent::Error(
+                                                format!("failed to save attachment: {error}"),
+                                            ));
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                }
+                            }
+                        }
+                        WorkerCommand::HitTest { page, x_mm, y_mm } => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            match core.hit_test(page, x_mm, y_mm) {
+                                Ok(position) => {
+                                    let _ = events.unbounded_send(WorkerEvent::Hit { position });
+                                }
+                                Err(error) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                }
+                            }
+                        }
+                        WorkerCommand::SelectTo {
+                            anchor,
+                            page,
+                            x_mm,
+                            y_mm,
+                        } => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            let focus = match core.hit_test(page, x_mm, y_mm) {
+                                Ok(Some(focus)) => focus,
+                                Ok(None) => continue,
+                                Err(error) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                    continue;
+                                }
+                            };
+                            let text = core
+                                .session_mut()
+                                .selection_text_between(anchor, focus)
+                                .unwrap_or_default();
+                            match core.selection_highlights(anchor, focus) {
+                                Ok(overlays) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Selection { text, overlays });
+                                }
+                                Err(error) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                }
+                            }
+                        }
+                        WorkerCommand::OpenAttachment { id } => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            let bytes = match core.session_mut().attachment_bytes(id) {
+                                Ok(bytes) => bytes,
+                                Err(error) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                    continue;
+                                }
+                            };
+                            let name = core
+                                .session()
+                                .attachments()
+                                .iter()
+                                .find(|attachment| attachment.id == id)
+                                .map(|attachment| attachment.name.clone())
+                                .unwrap_or_else(|| "attachment.bin".to_owned());
+                            let path = std::env::temp_dir().join(&name);
+                            if let Err(error) = std::fs::write(&path, bytes) {
                                 let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                    "failed to read {path:?}: {error}"
+                                    "failed to write attachment: {error}"
                                 )));
                                 continue;
                             }
-                        };
-                        let mut candidate = ViewCore::new();
-                        let opened = match password.as_deref() {
-                            Some(password) => {
-                                candidate.open_bytes_with_password(bytes, Some(password))
-                            }
-                            None => candidate.open_bytes(bytes),
-                        };
-                        match opened {
-                            Ok(count) => {
-                                let page_sizes = candidate.page_sizes().to_vec();
-                                let missing_fonts = candidate.session().has_missing_fonts();
-                                core = Some(candidate);
-                                let event = WorkerEvent::Opened {
-                                    count,
-                                    page_sizes,
-                                    missing_fonts,
-                                };
-                                if events.unbounded_send(event).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                let event = if error.is_password_required() {
-                                    WorkerEvent::PasswordRequired
-                                } else if error.is_password_incorrect() {
-                                    WorkerEvent::PasswordIncorrect
-                                } else {
-                                    WorkerEvent::Error(error.to_string())
-                                };
-                                if events.unbounded_send(event).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    WorkerCommand::LoadPage(index) => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        let started = Instant::now();
-                        match core.scene(index) {
-                            Ok(scene) => {
-                                let event = WorkerEvent::Page {
-                                    index,
-                                    scene,
-                                    elapsed_ms: started.elapsed().as_millis(),
-                                };
-                                if events.unbounded_send(event).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                let _ =
-                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
-                            }
-                        }
-                    }
-                    WorkerCommand::LoadOutline => {
-                        let Some(core) = core.as_ref() else {
-                            continue;
-                        };
-                        let outline = core.session().outline().to_vec();
-                        let _ = events.unbounded_send(WorkerEvent::Outline(outline));
-                    }
-                    WorkerCommand::LoadAttachments => {
-                        let Some(core) = core.as_ref() else {
-                            continue;
-                        };
-                        let attachments = core.session().attachments().to_vec();
-                        let _ = events.unbounded_send(WorkerEvent::Attachments(attachments));
-                    }
-                    WorkerCommand::LoadThumbnail { page, max_dimension } => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        let rendered: Result<_, String> = (|| {
-                            let page = core.page(page).map_err(|error| error.to_string())?;
-                            let size = page.display_size();
-                            let longest = size.width.max(size.height).max(1.0);
-                            let dpi = (f64::from(max_dimension) * 25.4 / longest)
-                                .min(ThumbnailOptions::default().max_dpi)
-                                .clamp(4.0, 300.0);
-                            let mut rasterizer = CpuRasterizer::new();
-                            rasterizer
-                                .rasterize_page(&page, dpi)
-                                .map_err(|error| error.to_string())
-                        })();
-                        if let Ok(image) = rendered {
-                            let event = WorkerEvent::Thumbnail {
-                                page,
-                                width: image.width,
-                                height: image.height,
-                                rgba: image.data,
-                            };
-                            if events.unbounded_send(event).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    WorkerCommand::Search(query) => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        match core.search_with_highlights(&query) {
-                            Ok((hits, highlights)) => {
-                                let event = WorkerEvent::Search { hits, highlights };
-                                if events.unbounded_send(event).is_err() {
-                                    break;
-                                }
-                            }
-                            Err(error) => {
-                                let _ =
-                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
-                            }
-                        }
-                    }
-                    WorkerCommand::SaveAttachment { id, path } => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        match core.session_mut().attachment_bytes(id) {
-                            Ok(bytes) => match std::fs::write(&path, bytes) {
-                                Ok(()) => {
-                                    let name = path
-                                        .file_name()
-                                        .map(|name| name.to_string_lossy().into_owned())
-                                        .unwrap_or_default();
-                                    let _ = events.unbounded_send(
-                                        WorkerEvent::AttachmentSaved { name, path },
-                                    );
+                            #[cfg(target_os = "windows")]
+                            let spawned = std::process::Command::new("cmd")
+                                .args(["/C", "start", "", &path.to_string_lossy()])
+                                .spawn();
+                            #[cfg(not(target_os = "windows"))]
+                            let spawned = std::process::Command::new("xdg-open").arg(&path).spawn();
+                            match spawned {
+                                Ok(_) => {
+                                    let _ = events
+                                        .unbounded_send(WorkerEvent::AttachmentOpened { name });
                                 }
                                 Err(error) => {
                                     let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                        "failed to save attachment: {error}"
+                                        "failed to open attachment: {error}"
                                     )));
                                 }
+                            }
+                        }
+                        WorkerCommand::SetCompactLevel(level) => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            core.set_compact_level(level);
+                            core.invalidate();
+                            let _ = events.unbounded_send(WorkerEvent::Invalidated);
+                        }
+                        WorkerCommand::RequestPreview(request) => {
+                            if preview.is_none() {
+                                let Some(path) = doc_path.clone() else {
+                                    continue;
+                                };
+                                match PagePreviewService::open(&path) {
+                                    Ok(service) => preview = Some(service),
+                                    Err(error) => {
+                                        let _ = events.unbounded_send(WorkerEvent::PreviewError {
+                                            request: 0,
+                                            message: error.to_string(),
+                                        });
+                                        continue;
+                                    }
+                                }
+                            }
+                            let Some(service) = preview.as_mut() else {
+                                continue;
+                            };
+                            match service.request(request) {
+                                Ok(_) => {}
+                                Err(PreviewError::QueueFull) => {
+                                    let _ = events.unbounded_send(WorkerEvent::PreviewQueueFull);
+                                }
+                                Err(PreviewError::Service(message)) => {
+                                    let _ = events.unbounded_send(WorkerEvent::PreviewError {
+                                        request: 0,
+                                        message,
+                                    });
+                                }
+                            }
+                        }
+                        WorkerCommand::CancelPreviews(generation) => {
+                            if let Some(service) = preview.as_mut() {
+                                service.cancel_before(generation);
+                            }
+                        }
+                        WorkerCommand::LoadFonts(fonts) => {
+                            let Some(core) = core.as_mut() else {
+                                continue;
+                            };
+                            if let Err(error) = core.session_mut().set_local_fonts(fonts) {
+                                let _ =
+                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                continue;
+                            }
+                            core.session_mut().clear_page_cache();
+                            core.invalidate();
+                            let _ = events.unbounded_send(WorkerEvent::Invalidated);
+                        }
+                    }
+                }
+                if let Some(service) = preview.as_mut() {
+                    while let Some(event) = service.poll() {
+                        let message = match event {
+                            PreviewEvent::Frame {
+                                request,
+                                generation,
+                                page,
+                                width,
+                                height,
+                                rgba,
+                            } => WorkerEvent::PreviewFrame {
+                                request,
+                                generation,
+                                page,
+                                width,
+                                height,
+                                rgba,
                             },
-                            Err(error) => {
-                                let _ = events
-                                    .unbounded_send(WorkerEvent::Error(format!("{error}")));
-                            }
+                            PreviewEvent::Error {
+                                request, message, ..
+                            } => WorkerEvent::PreviewError { request, message },
+                        };
+                        if events.unbounded_send(message).is_err() {
+                            return;
                         }
-                    }
-                    WorkerCommand::HitTest { page, x_mm, y_mm } => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        match core.hit_test(page, x_mm, y_mm) {
-                            Ok(position) => {
-                                let _ = events.unbounded_send(WorkerEvent::Hit { position });
-                            }
-                            Err(error) => {
-                                let _ =
-                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
-                            }
-                        }
-                    }
-                    WorkerCommand::SelectTo {
-                        anchor,
-                        page,
-                        x_mm,
-                        y_mm,
-                    } => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        let focus = match core.hit_test(page, x_mm, y_mm) {
-                            Ok(Some(focus)) => focus,
-                            Ok(None) => continue,
-                            Err(error) => {
-                                let _ =
-                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
-                                continue;
-                            }
-                        };
-                        let text = core
-                            .session_mut()
-                            .selection_text_between(anchor, focus)
-                            .unwrap_or_default();
-                        match core.selection_highlights(anchor, focus) {
-                            Ok(overlays) => {
-                                let _ = events
-                                    .unbounded_send(WorkerEvent::Selection { text, overlays });
-                            }
-                            Err(error) => {
-                                let _ =
-                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
-                            }
-                        }
-                    }
-                    WorkerCommand::OpenAttachment { id } => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        let bytes = match core.session_mut().attachment_bytes(id) {
-                            Ok(bytes) => bytes,
-                            Err(error) => {
-                                let _ = events
-                                    .unbounded_send(WorkerEvent::Error(format!("{error}")));
-                                continue;
-                            }
-                        };
-                        let name = core
-                            .session()
-                            .attachments()
-                            .iter()
-                            .find(|attachment| attachment.id == id)
-                            .map(|attachment| attachment.name.clone())
-                            .unwrap_or_else(|| "attachment.bin".to_owned());
-                        let path = std::env::temp_dir().join(&name);
-                        if let Err(error) = std::fs::write(&path, bytes) {
-                            let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                "failed to write attachment: {error}"
-                            )));
-                            continue;
-                        }
-                        #[cfg(target_os = "windows")]
-                        let spawned = std::process::Command::new("cmd")
-                            .args(["/C", "start", "", &path.to_string_lossy()])
-                            .spawn();
-                        #[cfg(not(target_os = "windows"))]
-                        let spawned = std::process::Command::new("xdg-open").arg(&path).spawn();
-                        match spawned {
-                            Ok(_) => {
-                                let _ = events
-                                    .unbounded_send(WorkerEvent::AttachmentOpened { name });
-                            }
-                            Err(error) => {
-                                let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                    "failed to open attachment: {error}"
-                                )));
-                            }
-                        }
-                    }
-                    WorkerCommand::SetCompactLevel(level) => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        core.set_compact_level(level);
-                        core.invalidate();
-                        let _ = events.unbounded_send(WorkerEvent::Invalidated);
-                    }
-                    WorkerCommand::LoadFonts(fonts) => {
-                        let Some(core) = core.as_mut() else {
-                            continue;
-                        };
-                        if let Err(error) = core.session_mut().set_local_fonts(fonts) {
-                            let _ = events
-                                .unbounded_send(WorkerEvent::Error(format!("{error}")));
-                            continue;
-                        }
-                        core.session_mut().clear_page_cache();
-                        core.invalidate();
-                        let _ = events.unbounded_send(WorkerEvent::Invalidated);
                     }
                 }
             }

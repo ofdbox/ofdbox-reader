@@ -19,5 +19,5 @@ rfd = { workspace = true }
 # wgpu 27: same major version as iced 0.14, so we can share iced's device/queue (zero-copy)
 ofdbox-folio = { workspace = true, features = ["gpu27"] }
 ofdbox-reader-core = { path = "../crates/ofdbox-reader-core" }
-ofdbox-reader-view = { workspace = true, features = ["wgpu27"] }
+ofdbox-reader-view = { workspace = true, features = ["wgpu27", "render-service"] }
 

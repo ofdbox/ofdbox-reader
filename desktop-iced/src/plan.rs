@@ -65,7 +65,12 @@ pub fn plan(params: &ViewParams) -> Option<Plan> {
     let layout = if params.continuous {
         DocumentLayout::continuous(&params.page_sizes, zoom, PAGE_GAP_PX, params.viewport_css)
     } else {
-        DocumentLayout::single(&params.page_sizes, params.current, zoom, params.viewport_css)
+        DocumentLayout::single(
+            &params.page_sizes,
+            params.current,
+            zoom,
+            params.viewport_css,
+        )
     };
     let scroll = layout.clamp_scroll(params.scroll, params.viewport_css);
     let device = params.device_scale();
@@ -123,7 +128,11 @@ pub fn plan(params: &ViewParams) -> Option<Plan> {
 }
 
 /// Page index whose slot contains the viewport center (for status/thumbnails).
-pub fn current_page(layout: &DocumentLayout, scroll: (f64, f64), viewport_css: (f64, f64)) -> usize {
+pub fn current_page(
+    layout: &DocumentLayout,
+    scroll: (f64, f64),
+    viewport_css: (f64, f64),
+) -> usize {
     let center_y = scroll.1 + viewport_css.1 * 0.5;
     for slot in &layout.slots {
         if center_y >= slot.top_px && center_y < slot.bottom_px() {

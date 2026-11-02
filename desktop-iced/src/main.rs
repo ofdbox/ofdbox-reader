@@ -18,16 +18,19 @@ use iced::keyboard;
 use iced::mouse;
 use iced::widget::shader;
 use iced::widget::{
-    button, column, container, image, row, scrollable, stack, text, text_input, toggler, Space,
+    Space, button, column, container, image, row, scrollable, stack, text, text_input, toggler,
 };
 use iced::window;
 use iced::{Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
 
 use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition};
-use ofdbox_reader_view::{DisplayMode, OverlayKind, PageOverlay, TILE_PX, clamp_zoom, zoom_for_mode};
+use ofdbox_reader_view::{
+    DisplayMode, OverlayKind, PageOverlay, PreviewPriority, PreviewRequest, TILE_PX, clamp_zoom,
+    page_device_size, zoom_for_mode,
+};
 
-use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, RenderMode};
+use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, PreviewImage, RenderMode};
 use plan::{ViewParams, current_page, plan};
 use worker::{WorkerCommand, WorkerEvent};
 
@@ -60,6 +63,15 @@ impl SidebarTab {
 struct PasswordPrompt {
     input: String,
     message: String,
+}
+
+/// Last whole-page preview received from the pipeline service.
+struct PreviewData {
+    token: u64,
+    page: usize,
+    width: u32,
+    height: u32,
+    rgba: Arc<Vec<u8>>,
 }
 
 struct App {
@@ -101,6 +113,10 @@ struct App {
     selection_anchor: Option<TextPosition>,
     selected_text: Option<String>,
     recent: Vec<PathBuf>,
+    previews: HashMap<usize, PreviewData>,
+    preview_generation: u64,
+    preview_requested: Option<usize>,
+    preview_only: bool,
     pending_search: Option<String>,
     pending_settings: bool,
     pending_tab: Option<SidebarTab>,
@@ -215,6 +231,10 @@ impl App {
             selection_anchor: None,
             selected_text: None,
             recent: load_recent(),
+            previews: HashMap::new(),
+            preview_generation: 0,
+            preview_requested: None,
+            preview_only: false,
             pending_search: None,
             pending_settings: false,
             pending_tab: None,
@@ -241,6 +261,10 @@ impl App {
                 }
                 "--fonts" => {
                     app.pending_fonts = true;
+                    index += 1;
+                }
+                "--preview-only" => {
+                    app.preview_only = true;
                     index += 1;
                 }
                 "--tab" => {
@@ -348,6 +372,13 @@ impl App {
         }
         self.layout = Some(computed.layout);
         self.page_mm = self.page_sizes.get(self.current).copied();
+
+        if !self.previews.contains_key(&self.current)
+            && self.preview_requested != Some(self.current)
+        {
+            self.preview_requested = Some(self.current);
+            self.request_preview_for(self.current, PreviewPriority::High, true);
+        }
 
         let mut requested = std::collections::HashSet::new();
         for placement in &self.placements {
@@ -463,6 +494,8 @@ impl App {
         self.scroll = (0.0, 0.0);
         self.pages.clear();
         self.thumbnails.clear();
+        self.previews.clear();
+        self.preview_requested = None;
         self.outline.clear();
         self.attachments.clear();
         self.search_hits.clear();
@@ -566,6 +599,37 @@ impl App {
                         self.status = format!("已选择 {} 个字符", text.chars().count());
                         self.selected_text = Some(text);
                     }
+                }
+                WorkerEvent::PreviewFrame {
+                    request,
+                    generation,
+                    page,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    if generation == self.preview_generation {
+                        self.previews.insert(
+                            page,
+                            PreviewData {
+                                token: request,
+                                page,
+                                width,
+                                height,
+                                rgba: Arc::new(rgba),
+                            },
+                        );
+                        let next = page + 1;
+                        if next < self.page_sizes.len() && !self.previews.contains_key(&next) {
+                            self.request_preview_for(next, PreviewPriority::Low, false);
+                        }
+                    }
+                }
+                WorkerEvent::PreviewError { message, .. } => {
+                    self.status = format!("预览失败：{message}");
+                }
+                WorkerEvent::PreviewQueueFull => {
+                    self.status = "预览队列已满，仅渲染可见区域".to_owned();
                 }
                 WorkerEvent::Invalidated => {
                     self.pages.clear();
@@ -760,10 +824,7 @@ impl App {
                 self.selection_overlays.clear();
             }
             Message::Key(event) => {
-                if let keyboard::Event::KeyPressed {
-                    key, modifiers, ..
-                } = &event
-                {
+                if let keyboard::Event::KeyPressed { key, modifiers, .. } = &event {
                     if modifiers.control()
                         && matches!(key.as_ref(), keyboard::Key::Character("c" | "C"))
                     {
@@ -779,11 +840,7 @@ impl App {
     }
 
     fn theme(&self) -> Theme {
-        if self.dark {
-            Theme::Dark
-        } else {
-            Theme::Light
-        }
+        if self.dark { Theme::Dark } else { Theme::Light }
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -848,7 +905,11 @@ impl App {
             modes = modes.push(
                 button(text(label))
                     .padding([4, 8])
-                    .style(if active { button::primary } else { button::secondary })
+                    .style(if active {
+                        button::primary
+                    } else {
+                        button::secondary
+                    })
                     .on_press(Message::SetMode(mode)),
             );
         }
@@ -865,7 +926,11 @@ impl App {
             side = side.push(
                 button(text(tab.label()))
                     .padding([4, 6])
-                    .style(if active { button::primary } else { button::secondary })
+                    .style(if active {
+                        button::primary
+                    } else {
+                        button::secondary
+                    })
                     .on_press(Message::ToggleSidebar(tab)),
             );
         }
@@ -883,17 +948,17 @@ impl App {
                 text(format!("{:.0}%", self.effective_zoom() * 100.0)).width(Length::Fixed(52.0)),
                 button("+").on_press(Message::ZoomIn),
                 Space::new().width(Length::Fixed(6.0)),
-                toggler(self.continuous)
-                    .on_toggle(Message::ToggleContinuous),
+                toggler(self.continuous).on_toggle(Message::ToggleContinuous),
                 Space::new().width(Length::Fixed(6.0)),
                 side,
                 Space::new().width(Length::Fill),
                 button(text(format!("{} 渲染", self.render_mode.label())))
                     .padding([4, 6])
                     .on_press(Message::ToggleRenderMode),
-                button("设置").padding([4, 6]).on_press(Message::ToggleSettings),
-                toggler(self.dark)
-                    .on_toggle(|_| Message::ToggleTheme),
+                button("设置")
+                    .padding([4, 6])
+                    .on_press(Message::ToggleSettings),
+                toggler(self.dark).on_toggle(|_| Message::ToggleTheme),
             ]
             .spacing(4)
             .align_y(Alignment::Center)
@@ -906,7 +971,13 @@ impl App {
     }
 
     fn page_area(&self) -> Element<'_, Message> {
-        if self.placements.is_empty() {
+        let preview = self.preview_image();
+        let placements = if self.preview_only {
+            Vec::new()
+        } else {
+            self.placements.clone()
+        };
+        if placements.is_empty() && preview.is_none() {
             return container(
                 text(if self.page_sizes.is_empty() {
                     "打开一个文档开始"
@@ -922,10 +993,11 @@ impl App {
         }
 
         shader(PageScene {
-            placements: self.placements.clone(),
+            placements,
             viewport_px: self.viewport_px,
             pages: self.pages.clone(),
             overlays: self.overlay_quads(),
+            preview,
             dpr: self.dpr,
             session: self.session,
             render_mode: self.render_mode,
@@ -966,9 +1038,13 @@ impl App {
                     .into(),
                 None => text("…").size(12).into(),
             };
-            let mut entry = button(column![preview, label].spacing(4).align_x(Alignment::Center))
-                .padding(4)
-                .width(Length::Fill);
+            let mut entry = button(
+                column![preview, label]
+                    .spacing(4)
+                    .align_x(Alignment::Center),
+            )
+            .padding(4)
+            .width(Length::Fill);
             if page != self.current {
                 entry = entry.style(button::secondary);
             }
@@ -1105,6 +1181,65 @@ impl App {
             .into()
     }
 
+    fn request_preview_for(
+        &mut self,
+        page: usize,
+        priority: PreviewPriority,
+        bump_generation: bool,
+    ) {
+        if self.page_sizes.is_empty() {
+            return;
+        }
+        let Some(&(width_mm, height_mm)) = self.page_sizes.get(page) else {
+            return;
+        };
+        if bump_generation {
+            self.preview_generation = self.preview_generation.wrapping_add(1);
+            let _ = self
+                .worker
+                .send(WorkerCommand::CancelPreviews(self.preview_generation));
+        }
+        // Half the viewport resolution is enough for a placeholder.
+        let viewport_width = self.viewport_px.0.max(1) as f64;
+        let dpi = (viewport_width * 0.5 * 25.4 / width_mm.max(1.0)).clamp(24.0, 64.0);
+        let (width, height) = page_device_size((width_mm, height_mm), dpi);
+        let _ = self
+            .worker
+            .send(WorkerCommand::RequestPreview(PreviewRequest {
+                page,
+                width,
+                height,
+                dpi,
+                priority,
+                generation: self.preview_generation,
+            }));
+    }
+
+    fn preview_image(&self) -> Option<PreviewImage> {
+        let data = self.previews.get(&self.current)?;
+        let layout = self.layout.as_ref()?;
+        let slot = layout.slots.iter().find(|slot| slot.page == data.page)?;
+        let dpr = f64::from(self.dpr.max(0.5));
+        let viewport_width = self.viewport_px.0.max(1) as f64;
+        let viewport_height = self.viewport_px.1.max(1) as f64;
+        let x0 = (slot.left_px - self.scroll.0) * dpr;
+        let y0 = (slot.top_px - self.scroll.1) * dpr;
+        let x1 = x0 + slot.size_px.0 * dpr;
+        let y1 = y0 + slot.size_px.1 * dpr;
+        Some(PreviewImage {
+            token: data.token,
+            rect: [
+                (2.0 * x0 / viewport_width - 1.0) as f32,
+                (1.0 - 2.0 * y0 / viewport_height) as f32,
+                (2.0 * x1 / viewport_width - 1.0) as f32,
+                (1.0 - 2.0 * y1 / viewport_height) as f32,
+            ],
+            width: data.width,
+            height: data.height,
+            rgba: Arc::clone(&data.rgba),
+        })
+    }
+
     fn request_hit(&mut self, point: PagePoint) {
         let _ = self.worker.send(WorkerCommand::HitTest {
             page: point.page,
@@ -1205,7 +1340,11 @@ impl App {
     fn settings_overlay(&self) -> Element<'_, Message> {
         let levels = [
             (CompactLevel::Off, "关闭压缩", "兼容性最好，绘制最慢"),
-            (CompactLevel::Safe, "安全（默认）", "合并不相交图形，像素一致"),
+            (
+                CompactLevel::Safe,
+                "安全（默认）",
+                "合并不相交图形，像素一致",
+            ),
             (CompactLevel::Balanced, "均衡", "额外合并裁剪层，速度更快"),
             (CompactLevel::Aggressive, "激进", "合并相邻文本，速度最快"),
         ];
@@ -1392,9 +1531,7 @@ fn key_message(key: keyboard::Key<&str>, app: &App) -> Option<Message> {
             Some(Message::NextPage)
         }
         Key::Named(Named::Home) => Some(Message::GoToPage(0)),
-        Key::Named(Named::End) => Some(Message::GoToPage(
-            app.page_sizes.len().saturating_sub(1),
-        )),
+        Key::Named(Named::End) => Some(Message::GoToPage(app.page_sizes.len().saturating_sub(1))),
         Key::Named(Named::Escape) => Some(Message::PasswordCancel),
         Key::Character(character) => match character {
             "+" | "=" => Some(Message::ZoomIn),

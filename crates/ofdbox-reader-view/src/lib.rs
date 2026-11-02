@@ -20,6 +20,8 @@ pub mod frame;
 pub mod geometry;
 pub mod layout;
 pub mod present;
+#[cfg(feature = "render-service")]
+pub mod pipeline;
 pub mod raster;
 pub mod tiles;
 
@@ -44,6 +46,12 @@ pub use raster::{
     tile_views_for_page,
 };
 pub use tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
+
+/// Asynchronous whole-page previews (folio render pipeline service).
+#[cfg(feature = "render-service")]
+pub use pipeline::{
+    PagePreviewService, PreviewError, PreviewEvent, PreviewPriority, PreviewRequest,
+};
 
 #[cfg(all(target_arch = "wasm32", feature = "canvas"))]
 pub use present::canvas2d::Canvas2dPresenter;

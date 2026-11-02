@@ -18,6 +18,8 @@ canvas = []
 # (folio also raises a compile_error when both are enabled).
 wgpu30 = ["ofdbox-folio/gpu30", "dep:wgpu"]
 wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
+# Enables folio's asynchronous render pipeline service (whole-page previews).
+render-service = ["ofdbox-folio/threaded-render"]
 
 [dependencies]
 ofdbox-folio.workspace = true

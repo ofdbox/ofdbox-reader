@@ -56,6 +56,21 @@ pub enum PageEvent {
     Release(PagePoint),
 }
 
+/// A whole-page preview (low-resolution placeholder) drawn under the tiles.
+#[derive(Debug, Clone)]
+pub struct PreviewImage {
+    /// Changes whenever new pixels arrive; used to invalidate the GPU texture.
+    pub token: u64,
+    /// NDC rect of the whole page: `[left, top, right, bottom]`.
+    pub rect: [f32; 4],
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Straight-alpha RGBA pixels.
+    pub rgba: std::sync::Arc<Vec<u8>>,
+}
+
 /// One highlight rectangle in NDC: `[left, top, right, bottom]` plus straight RGBA.
 #[derive(Debug, Clone, Copy)]
 pub struct OverlayQuad {
@@ -69,6 +84,8 @@ pub struct PageScene {
     pub viewport_px: (u32, u32),
     pub pages: HashMap<u32, Arc<Scene>>,
     pub overlays: Vec<OverlayQuad>,
+    /// Optional whole-page preview drawn beneath the tiles.
+    pub preview: Option<PreviewImage>,
     /// Device pixel ratio, used to turn cursor positions into page millimetres.
     pub dpr: f32,
     /// Increments whenever the tile cache must be dropped (new document, invalidation).
@@ -97,9 +114,7 @@ where
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 PageEvent::Press(self.page_point(bounds, cursor)?)
             }
-            mouse::Event::CursorMoved { .. } => {
-                PageEvent::Move(self.page_point(bounds, cursor)?)
-            }
+            mouse::Event::CursorMoved { .. } => PageEvent::Move(self.page_point(bounds, cursor)?),
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 PageEvent::Release(self.page_point(bounds, cursor)?)
             }
@@ -119,6 +134,7 @@ where
             viewport_px: self.viewport_px,
             pages: self.pages.clone(),
             overlays: self.overlays.clone(),
+            preview: self.preview.clone(),
             session: self.session,
             render_mode: self.render_mode,
         }
@@ -131,6 +147,7 @@ pub struct PagePrimitive {
     viewport_px: (u32, u32),
     pages: HashMap<u32, Arc<Scene>>,
     overlays: Vec<OverlayQuad>,
+    preview: Option<PreviewImage>,
     session: u64,
     render_mode: RenderMode,
 }
@@ -153,6 +170,7 @@ impl shader::Primitive for PagePrimitive {
             self.viewport_px,
             &self.pages,
             &self.overlays,
+            self.preview.as_ref(),
             self.session,
             self.render_mode,
         );
@@ -196,6 +214,13 @@ impl PageScene {
     }
 }
 
+struct PreviewEntry {
+    token: u64,
+    bind_group: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+    _texture: wgpu::Texture,
+}
+
 struct TileEntry {
     bind_group: wgpu::BindGroup,
     /// NDC rect of the tile: (left, top, right, bottom).
@@ -226,6 +251,7 @@ pub struct PagePipeline {
     overlay: wgpu::RenderPipeline,
     overlay_buffer: Option<wgpu::Buffer>,
     overlay_vertices: u32,
+    preview: Option<PreviewEntry>,
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
     tiles: HashMap<TileKey, TileEntry>,
@@ -239,9 +265,7 @@ impl shader::Pipeline for PagePipeline {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("page.blit.shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                "page.wgsl"
-            ))),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!("page.wgsl"))),
         });
         let overlay_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("page.overlay.shader"),
@@ -250,38 +274,37 @@ impl shader::Pipeline for PagePipeline {
             ))),
         });
 
-        let bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("page.blit.bind_group_layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("page.blit.bind_group_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                ],
-            });
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("page.blit.sampler"),
@@ -393,6 +416,7 @@ impl shader::Pipeline for PagePipeline {
             overlay,
             overlay_buffer: None,
             overlay_vertices: 0,
+            preview: None,
             context: None,
             backend: None,
             tiles: HashMap::new(),
@@ -426,6 +450,7 @@ impl PagePipeline {
         viewport_px: (u32, u32),
         pages: &HashMap<u32, Arc<Scene>>,
         overlays: &[OverlayQuad],
+        preview: Option<&PreviewImage>,
         session: u64,
         render_mode: RenderMode,
     ) {
@@ -437,6 +462,7 @@ impl PagePipeline {
         if self.identity != Some(identity) {
             self.tiles.clear();
             self.bytes = 0;
+            self.preview = None;
             self.identity = Some(identity);
         }
         if !self.ensure_backend(device, queue) {
@@ -540,6 +566,84 @@ impl PagePipeline {
             if let Some(buffer) = self.overlay_buffer.as_ref() {
                 queue.write_buffer(buffer, 0, bytes);
             }
+        }
+
+        if let Some(image) = preview {
+            let stale = self
+                .preview
+                .as_ref()
+                .is_none_or(|entry| entry.token != image.token);
+            if stale {
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("page.preview"),
+                    size: wgpu::Extent3d {
+                        width: image.width.max(1),
+                        height: image.height.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    image.rgba.as_slice(),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(image.width.max(1) * 4),
+                        rows_per_image: Some(image.height.max(1)),
+                    },
+                    wgpu::Extent3d {
+                        width: image.width.max(1),
+                        height: image.height.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("page.preview.rect"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("page.preview.bind_group"),
+                    layout: &self.bind_group_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                });
+                self.preview = Some(PreviewEntry {
+                    token: image.token,
+                    bind_group,
+                    uniform,
+                    _texture: texture,
+                });
+            }
+            if let Some(entry) = self.preview.as_ref() {
+                queue.write_buffer(&entry.uniform, 0, bytemuck::cast_slice(&image.rect));
+            }
+        } else {
+            self.preview = None;
         }
 
         if rendered > 0 {
@@ -698,7 +802,12 @@ impl PagePipeline {
             return;
         }
         let mut keys: Vec<TileKey> = self.tiles.keys().copied().collect();
-        keys.sort_by_key(|key| self.tiles.get(key).map(|entry| entry.last_used).unwrap_or(0));
+        keys.sort_by_key(|key| {
+            self.tiles
+                .get(key)
+                .map(|entry| entry.last_used)
+                .unwrap_or(0)
+        });
         for key in keys {
             if self.bytes <= TILE_BUDGET_BYTES {
                 break;
@@ -718,7 +827,7 @@ impl PagePipeline {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        if !self.draw_list.is_empty() {
+        if !self.draw_list.is_empty() || self.preview.is_some() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("page.tiles"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -750,6 +859,11 @@ impl PagePipeline {
                 clip_bounds.height,
             );
             pass.set_pipeline(&self.blit);
+
+            if let Some(preview) = self.preview.as_ref() {
+                pass.set_bind_group(0, &preview.bind_group, &[]);
+                pass.draw(0..6, 0..1);
+            }
 
             for key in &self.draw_list {
                 let Some(entry) = self.tiles.get(key) else {
