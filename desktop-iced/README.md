@@ -59,13 +59,17 @@ Findings while wiring this up:
    the viewport can move onto the pipeline. The remaining requirement is rendering into a
    caller-provided device/texture to keep the zero-copy path (the pipeline currently returns
    RGBA through a readback).
-2. Previews no longer create a second GPU device: `PagePipeline::new` publishes the wgpu
+2. Previews render into a texture on iced's own device: `PagePipeline::new` publishes the wgpu
    context built from iced's device (`WgpuContext::from_device_queue`) and the document worker
-   opens the pipeline with `PipelineService::open_path_with_shared_context`. Rendering (and the
-   RGBA readback) therefore happens on iced's own device. This also sidesteps the wgpu 27
-   debug-build D3D12 debug-layer reset described in
-   `D:\OFDBox-Workspace\wgpu-dx12-debuglayer-rootcause.md`; the CPU backend remains as a
-   fallback when the shared context is not ready yet (`OFDBOX_PREVIEW_CPU=1` forces it).
+   opens the pipeline with `PipelineService::open_path_with_shared_context`, then requests with
+   `PipelineService::request_to_target` (`PipelineEvent::Target`). The resulting
+   `WgpuTarget` texture is handed to the UI thread and sampled directly, so there is **no CPU
+   readback and no second GPU device**. This also sidesteps the wgpu 27 debug-build D3D12
+   debug-layer reset described in `D:\OFDBox-Workspace\wgpu-dx12-debuglayer-rootcause.md`.
+   The RGBA/CPU backend remains as a fallback when the shared context is not ready yet
+   (`OFDBOX_PREVIEW_CPU=1` forces it).
+3. folio's fit-to-target requests (`PipelineService::request_fit`) are available but not used
+   yet; thumbnails still render through the CPU rasterizer.
 
 ## Architecture
 
@@ -134,4 +138,5 @@ Window 1200×860, `dev` profile:
 | Scroll one viewport | 4 new tiles, 14 ms (12 tiles reused from cache) |
 | Whole page, CPU backend | 159 ms for the same 12 tiles |
 | Search `国` on the newspaper (8 pages) | 407 highlight rects on page 1, drawn as overlay quads |
+| Page preview (zero-copy target on iced's device) | rendered by the pipeline worker, sampled directly, no readback |
 | Drag-select 4 characters + Ctrl+C | selection painted, clipboard contains `近平发表` |

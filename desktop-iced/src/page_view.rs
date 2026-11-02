@@ -68,18 +68,67 @@ pub enum PageEvent {
 }
 
 /// A whole-page preview (low-resolution placeholder) drawn under the tiles.
-#[derive(Debug, Clone)]
-pub struct PreviewImage {
-    /// Changes whenever new pixels arrive; used to invalidate the GPU texture.
-    pub token: u64,
-    /// NDC rect of the whole page: `[left, top, right, bottom]`.
-    pub rect: [f32; 4],
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-    /// Straight-alpha RGBA pixels.
-    pub rgba: std::sync::Arc<Vec<u8>>,
+#[derive(Clone)]
+pub enum PreviewImage {
+    /// Straight-alpha RGBA pixels uploaded into a texture by the UI.
+    Rgba {
+        /// Changes whenever new pixels arrive; used to invalidate the GPU texture.
+        token: u64,
+        /// NDC rect of the whole page: `[left, top, right, bottom]`.
+        rect: [f32; 4],
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+        /// Straight-alpha RGBA pixels.
+        rgba: std::sync::Arc<Vec<u8>>,
+    },
+    /// A texture rendered by folio on the shared wgpu device (no readback).
+    Target {
+        /// Changes whenever new pixels arrive; used to invalidate the GPU texture.
+        token: u64,
+        /// NDC rect of the whole page: `[left, top, right, bottom]`.
+        rect: [f32; 4],
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+        /// Rendered texture.
+        target: std::sync::Arc<WgpuTarget>,
+    },
+}
+
+impl PreviewImage {
+    fn token(&self) -> u64 {
+        match self {
+            Self::Rgba { token, .. } | Self::Target { token, .. } => *token,
+        }
+    }
+
+    fn rect(&self) -> [f32; 4] {
+        match self {
+            Self::Rgba { rect, .. } | Self::Target { rect, .. } => *rect,
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Rgba { width, height, .. } | Self::Target { width, height, .. } => {
+                (*width, *height)
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for PreviewImage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreviewImage")
+            .field("token", &self.token())
+            .field("rect", &self.rect())
+            .field("size", &self.size())
+            .finish()
+    }
 }
 
 /// One highlight rectangle in NDC: `[left, top, right, bottom]` plus straight RGBA.
@@ -229,7 +278,15 @@ struct PreviewEntry {
     token: u64,
     bind_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
-    _texture: wgpu::Texture,
+    _keepalive: PreviewKeepalive,
+}
+
+#[allow(dead_code)]
+enum PreviewKeepalive {
+    /// Texture uploaded from RGBA pixels.
+    Rgba(wgpu::Texture),
+    /// Texture rendered by folio on the shared device.
+    Target(std::sync::Arc<WgpuTarget>),
 }
 
 struct TileEntry {
@@ -584,42 +641,60 @@ impl PagePipeline {
             let stale = self
                 .preview
                 .as_ref()
-                .is_none_or(|entry| entry.token != image.token);
+                .is_none_or(|entry| entry.token != image.token());
             if stale {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("page.preview"),
-                    size: wgpu::Extent3d {
-                        width: image.width.max(1),
-                        height: image.height.max(1),
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    image.rgba.as_slice(),
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(image.width.max(1) * 4),
-                        rows_per_image: Some(image.height.max(1)),
-                    },
-                    wgpu::Extent3d {
-                        width: image.width.max(1),
-                        height: image.height.max(1),
-                        depth_or_array_layers: 1,
-                    },
-                );
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let (view, keepalive) = match image {
+                    PreviewImage::Rgba {
+                        width,
+                        height,
+                        rgba,
+                        ..
+                    } => {
+                        let texture = device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("page.preview"),
+                            size: wgpu::Extent3d {
+                                width: (*width).max(1),
+                                height: (*height).max(1),
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                | wgpu::TextureUsages::COPY_DST,
+                            view_formats: &[],
+                        });
+                        queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &texture,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d::ZERO,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            rgba.as_slice(),
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some((*width).max(1) * 4),
+                                rows_per_image: Some((*height).max(1)),
+                            },
+                            wgpu::Extent3d {
+                                width: (*width).max(1),
+                                height: (*height).max(1),
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                        let view =
+                            texture.create_view(&wgpu::TextureViewDescriptor::default());
+                        (view, PreviewKeepalive::Rgba(texture))
+                    }
+                    PreviewImage::Target { target, .. } => {
+                        let view = target
+                            .texture()
+                            .create_view(&wgpu::TextureViewDescriptor::default());
+                        (view, PreviewKeepalive::Target(std::sync::Arc::clone(target)))
+                    }
+                };
                 let uniform = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("page.preview.rect"),
                     size: 16,
@@ -645,14 +720,14 @@ impl PagePipeline {
                     ],
                 });
                 self.preview = Some(PreviewEntry {
-                    token: image.token,
+                    token: image.token(),
                     bind_group,
                     uniform,
-                    _texture: texture,
+                    _keepalive: keepalive,
                 });
             }
             if let Some(entry) = self.preview.as_ref() {
-                queue.write_buffer(&entry.uniform, 0, bytemuck::cast_slice(&image.rect));
+                queue.write_buffer(&entry.uniform, 0, bytemuck::cast_slice(&image.rect()));
             }
         } else {
             self.preview = None;

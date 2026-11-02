@@ -49,6 +49,20 @@ fn main() {
                 );
                 return;
             }
+            #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+            Some(PreviewEvent::Target {
+                request,
+                generation,
+                page,
+                width,
+                height,
+                ..
+            }) => {
+                println!(
+                    "target request {request} gen {generation} page {page} {width}x{height}"
+                );
+                return;
+            }
             Some(PreviewEvent::Error {
                 request, message, ..
             }) => {

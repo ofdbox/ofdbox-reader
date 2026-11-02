@@ -32,7 +32,7 @@ use ofdbox_reader_view::{
 
 use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, PreviewImage, RenderMode};
 use plan::{ViewParams, current_page, plan};
-use worker::{WorkerCommand, WorkerEvent};
+use worker::{SharedTarget, WorkerCommand, WorkerEvent};
 
 const TOOLBAR_HEIGHT: f32 = 44.0;
 const STATUS_HEIGHT: f32 = 28.0;
@@ -71,7 +71,10 @@ struct PreviewData {
     page: usize,
     width: u32,
     height: u32,
-    rgba: Arc<Vec<u8>>,
+    /// RGBA pixels when the CPU/RGBA pipeline path was used.
+    rgba: Option<Arc<Vec<u8>>>,
+    /// Texture rendered on iced's wgpu device (zero-copy path).
+    target: Option<SharedTarget>,
 }
 
 struct App {
@@ -609,20 +612,39 @@ impl App {
                     rgba,
                 } => {
                     if generation == self.preview_generation {
-                        self.previews.insert(
+                        self.store_preview(
                             page,
                             PreviewData {
                                 token: request,
                                 page,
                                 width,
                                 height,
-                                rgba: Arc::new(rgba),
+                                rgba: Some(Arc::new(rgba)),
+                                target: None,
                             },
                         );
-                        let next = page + 1;
-                        if next < self.page_sizes.len() && !self.previews.contains_key(&next) {
-                            self.request_preview_for(next, PreviewPriority::Low, false);
-                        }
+                    }
+                }
+                WorkerEvent::PreviewTarget {
+                    request,
+                    generation,
+                    page,
+                    width,
+                    height,
+                    target,
+                } => {
+                    if generation == self.preview_generation {
+                        self.store_preview(
+                            page,
+                            PreviewData {
+                                token: request,
+                                page,
+                                width,
+                                height,
+                                rgba: None,
+                                target: Some(target),
+                            },
+                        );
                     }
                 }
                 WorkerEvent::PreviewError { request, message } => {
@@ -1234,6 +1256,14 @@ impl App {
             }));
     }
 
+    fn store_preview(&mut self, page: usize, data: PreviewData) {
+        self.previews.insert(page, data);
+        let next = page + 1;
+        if next < self.page_sizes.len() && !self.previews.contains_key(&next) {
+            self.request_preview_for(next, PreviewPriority::Low, false);
+        }
+    }
+
     fn preview_image(&self) -> Option<PreviewImage> {
         let data = self.previews.get(&self.current)?;
         let layout = self.layout.as_ref()?;
@@ -1245,18 +1275,29 @@ impl App {
         let y0 = (slot.top_px - self.scroll.1) * dpr;
         let x1 = x0 + slot.size_px.0 * dpr;
         let y1 = y0 + slot.size_px.1 * dpr;
-        Some(PreviewImage {
-            token: data.token,
-            rect: [
-                (2.0 * x0 / viewport_width - 1.0) as f32,
-                (1.0 - 2.0 * y0 / viewport_height) as f32,
-                (2.0 * x1 / viewport_width - 1.0) as f32,
-                (1.0 - 2.0 * y1 / viewport_height) as f32,
-            ],
-            width: data.width,
-            height: data.height,
-            rgba: Arc::clone(&data.rgba),
-        })
+        let rect = [
+            (2.0 * x0 / viewport_width - 1.0) as f32,
+            (1.0 - 2.0 * y0 / viewport_height) as f32,
+            (2.0 * x1 / viewport_width - 1.0) as f32,
+            (1.0 - 2.0 * y1 / viewport_height) as f32,
+        ];
+        if let Some(target) = data.target.as_ref() {
+            Some(PreviewImage::Target {
+                token: data.token,
+                rect,
+                width: data.width,
+                height: data.height,
+                target: Arc::clone(&target.0),
+            })
+        } else {
+            Some(PreviewImage::Rgba {
+                token: data.token,
+                rect,
+                width: data.width,
+                height: data.height,
+                rgba: Arc::clone(data.rgba.as_ref()?),
+            })
+        }
     }
 
     fn request_hit(&mut self, point: PagePoint) {

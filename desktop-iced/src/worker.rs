@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ofdbox_folio::ir::{CompactLevel, Scene};
+use ofdbox_folio::render::{WgpuContext, WgpuTarget};
 use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
 };
@@ -16,6 +17,16 @@ use ofdbox_reader_view::{
     CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewRequest,
     ViewCore,
 };
+
+/// A preview texture rendered on iced's device and handed to the UI thread.
+#[derive(Clone)]
+pub struct SharedTarget(pub Arc<WgpuTarget>);
+
+impl std::fmt::Debug for SharedTarget {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SharedTarget")
+    }
+}
 
 pub enum WorkerCommand {
     Open {
@@ -93,6 +104,14 @@ pub enum WorkerEvent {
         height: u32,
         rgba: Vec<u8>,
     },
+    PreviewTarget {
+        request: u64,
+        generation: u64,
+        page: usize,
+        width: u32,
+        height: u32,
+        target: SharedTarget,
+    },
     PreviewError {
         request: u64,
         message: String,
@@ -122,6 +141,8 @@ pub fn spawn(
             let mut core: Option<ViewCore> = None;
             let mut doc_path: Option<PathBuf> = None;
             let mut preview: Option<PagePreviewService> = None;
+            let mut preview_uses_targets = false;
+            let mut preview_context: Option<Arc<WgpuContext>> = None;
             loop {
                 let command = match receiver.recv_timeout(std::time::Duration::from_millis(8)) {
                     Ok(command) => Some(command),
@@ -402,12 +423,15 @@ pub fn spawn(
                                     match crate::page_view::shared_wgpu_context() {
                                         Some(context) => {
                                             match PagePreviewService::open_with_shared_context(
-                                                &path, context,
+                                                &path,
+                                                Arc::clone(&context),
                                             ) {
                                                 Ok(service) => {
                                                     log::info!(
-                                                        "preview: rendering on iced's shared wgpu device"
+                                                        "preview: rendering on iced's shared wgpu device (zero-copy targets)"
                                                     );
+                                                    preview_uses_targets = true;
+                                                    preview_context = Some(context);
                                                     Ok(service)
                                                 }
                                                 Err(error) => {
@@ -415,6 +439,8 @@ pub fn spawn(
                                                         "preview: shared wgpu backend failed \
                                                          ({error}); falling back to CPU"
                                                     );
+                                                    preview_uses_targets = false;
+                                                    preview_context = None;
                                                     PagePreviewService::open(&path)
                                                 }
                                             }
@@ -423,6 +449,8 @@ pub fn spawn(
                                             log::info!(
                                                 "preview: shared wgpu device not ready, using CPU"
                                             );
+                                            preview_uses_targets = false;
+                                            preview_context = None;
                                             PagePreviewService::open(&path)
                                         }
                                     }
@@ -441,7 +469,25 @@ pub fn spawn(
                             let Some(service) = preview.as_mut() else {
                                 continue;
                             };
-                            match service.request(request) {
+                            let target = if preview_uses_targets {
+                                preview_context.as_ref().and_then(|context| {
+                                    WgpuTarget::from_pixels(
+                                        context.as_ref(),
+                                        request.width,
+                                        request.height,
+                                        request.dpi,
+                                    )
+                                    .ok()
+                                    .map(Arc::new)
+                                })
+                            } else {
+                                None
+                            };
+                            let result = match target {
+                                Some(target) => service.request_to_target(request, target),
+                                None => service.request(request),
+                            };
+                            match result {
                                 Ok(_) => {}
                                 Err(PreviewError::QueueFull) => {
                                     let _ = events.unbounded_send(WorkerEvent::PreviewQueueFull);
@@ -491,6 +537,21 @@ pub fn spawn(
                                 width,
                                 height,
                                 rgba,
+                            },
+                            PreviewEvent::Target {
+                                request,
+                                generation,
+                                page,
+                                width,
+                                height,
+                                target,
+                            } => WorkerEvent::PreviewTarget {
+                                request,
+                                generation,
+                                page,
+                                width,
+                                height,
+                                target: SharedTarget(target),
                             },
                             PreviewEvent::Error {
                                 request, message, ..

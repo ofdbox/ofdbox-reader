@@ -21,6 +21,8 @@ use ofdbox_folio::service::{
 #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
 use std::sync::Arc;
 #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+use ofdbox_folio::render::WgpuTarget;
+#[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
 use ofdbox_folio::service::RenderBackend;
 
 /// Priority of a preview request.
@@ -102,6 +104,22 @@ pub enum PreviewEvent {
         /// Straight-alpha RGBA pixels.
         rgba: Vec<u8>,
     },
+    /// A whole-page preview was rendered into a caller-provided texture (no readback).
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    Target {
+        /// Pipeline request identifier.
+        request: u64,
+        /// Caller generation.
+        generation: u64,
+        /// Page index.
+        page: usize,
+        /// Texture width in pixels.
+        width: u32,
+        /// Texture height in pixels.
+        height: u32,
+        /// Rendered target (created on the shared wgpu context).
+        target: Arc<WgpuTarget>,
+    },
     /// A request failed.
     Error {
         /// Pipeline request identifier.
@@ -156,6 +174,34 @@ impl PagePreviewService {
         })
     }
 
+    /// Queues a preview that renders into an existing texture (no readback).
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    pub fn request_to_target(
+        &mut self,
+        request: PreviewRequest,
+        target: Arc<WgpuTarget>,
+    ) -> Result<u64, PreviewError> {
+        let id = self
+            .pipeline
+            .request_to_target(
+                PipelineRequest {
+                    page: request.page,
+                    width: request.width,
+                    height: request.height,
+                    dpi: request.dpi,
+                    origin_px: request.origin_px,
+                },
+                target,
+                PipelineOptions {
+                    priority: request.priority.into(),
+                    generation: request.generation,
+                },
+            )
+            .map_err(map_queue_error)?;
+        self.pages.insert(id, request.page);
+        Ok(id)
+    }
+
     /// Queues a preview request.
     pub fn request(&mut self, request: PreviewRequest) -> Result<u64, PreviewError> {
         let id = self
@@ -173,12 +219,7 @@ impl PagePreviewService {
                     generation: request.generation,
                 },
             )
-            .map_err(|error| match &error {
-                ofdbox_folio::Error::Service(message) if message.contains("queue is full") => {
-                    PreviewError::QueueFull
-                }
-                other => PreviewError::Service(other.to_string()),
-            })?;
+            .map_err(map_queue_error)?;
         self.pages.insert(id, request.page);
         Ok(id)
     }
@@ -193,6 +234,23 @@ impl PagePreviewService {
     pub fn poll(&mut self) -> Option<PreviewEvent> {
         loop {
             match self.pipeline.try_recv()? {
+                #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+                PipelineEvent::Target {
+                    request,
+                    generation,
+                    target,
+                } => {
+                    let page = self.pages.remove(&request).unwrap_or(0);
+                    let (width, height) = (target.width(), target.height());
+                    return Some(PreviewEvent::Target {
+                        request,
+                        generation,
+                        page,
+                        width,
+                        height,
+                        target,
+                    });
+                }
                 PipelineEvent::Frame {
                     request,
                     generation,
@@ -229,5 +287,14 @@ impl PagePreviewService {
                 _ => continue,
             }
         }
+    }
+}
+
+fn map_queue_error(error: ofdbox_folio::Error) -> PreviewError {
+    match &error {
+        ofdbox_folio::Error::Service(message) if message.contains("queue is full") => {
+            PreviewError::QueueFull
+        }
+        other => PreviewError::Service(other.to_string()),
     }
 }
