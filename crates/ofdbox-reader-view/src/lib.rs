@@ -54,7 +54,8 @@ pub use tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
 /// Asynchronous whole-page previews (folio render pipeline service, native only).
 #[cfg(all(feature = "render-service", not(target_arch = "wasm32")))]
 pub use pipeline::{
-    PagePreviewService, PreviewError, PreviewEvent, PreviewPriority, PreviewRequest,
+    PagePreviewService, PreviewError, PreviewEvent, PreviewFitRequest, PreviewPriority,
+    PreviewRequest,
 };
 
 #[cfg(all(target_arch = "wasm32", feature = "canvas"))]

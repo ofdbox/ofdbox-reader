@@ -6,6 +6,8 @@
 struct Globals {
     /// NDC rect of the tile: (left, top, right, bottom).
     rect: vec4<f32>,
+    /// Texture sub-rect to sample: (u0, v0, u1, v1). Tiles use the full texture.
+    uv_rect: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -37,7 +39,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
     var output: VertexOutput;
     output.position = vec4<f32>(mix(globals.rect.xy, globals.rect.zw, corner), 0.0, 1.0);
-    output.uv = corner;
+    output.uv = mix(globals.uv_rect.xy, globals.uv_rect.zw, corner);
     return output;
 }
 

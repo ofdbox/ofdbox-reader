@@ -26,8 +26,8 @@ use iced::{Alignment, ContentFit, Element, Length, Size, Subscription, Task, The
 use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition};
 use ofdbox_reader_view::{
-    DisplayMode, OverlayKind, PageOverlay, PreviewPriority, PreviewRequest, TILE_PX, clamp_zoom,
-    page_device_size, zoom_for_mode,
+    DisplayMode, OverlayKind, PageOverlay, PreviewFitRequest, PreviewPriority, TILE_PX,
+    clamp_zoom, zoom_for_mode,
 };
 
 use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, PreviewImage, RenderMode};
@@ -75,6 +75,10 @@ struct PreviewData {
     rgba: Option<Arc<Vec<u8>>>,
     /// Texture rendered on iced's wgpu device (zero-copy path).
     target: Option<SharedTarget>,
+    /// Page origin inside the target in device pixels (fit mode centers the page).
+    origin_px: (f64, f64),
+    /// Render DPI used inside the target.
+    dpi: f64,
 }
 
 struct App {
@@ -621,6 +625,8 @@ impl App {
                                 height,
                                 rgba: Some(Arc::new(rgba)),
                                 target: None,
+                                origin_px: (0.0, 0.0),
+                                dpi: 0.0,
                             },
                         );
                     }
@@ -631,6 +637,8 @@ impl App {
                     page,
                     width,
                     height,
+                    origin_px,
+                    dpi,
                     target,
                 } => {
                     if generation == self.preview_generation {
@@ -643,6 +651,8 @@ impl App {
                                 height,
                                 rgba: None,
                                 target: Some(target),
+                                origin_px,
+                                dpi,
                             },
                         );
                     }
@@ -1239,18 +1249,19 @@ impl App {
                 .worker
                 .send(WorkerCommand::CancelPreviews(self.preview_generation));
         }
-        // Half the viewport resolution is enough for a placeholder.
+        // Half the viewport resolution is enough for a placeholder; the pipeline fits the page
+        // into this target and centers it (the frame reports the inner page rect).
         let viewport_width = self.viewport_px.0.max(1) as f64;
-        let dpi = (viewport_width * 0.5 * 25.4 / width_mm.max(1.0)).clamp(24.0, 64.0);
-        let (width, height) = page_device_size((width_mm, height_mm), dpi);
+        let target_width = (viewport_width * 0.5).clamp(320.0, 1280.0);
+        let target_height = (target_width * height_mm.max(1.0) / width_mm.max(1.0))
+            .round()
+            .max(1.0);
         let _ = self
             .worker
-            .send(WorkerCommand::RequestPreview(PreviewRequest {
+            .send(WorkerCommand::RequestPreview(PreviewFitRequest {
                 page,
-                width,
-                height,
-                dpi,
-                origin_px: (0.0, 0.0),
+                width: target_width as u32,
+                height: target_height as u32,
                 priority,
                 generation: self.preview_generation,
             }));
@@ -1282,11 +1293,27 @@ impl App {
             (1.0 - 2.0 * y1 / viewport_height) as f32,
         ];
         if let Some(target) = data.target.as_ref() {
+            let (width_mm, height_mm) = self
+                .page_sizes
+                .get(data.page)
+                .copied()
+                .unwrap_or((210.0, 297.0));
+            let page_width_px = width_mm.max(1.0) * data.dpi / 25.4;
+            let page_height_px = height_mm.max(1.0) * data.dpi / 25.4;
+            let target_width = f64::from(data.width.max(1));
+            let target_height = f64::from(data.height.max(1));
+            let uv = [
+                (data.origin_px.0 / target_width).clamp(0.0, 1.0) as f32,
+                (data.origin_px.1 / target_height).clamp(0.0, 1.0) as f32,
+                ((data.origin_px.0 + page_width_px) / target_width).clamp(0.0, 1.0) as f32,
+                ((data.origin_px.1 + page_height_px) / target_height).clamp(0.0, 1.0) as f32,
+            ];
             Some(PreviewImage::Target {
                 token: data.token,
                 rect,
                 width: data.width,
                 height: data.height,
+                uv,
                 target: Arc::clone(&target.0),
             })
         } else {

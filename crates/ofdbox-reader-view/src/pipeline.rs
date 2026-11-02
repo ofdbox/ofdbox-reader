@@ -14,8 +14,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use ofdbox_folio::service::{
-    PipelineEvent, PipelineOptions, PipelinePriority, PipelineRequest, PipelineService,
-    SystemFontsFactory,
+    PipelineEvent, PipelineFitRequest, PipelineOptions, PipelinePriority, PipelineRequest,
+    PipelineService, SystemFontsFactory,
 };
 
 #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
@@ -60,6 +60,21 @@ pub struct PreviewRequest {
     pub dpi: f64,
     /// Tile origin in whole-page device pixels.
     pub origin_px: (f64, f64),
+    /// Request priority.
+    pub priority: PreviewPriority,
+    /// Caller generation; older generations can be cancelled in bulk.
+    pub generation: u64,
+}
+
+/// A fit-to-target preview request: folio scales and centers the page inside the target.
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewFitRequest {
+    /// Page index.
+    pub page: usize,
+    /// Target width in pixels.
+    pub width: u32,
+    /// Target height in pixels.
+    pub height: u32,
     /// Request priority.
     pub priority: PreviewPriority,
     /// Caller generation; older generations can be cancelled in bulk.
@@ -117,6 +132,10 @@ pub enum PreviewEvent {
         width: u32,
         /// Texture height in pixels.
         height: u32,
+        /// Page origin inside the target in device pixels (fit mode centers the page).
+        origin_px: (f64, f64),
+        /// Render DPI used inside the target.
+        dpi: f64,
         /// Rendered target (created on the shared wgpu context).
         target: Arc<WgpuTarget>,
     },
@@ -202,6 +221,35 @@ impl PagePreviewService {
         Ok(id)
     }
 
+    /// Queues a fit-to-target preview into an existing texture (no readback).
+    ///
+    /// folio scales the page to fit the target and centers it; the resulting
+    /// [`PreviewEvent::Target`] reports the page origin and DPI inside the target.
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    pub fn request_fit_to_target(
+        &mut self,
+        request: PreviewFitRequest,
+        target: Arc<WgpuTarget>,
+    ) -> Result<u64, PreviewError> {
+        let id = self
+            .pipeline
+            .request_fit_to_target(
+                PipelineFitRequest {
+                    page: request.page,
+                    width: request.width,
+                    height: request.height,
+                },
+                target,
+                PipelineOptions {
+                    priority: request.priority.into(),
+                    generation: request.generation,
+                },
+            )
+            .map_err(map_queue_error)?;
+        self.pages.insert(id, request.page);
+        Ok(id)
+    }
+
     /// Queues a preview request.
     pub fn request(&mut self, request: PreviewRequest) -> Result<u64, PreviewError> {
         let id = self
@@ -238,16 +286,21 @@ impl PagePreviewService {
                 PipelineEvent::Target {
                     request,
                     generation,
+                    width,
+                    height,
+                    origin_px,
+                    dpi,
                     target,
                 } => {
                     let page = self.pages.remove(&request).unwrap_or(0);
-                    let (width, height) = (target.width(), target.height());
                     return Some(PreviewEvent::Target {
                         request,
                         generation,
                         page,
                         width,
                         height,
+                        origin_px,
+                        dpi,
                         target,
                     });
                 }

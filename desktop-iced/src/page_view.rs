@@ -93,6 +93,8 @@ pub enum PreviewImage {
         width: u32,
         /// Image height in pixels.
         height: u32,
+        /// Texture sub-rect to sample (fit-to-target centers the page).
+        uv: [f32; 4],
         /// Rendered texture.
         target: std::sync::Arc<WgpuTarget>,
     },
@@ -117,6 +119,18 @@ impl PreviewImage {
                 (*width, *height)
             }
         }
+    }
+
+    /// Rect + UV sub-rect written to the blit uniform.
+    fn uniform(&self) -> [f32; 8] {
+        let rect = self.rect();
+        let uv = match self {
+            Self::Rgba { .. } => [0.0, 0.0, 1.0, 1.0],
+            Self::Target { uv, .. } => *uv,
+        };
+        [
+            rect[0], rect[1], rect[2], rect[3], uv[0], uv[1], uv[2], uv[3],
+        ]
     }
 }
 
@@ -585,7 +599,7 @@ impl PagePipeline {
                 queue.write_buffer(
                     &entry.uniform,
                     0,
-                    bytemuck::cast_slice(&[left, top, right, bottom]),
+                    bytemuck::cast_slice(&[left, top, right, bottom, 0.0, 0.0, 1.0, 1.0]),
                 );
             }
             draw_list.push(key);
@@ -697,7 +711,7 @@ impl PagePipeline {
                 };
                 let uniform = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("page.preview.rect"),
-                    size: 16,
+                    size: 32,
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
@@ -727,7 +741,7 @@ impl PagePipeline {
                 });
             }
             if let Some(entry) = self.preview.as_ref() {
-                queue.write_buffer(&entry.uniform, 0, bytemuck::cast_slice(&image.rect()));
+                queue.write_buffer(&entry.uniform, 0, bytemuck::cast_slice(&image.uniform()));
             }
         } else {
             self.preview = None;
@@ -846,7 +860,7 @@ impl PagePipeline {
     ) -> bool {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("page.tile.rect"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

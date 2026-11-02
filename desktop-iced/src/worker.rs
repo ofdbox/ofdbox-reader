@@ -14,8 +14,8 @@ use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
 };
 use ofdbox_reader_view::{
-    CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewRequest,
-    ViewCore,
+    CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewFitRequest,
+    PreviewRequest, ViewCore,
 };
 
 /// A preview texture rendered on iced's device and handed to the UI thread.
@@ -50,7 +50,7 @@ pub enum WorkerCommand {
     OpenAttachment {
         id: AttachmentId,
     },
-    RequestPreview(PreviewRequest),
+    RequestPreview(PreviewFitRequest),
     CancelPreviews(u64),
     HitTest {
         page: usize,
@@ -110,6 +110,8 @@ pub enum WorkerEvent {
         page: usize,
         width: u32,
         height: u32,
+        origin_px: (f64, f64),
+        dpi: f64,
         target: SharedTarget,
     },
     PreviewError {
@@ -470,12 +472,23 @@ pub fn spawn(
                                 continue;
                             };
                             let target = if preview_uses_targets {
+                                // The target DPI must match folio's fit scale, otherwise the
+                                // renderer has no scale to draw with.
+                                let (width_mm, height_mm) = core
+                                    .as_ref()
+                                    .and_then(|core| core.page_sizes().get(request.page).copied())
+                                    .unwrap_or((210.0, 297.0));
+                                let dpi = (f64::from(request.width) / width_mm.max(1.0) * 25.4)
+                                    .min(
+                                        f64::from(request.height) / height_mm.max(1.0) * 25.4,
+                                    )
+                                    .max(0.01);
                                 preview_context.as_ref().and_then(|context| {
                                     WgpuTarget::from_pixels(
                                         context.as_ref(),
                                         request.width,
                                         request.height,
-                                        request.dpi,
+                                        dpi,
                                     )
                                     .ok()
                                     .map(Arc::new)
@@ -484,8 +497,29 @@ pub fn spawn(
                                 None
                             };
                             let result = match target {
-                                Some(target) => service.request_to_target(request, target),
-                                None => service.request(request),
+                                Some(target) => service.request_fit_to_target(request, target),
+                                None => {
+                                    // CPU/RGBA fallback: render the page at the DPI that fills
+                                    // the target with no margins.
+                                    let dpi = core
+                                        .as_ref()
+                                        .and_then(|core| {
+                                            core.page_sizes().get(request.page).copied()
+                                        })
+                                        .map(|(width_mm, _)| {
+                                            f64::from(request.width) * 25.4 / width_mm.max(1.0)
+                                        })
+                                        .unwrap_or(96.0);
+                                    service.request(PreviewRequest {
+                                        page: request.page,
+                                        width: request.width,
+                                        height: request.height,
+                                        dpi,
+                                        origin_px: (0.0, 0.0),
+                                        priority: request.priority,
+                                        generation: request.generation,
+                                    })
+                                }
                             };
                             match result {
                                 Ok(_) => {}
@@ -544,6 +578,8 @@ pub fn spawn(
                                 page,
                                 width,
                                 height,
+                                origin_px,
+                                dpi,
                                 target,
                             } => WorkerEvent::PreviewTarget {
                                 request,
@@ -551,6 +587,8 @@ pub fn spawn(
                                 page,
                                 width,
                                 height,
+                                origin_px,
+                                dpi,
                                 target: SharedTarget(target),
                             },
                             PreviewEvent::Error {
