@@ -5709,6 +5709,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "iced",
+ "log",
  "ofdbox-folio",
  "ofdbox-reader-core",
  "ofdbox-reader-view",

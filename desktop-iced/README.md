@@ -52,19 +52,20 @@ service (`feature = "render-service"` on `ofdbox-reader-view`):
 - frames arrive as straight-alpha RGBA and are uploaded into an iced texture that is drawn
   underneath the tiles (`--preview-only` renders just the preview for inspection).
 
-Two findings while wiring this up:
+Findings while wiring this up:
 
-1. `PipelineRequest`/`RenderRequest` render the region at the **page origin** only
-   (`RenderRegion::new((0.0, 0.0), dpi)`). The tile grid needs an arbitrary origin, so the
-   service cannot drive the interactive viewport yet.
+1. Tile origins are supported upstream now (`PipelineRequest::origin_px`, folio `e924825`), so
+   the viewport can move onto the pipeline. The remaining requirement is rendering into a
+   caller-provided device/texture to keep the zero-copy path (the pipeline currently returns
+   RGBA through a readback).
 2. Creating the pipeline's **wgpu** backend inside a process that already owns a wgpu device
-   (iced) lost the iced device on this machine (`Surface::present: Parent device is lost`).
-   Previews therefore use the pipeline's CPU backend; the wgpu backend remains suitable for
-   headless tools.
-
-Needed from folio before the viewport can move onto the pipeline: an origin/region field in
-the request, and (optionally) rendering into a caller-provided device/texture to keep the
-zero-copy path.
+   (iced) can lose the iced device: in wgpu 27 debug builds the default `InstanceFlags` enable
+   `VALIDATION`, which turns on the D3D12 debug layer; that device creation returned
+   `DXGI_ERROR_DEVICE_RESET (0x887A0007)` and the GPU reset lost iced's device
+   (`Surface::present: Parent device is lost`). Release builds and headless tools are
+   unaffected. Previews therefore use the pipeline's CPU backend; `OFDBOX_PREVIEW_GPU=1` opts
+   into the wgpu backend for diagnosis. Full analysis and the fix matrix:
+   `D:\OFDBox-Workspace\wgpu-dx12-debuglayer-rootcause.md`.
 
 ## Architecture
 
@@ -103,6 +104,8 @@ cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
 cargo run -p ofdbox-reader-desktop-iced -- --tab recent
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --fonts
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --preview-only
+# diagnostics: wgpu/iced logs, and the pipeline's wgpu backend instead of CPU
+$env:OFDBOX_LOG = "info"; $env:OFDBOX_PREVIEW_GPU = "1"
 ```
 
 ## Keyboard shortcuts

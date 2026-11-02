@@ -1210,6 +1210,7 @@ impl App {
                 width,
                 height,
                 dpi,
+                origin_px: (0.0, 0.0),
                 priority,
                 generation: self.preview_generation,
             }));
@@ -1547,7 +1548,45 @@ fn key_message(key: keyboard::Key<&str>, app: &App) -> Option<Message> {
     }
 }
 
+struct StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!(
+                "[{level} {target}] {args}",
+                level = record.level(),
+                target = record.target(),
+                args = record.args()
+            );
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn install_logger() {
+    // Diagnostic switch: enables wgpu/iced logs on stderr without pulling in env_logger.
+    let Some(filter) = std::env::var_os("OFDBOX_LOG") else {
+        return;
+    };
+    let filter = filter.to_string_lossy();
+    let _ = log::set_logger(&StderrLogger);
+    log::set_max_level(if filter.contains("debug") {
+        log::LevelFilter::Debug
+    } else if filter.contains("trace") {
+        log::LevelFilter::Trace
+    } else {
+        log::LevelFilter::Info
+    });
+}
+
 fn main() -> iced::Result {
+    install_logger();
     iced::application(App::new, App::update, App::view)
         .title("OFDBox Reader · iced")
         .window_size(Size::new(1200.0, 860.0))

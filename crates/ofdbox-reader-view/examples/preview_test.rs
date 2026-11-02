@@ -21,6 +21,7 @@ fn main() {
         width: 529,
         height: 748,
         dpi: 64.0,
+        origin_px: (0.0, 0.0),
         priority: PreviewPriority::High,
         generation: 1,
     };

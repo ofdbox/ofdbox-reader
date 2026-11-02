@@ -50,6 +50,8 @@ pub struct PreviewRequest {
     pub height: u32,
     /// Render DPI.
     pub dpi: f64,
+    /// Tile origin in whole-page device pixels.
+    pub origin_px: (f64, f64),
     /// Request priority.
     pub priority: PreviewPriority,
     /// Caller generation; older generations can be cancelled in bulk.
@@ -134,6 +136,7 @@ impl PagePreviewService {
                     width: request.width,
                     height: request.height,
                     dpi: request.dpi,
+                    origin_px: request.origin_px,
                 },
                 PipelineOptions {
                     priority: request.priority.into(),
@@ -200,8 +203,16 @@ impl PagePreviewService {
 }
 
 fn render_backend() -> ofdbox_folio::service::RenderBackend {
-    // Previews run on the CPU backend on purpose: the pipeline would otherwise create a second
-    // wgpu device inside a UI process that already owns one (iced), which loses the UI device
-    // on some drivers. The wgpu backend remains useful for headless tools.
+    // Previews run on the CPU backend on purpose. Creating the pipeline's wgpu backend inside a
+    // UI process that already owns a device is unsafe in wgpu 27 debug builds: the default
+    // `InstanceFlags` (debug assertions) enable VALIDATION, which makes the D3D12 backend enable
+    // the D3D12 debug layer before device creation; on this machine that device creation
+    // returned DXGI_ERROR_DEVICE_RESET (0x887A0007), the GPU reset lost iced's device and the
+    // next present panicked with "Parent device is lost". Release builds (no validation flags)
+    // are unaffected; `OFDBOX_PREVIEW_GPU` opts back into the wgpu backend for diagnosis.
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    if std::env::var_os("OFDBOX_PREVIEW_GPU").is_some() {
+        return ofdbox_folio::service::RenderBackend::Wgpu;
+    }
     ofdbox_folio::service::RenderBackend::Cpu
 }
