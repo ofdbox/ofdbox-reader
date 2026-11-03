@@ -97,6 +97,27 @@ Config::new().with_custom_protocol("ofdbox", |_id, request| { ... })
 // after opening a document, desktop/src/tiles.rs serves PNGs by URL
 ```
 
+## Web build (wasm32)
+
+The web build runs the display core in wasm on the main thread: `TileSource`
+rasterizes visible tiles with the `vello_cpu` backend and the UI receives PNG
+blob URLs. Two build/runtime choices drive the frame cost:
+
+- **SIMD128**: `.cargo/config.toml` sets `-C target-feature=+simd128` for
+  `wasm32-unknown-unknown`. wasm without SIMD is about 3x slower than native for
+  the software rasterizer; with SIMD it is within 1.1-1.5x. All evergreen
+  browsers support wasm SIMD128 (Chrome 91+, Firefox 89+, Safari 16.4+); builds
+  for older browsers need a separate non-SIMD artifact.
+- **Frame budget**: `web_tiles::step` renders wanted tiles one at a time until a
+  ~12 ms budget is spent and continues on the next animation frame. A 512 px
+  tile costs roughly 13-15 ms in wasm SIMD, so a viewport fills progressively
+  instead of blocking the main thread for 100+ ms with a batch. Rendering
+  tile-by-tile costs about 10-15% more total raster CPU than a union batch,
+  which is traded for responsive frames.
+- Full-page images at fit-page zoom are rendered as one job (96 dpi about 70 ms,
+  160 dpi about 130 ms in wasm SIMD); they are the remaining long frame and the
+  next candidate for stripping/splitting.
+
 ## Known issues
 
 1. **wgpu 30 conflicts with dioxus-desktop (tao/webview2) over the windows crate version**:
