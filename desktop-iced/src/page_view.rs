@@ -565,6 +565,9 @@ impl PagePipeline {
             self.tiles.clear();
             self.bytes = 0;
             self.preview = None;
+            // Asset ids restart per document, so a cached fallback rasterizer must not
+            // outlive the session whose fonts/images it decoded.
+            self.cpu_fallback = None;
             self.identity = Some(identity);
         }
         if !self.ensure_backend(device, queue) {
