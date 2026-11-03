@@ -24,7 +24,7 @@ pub use ofdbox_folio::ir::{Rect, TextPosition};
 pub use ofdbox_folio::ir::OutlineItem;
 /// Attachment identifier and metadata.
 pub use ofdbox_folio::ir::{AttachmentId, AttachmentInfo};
-use ofdbox_folio::render::{CpuRenderer, RasterTarget};
+use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderPlan};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery};
 use thiserror::Error;
 
@@ -253,6 +253,7 @@ pub struct ReaderDocument {
     missing_fonts: bool,
     compact_level: CompactLevel,
     compacted: HashMap<usize, Arc<Scene>>,
+    plans: HashMap<usize, Arc<RenderPlan>>,
 }
 
 #[derive(Clone)]
@@ -422,6 +423,7 @@ impl ReaderDocument {
             missing_fonts: false,
             compact_level: CompactLevel::Safe,
             compacted: HashMap::new(),
+            plans: HashMap::new(),
         })
     }
 
@@ -489,6 +491,7 @@ impl ReaderDocument {
     pub fn clear_page_cache(&mut self) {
         self.text.clear_cache();
         self.compacted.clear();
+        self.plans.clear();
     }
 
     /// Set the scene compaction level used for rendering.
@@ -499,6 +502,7 @@ impl ReaderDocument {
         if self.compact_level != level {
             self.compact_level = level;
             self.compacted.clear();
+            self.plans.clear();
         }
     }
 
@@ -653,6 +657,24 @@ impl ReaderDocument {
     /// The display core rasterizes arbitrary regions/DPI with it; the page is parsed once and cached.
     pub fn page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
         self.load_page(index)
+    }
+
+    /// Builds or reuses the render plan for a page.
+    ///
+    /// The plan is derived from the same compacted scene used by raster tiles, so
+    /// parsing and scene preparation are shared across all render paths.
+    pub fn page_plan(&mut self, index: usize) -> Result<Arc<RenderPlan>, ReaderError> {
+        if let Some(plan) = self.plans.get(&index) {
+            return Ok(Arc::clone(plan));
+        }
+        let page = self.load_page(index)?;
+        let scene = self.scene_for_render(index, &page);
+        let plan = Arc::new(RenderPlan::from_scene(&scene));
+        if self.plans.len() >= COMPACT_CACHE_PAGES {
+            self.plans.clear();
+        }
+        self.plans.insert(index, Arc::clone(&plan));
+        Ok(plan)
     }
 
     fn load_page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
@@ -894,6 +916,12 @@ impl ReaderSession {
         document.page(index)
     }
 
+    /// Builds or reuses the render plan for a page.
+    pub fn page_plan(&mut self, index: usize) -> Result<Arc<RenderPlan>, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.page_plan(index)
+    }
+
     /// Fetch all page sizes (mm) at once for continuous-scroll layout.
     pub fn page_sizes(&mut self) -> Result<Vec<(f64, f64)>, ReaderError> {
         let count = self.page_count();
@@ -1130,6 +1158,35 @@ mod tests {
             provider.load(&request).expect("fallback").as_deref(),
             Some(&b"fallback"[..])
         );
+    }
+
+    #[test]
+    fn page_plan_is_cached() {
+        use ofdbox_folio::ir::{FixedDocument, Page, PageInfo, Rect, Rotation, Scene, Size};
+
+        let mut document = FixedDocument::default();
+        document.pages.push(Page::new(
+            PageInfo {
+                media_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                crop_box: Rect::new(0.0, 0.0, 100.0, 80.0),
+                rotation: Rotation::None,
+                label: None,
+            },
+            Scene {
+                size: Size::new(100.0, 80.0),
+                ..Scene::default()
+            },
+        ));
+        let bytes = ofdbox_folio::ofd::write_fixed(
+            &document,
+            &ofdbox_folio::ofd::OfdWriteOptions::default(),
+        )
+        .expect("write ofd");
+        let mut reader = super::ReaderDocument::open_bytes(bytes).expect("open ofd");
+        let first = reader.page_plan(0).expect("first plan");
+        let second = reader.page_plan(0).expect("second plan");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.size, Size::new(100.0, 80.0));
     }
 
     #[test]
