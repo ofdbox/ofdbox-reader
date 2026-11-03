@@ -9,14 +9,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ofdbox_folio::ir::{CompactLevel, Scene};
-use ofdbox_folio::render::{WgpuContext, WgpuTarget};
+use ofdbox_folio::ir::{CompactLevel, Group, Scene, Size};
+use ofdbox_folio::render::{RenderPlan, WgpuContext, WgpuTarget};
 use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
 };
 use ofdbox_reader_view::{
     CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewFitRequest,
-    PreviewRequest, TileKey, TileRequest, ViewCore, shared_image_budget,
+    PreviewPriority, PreviewRequest, TileKey, TileRequest, ViewCore, shared_image_budget,
 };
 
 /// A preview texture rendered on iced's device and handed to the UI thread.
@@ -147,6 +147,82 @@ pub enum WorkerEvent {
     Error(String),
 }
 
+/// A preview service plus the device/target mode it runs in.
+struct PreviewSetup {
+    service: PagePreviewService,
+    uses_targets: bool,
+    context: Option<Arc<WgpuContext>>,
+}
+
+/// Creates the preview service, reusing iced's wgpu device when it has been published.
+///
+/// `allow_cpu` selects the CPU fallback when the shared device is unavailable; the
+/// tile path requires GPU targets and passes `false`.
+fn create_preview_service(allow_cpu: bool) -> Result<PreviewSetup, String> {
+    let cpu = || {
+        PagePreviewService::new_with_budget(shared_image_budget())
+            .map(|service| PreviewSetup {
+                service,
+                uses_targets: false,
+                context: None,
+            })
+            .map_err(|error| error.to_string())
+    };
+    if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
+        return cpu();
+    }
+    let Some(context) = crate::page_view::shared_wgpu_context() else {
+        return if allow_cpu {
+            cpu()
+        } else {
+            Err("shared GPU context not ready".to_owned())
+        };
+    };
+    match PagePreviewService::new_with_shared_context_and_budget(
+        Arc::clone(&context),
+        shared_image_budget(),
+    ) {
+        Ok(service) => Ok(PreviewSetup {
+            service,
+            uses_targets: true,
+            context: Some(context),
+        }),
+        Err(error) => {
+            if allow_cpu {
+                log::warn!("preview: shared wgpu backend failed ({error}); falling back to CPU");
+                cpu()
+            } else {
+                Err(error.to_string())
+            }
+        }
+    }
+}
+
+/// Queues one tiny blank render so the renderer's first visible frame does not pay
+/// the lazy device warm-up.
+fn warm_up_preview(service: &mut PagePreviewService, context: &WgpuContext) -> Option<u64> {
+    let scene = Scene {
+        size: Size::new(1.0, 1.0),
+        root: Group::default(),
+        diagnostics: Vec::new(),
+    };
+    let plan = Arc::new(RenderPlan::from_scene(&scene));
+    let target = WgpuTarget::from_pixels(context, 8, 8, 96.0).ok()?;
+    service
+        .request_fit_to_target(
+            PreviewFitRequest {
+                page: 0,
+                width: 8,
+                height: 8,
+                priority: PreviewPriority::Low,
+                generation: 0,
+            },
+            plan,
+            Arc::new(target),
+        )
+        .ok()
+}
+
 pub fn spawn(
     events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
 ) -> std::sync::mpsc::Sender<WorkerCommand> {
@@ -158,9 +234,13 @@ pub fn spawn(
             let mut preview: Option<PagePreviewService> = None;
             let mut preview_uses_targets = false;
             let mut preview_context: Option<Arc<WgpuContext>> = None;
+            // Warm-up request id whose preview events are swallowed (they are not UI frames).
+            let mut warmup_request: Option<u64> = None;
             let mut tile_keys: HashMap<u64, TileKey> = HashMap::new();
             // Page whose plan the idle prefetcher warms next; updated by page requests.
             let mut prefetch_focus: Option<usize> = None;
+            // Set after opening: page 0 is parsed immediately instead of waiting for idle.
+            let mut prefetch_initial = false;
             let mut last_activity = std::time::Instant::now();
             loop {
                 let command = match receiver.recv_timeout(std::time::Duration::from_millis(8)) {
@@ -197,8 +277,10 @@ pub fn spawn(
                                     preview = None;
                                     preview_uses_targets = false;
                                     preview_context = None;
+                                    warmup_request = None;
                                     tile_keys.clear();
                                     prefetch_focus = Some(0);
+                                    prefetch_initial = true;
                                     let event = WorkerEvent::Opened {
                                         count,
                                         page_sizes,
@@ -206,6 +288,30 @@ pub fn spawn(
                                     };
                                     if events.unbounded_send(event).is_err() {
                                         break;
+                                    }
+                                    // Start the render backend during the UI's opening transition,
+                                    // but only once the shared device exists; otherwise keep the
+                                    // lazy GPU path for the first request.
+                                    let context_ready =
+                                        std::env::var_os("OFDBOX_PREVIEW_CPU").is_some()
+                                            || crate::page_view::shared_wgpu_context().is_some();
+                                    if context_ready {
+                                        match create_preview_service(true) {
+                                            Ok(setup) => {
+                                                preview_uses_targets = setup.uses_targets;
+                                                preview_context = setup.context;
+                                                let mut service = setup.service;
+                                                if let Some(context) = preview_context.as_ref() {
+                                                    warmup_request =
+                                                        warm_up_preview(&mut service, context);
+                                                }
+                                                preview = Some(service);
+                                            }
+                                            Err(error) => {
+                                                log::debug!("preview: deferred init ({error})");
+                                                preview = None;
+                                            }
+                                        }
                                     }
                                 }
                                 Err(error) => {
@@ -675,6 +781,16 @@ pub fn spawn(
                     while let Some(event) = service.poll() {
                         polled_any = true;
                         last_activity = std::time::Instant::now();
+                        let event_request = match &event {
+                            PreviewEvent::Frame { request, .. }
+                            | PreviewEvent::Target { request, .. }
+                            | PreviewEvent::Error { request, .. } => *request,
+                        };
+                        if warmup_request == Some(event_request) {
+                            // The hidden warm-up render is not a UI frame.
+                            warmup_request = None;
+                            continue;
+                        }
                         let message = match event {
                             PreviewEvent::Frame {
                                 request,
@@ -739,18 +855,25 @@ pub fn spawn(
                     }
                 }
                 // Idle prefetch: page parsing dominates first-visit latency and must run on
-                // this thread, so hide it behind reading time. Only start after a short idle
-                // period and one page per idle slice, so scrolling commands are not queued
-                // behind a long chain of parses.
+                // this thread, so hide it behind reading time. After opening, page 0 is
+                // parsed immediately (the UI is still transitioning); later pages start
+                // only after a short idle period, one page per idle slice, so scrolling
+                // commands are not queued behind a long chain of parses.
                 if idle
                     && !polled_any
                     && tile_keys.is_empty()
-                    && last_activity.elapsed() >= std::time::Duration::from_millis(250)
+                    && (prefetch_initial
+                        || last_activity.elapsed() >= std::time::Duration::from_millis(250))
                 {
                     if let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus) {
-                        if let Some(target) = next_prefetch_target(core, focus) {
+                        if prefetch_initial && core.has_page_plan(focus) {
+                            prefetch_initial = false;
+                        }
+                        if let Some(target) = next_prefetch_target(core, focus, prefetch_initial) {
                             last_activity = std::time::Instant::now();
-                            let _ = core.prefetch(target);
+                            if core.prefetch(target).is_ok() && target == focus {
+                                prefetch_initial = false;
+                            }
                         }
                     }
                 }
@@ -763,13 +886,17 @@ pub fn spawn(
 /// Pages prefetched ahead of and behind the focus page.
 const PREFETCH_RADIUS: usize = 2;
 
-/// Picks the next page to prefetch: ahead first (reading direction), then behind.
-fn next_prefetch_target(core: &ViewCore, focus: usize) -> Option<usize> {
+/// Picks the next page to prefetch: the focus page first when the document just
+/// opened, then pages ahead (reading direction), then pages behind.
+fn next_prefetch_target(core: &ViewCore, focus: usize, include_focus: bool) -> Option<usize> {
     let count = core.page_count();
     if count == 0 {
         return None;
     }
     let focus = focus.min(count - 1);
+    if include_focus && !core.has_page_plan(focus) {
+        return Some(focus);
+    }
     for delta in 1..=PREFETCH_RADIUS {
         if let Some(ahead) = focus.checked_add(delta).filter(|index| *index < count)
             && !core.has_page_plan(ahead)
