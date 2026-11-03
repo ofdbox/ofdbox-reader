@@ -67,14 +67,22 @@ Plan pipeline and shared image budget (native):
   parse. Page parsing dominates first-visit latency (5–200 ms for OFD/PDF pages,
   while compaction and plan building take about 1–2 ms) and must run on the
   session thread, so the desktop worker prefetches one page per idle slice
-  (`PREFETCH_RADIUS = 2`, ahead first, after 250 ms without input) to hide the
-  parse behind reading time.
+  (`PREFETCH_RADIUS = 2`, ahead first, after 250 ms without input) and parses
+  page 0 immediately after opening, to hide the parse behind reading time.
+- The desktop worker also creates the preview renderer while the UI is still
+  opening and pays the renderer's lazy device warm-up with one hidden `8×8`
+  render (about 10–17 ms, its events are not forwarded to the UI). On a
+  text/path document this moves the first visible tile from ~143 ms to ~4 ms;
+  image-heavy first pages still pay the page's own image decode (~80 ms for
+  10 MiB of images), which is content work rather than renderer start-up.
 - `examples/scroll_bench.rs` scrolls pages through the plan pipeline and prints
-  per-page render/first-tile/prefetch timings, the decoded-image memory curve and
-  folio's parse counters (one document open, one parse per page). Pass `--cold`
-  to build plans on the scroll path for comparison; on a 10-page image PDF the
-  prefetched run is ~3.4× cheaper per page (first tile drops from 8–186 ms to
-  1–12 ms):
+  per-page render/first-tile/prefetch timings, the decoded-image memory curve,
+  the process working-set curve and folio's parse counters (one document open,
+  one parse per page). Pass `--cold` to build plans on the scroll path for
+  comparison; on a 10-page image PDF the prefetched run is ~3.4× cheaper per
+  page (first tile drops from 8–186 ms to 1–12 ms). A 30-page run shows the
+  working set staying flat (~230–235 MiB in the benchmark process) while the
+  decoded-image budget plateaus at 56.6 MiB / 256 MiB.
 
 ```text
 cargo run -q -p ofdbox-reader-view --features "wgpu27,render-service" --release \
