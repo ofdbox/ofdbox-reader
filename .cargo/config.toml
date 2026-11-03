@@ -1,0 +1,10 @@
+# WebAssembly build defaults for ofdbox-reader.
+#
+# The web reader rasterizes pages with vello_cpu in wasm. SIMD128 makes the
+# software rasterizer 2-3x faster (3x slower than native without it, 1.1-1.5x
+# with it), which is the difference between a janky and a usable page fill.
+# All current evergreen browsers support wasm SIMD128 (Chrome 91+,
+# Firefox 89+, Safari 16.4+); builds served to older browsers need a
+# non-SIMD artifact instead.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
