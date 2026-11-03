@@ -114,9 +114,10 @@ blob URLs. Two build/runtime choices drive the frame cost:
   instead of blocking the main thread for 100+ ms with a batch. Rendering
   tile-by-tile costs about 10-15% more total raster CPU than a union batch,
   which is traded for responsive frames.
-- Full-page images at fit-page zoom are rendered as one job (96 dpi about 70 ms,
-  160 dpi about 130 ms in wasm SIMD); they are the remaining long frame and the
-  next candidate for stripping/splitting.
+- Whole-page images are only used for pages up to 3 Mpx (about A4 at 160 dpi,
+  roughly 70-130 ms in wasm SIMD). Larger pages, such as newspaper pages at
+  7+ Mpx, use progressive time-sliced tiles instead: one whole-page pass there
+  would block the main thread for 0.5-1.1 s, while tiles keep every frame short.
 
 ## Known issues
 

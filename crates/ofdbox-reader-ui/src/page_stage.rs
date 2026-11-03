@@ -234,13 +234,21 @@ fn page_tiles(
 
 /// Device pixel cap for whole-page rendering on the web.
 ///
-/// Every tile re-traverses the whole page scene: measured on a newspaper page at 171 DPI,
-/// 35 tiles take about 600 ms while one whole-page pass takes about 110 ms, so whole-page
-/// rendering wins unless the page is very large; tiles are the fallback for large pages.
-const WEB_PAGE_PIXEL_LIMIT: u64 = 8_000_000;
+/// A whole-page pass is cheaper than re-traversing the scene per tile, but it is a single
+/// blocking job: on wasm a complex newspaper page (about 7.3 Mpx at 160 DPI) takes roughly
+/// 0.5-1.1 s, which freezes the UI. Pages above this cap use progressive, time-sliced tiles
+/// instead; pages up to about A4 at 160 DPI (2.5 Mpx, ~130 ms in wasm SIMD) still use one
+/// whole-page pass.
+const WEB_PAGE_PIXEL_LIMIT: u64 = 3_000_000;
+
+/// Page-image DPI cap, kept in sync with `web_tiles::PAGE_IMAGE_DPI_CAP`.
+const WEB_PAGE_DPI_CAP: u32 = 160;
 
 /// Whether this page should use whole-page rendering on the web.
 fn web_page_image_ok(page_mm: (f64, f64), dpi: u32) -> bool {
+    // The renderer clamps the page-image DPI as well; use the same value here so the
+    // decision and the actual render agree.
+    let dpi = dpi.min(WEB_PAGE_DPI_CAP);
     let (width, height) = page_device_size(page_mm, f64::from(dpi));
     u64::from(width) * u64::from(height) <= WEB_PAGE_PIXEL_LIMIT
 }
