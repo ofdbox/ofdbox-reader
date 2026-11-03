@@ -1,4 +1,4 @@
-//! Background document thread.
+﻿//! Background document thread.
 //!
 //! `ViewCore` owns a `DocumentSource` that is not `Send`, so it cannot move across threads.
 //! This thread owns the `ViewCore`; the UI thread sends commands and receives plain,
@@ -16,7 +16,7 @@ use ofdbox_reader_core::{
 };
 use ofdbox_reader_view::{
     CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewFitRequest,
-    PreviewRequest, TileKey, TileRequest, ViewCore,
+    PreviewRequest, TileKey, TileRequest, ViewCore, shared_image_budget,
 };
 
 /// A preview texture rendered on iced's device and handed to the UI thread.
@@ -266,7 +266,7 @@ pub fn spawn(
                                 let dpi = (f64::from(max_dimension) * 25.4 / longest)
                                     .min(ThumbnailOptions::default().max_dpi)
                                     .clamp(4.0, 300.0);
-                                let mut rasterizer = CpuRasterizer::new();
+                                let mut rasterizer = CpuRasterizer::with_shared_budget(shared_image_budget());
                                 rasterizer
                                     .rasterize_page(&page, dpi)
                                     .map_err(|error| error.to_string())
@@ -434,11 +434,11 @@ pub fn spawn(
                                 // it; otherwise (or when forced) render on the CPU backend.
                                 let opened = if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
                                     log::info!("preview: CPU backend (forced)");
-                                    PagePreviewService::new()
+                                    PagePreviewService::new_with_budget(shared_image_budget())
                                 } else {
                                     match crate::page_view::shared_wgpu_context() {
                                         Some(context) => {
-                                            match PagePreviewService::new_with_shared_context(Arc::clone(&context)) {
+                                            match PagePreviewService::new_with_shared_context_and_budget(Arc::clone(&context), shared_image_budget()) {
                                                 Ok(service) => {
                                                     log::info!(
                                                         "preview: rendering on iced's shared wgpu device (zero-copy targets)"
@@ -454,7 +454,7 @@ pub fn spawn(
                                                     );
                                                     preview_uses_targets = false;
                                                     preview_context = None;
-                                                    PagePreviewService::new()
+                                                    PagePreviewService::new_with_budget(shared_image_budget())
                                                 }
                                             }
                                         }
@@ -464,7 +464,7 @@ pub fn spawn(
                                             );
                                             preview_uses_targets = false;
                                             preview_context = None;
-                                            PagePreviewService::new()
+                                            PagePreviewService::new_with_budget(shared_image_budget())
                                         }
                                     }
                                 };
@@ -572,7 +572,7 @@ pub fn spawn(
                                     });
                                     continue;
                                 };
-                                match PagePreviewService::new_with_shared_context(Arc::clone(&context)) {
+                                match PagePreviewService::new_with_shared_context_and_budget(Arc::clone(&context), shared_image_budget()) {
                                     Ok(service) => {
                                         preview = Some(service);
                                         preview_uses_targets = true;

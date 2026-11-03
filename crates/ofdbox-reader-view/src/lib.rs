@@ -53,6 +53,24 @@ pub use raster::{
 };
 pub use tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
 
+pub use ofdbox_folio::render::CacheBudget;
+
+/// Default limit for the decoded-image budget shared by reader renderers.
+pub const DEFAULT_SHARED_IMAGE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Returns the process-wide decoded-image budget shared by reader renderers.
+///
+/// The preview service, the tile pipeline and the CPU/GPU rasterizers can all
+/// charge their decoded-image caches to this single budget, so a long paging
+/// session stays within one decoded-image limit instead of one limit per
+/// renderer.
+pub fn shared_image_budget() -> CacheBudget {
+    static BUDGET: std::sync::OnceLock<CacheBudget> = std::sync::OnceLock::new();
+    BUDGET
+        .get_or_init(|| CacheBudget::new(DEFAULT_SHARED_IMAGE_BUDGET_BYTES))
+        .clone()
+}
+
 /// Asynchronous whole-page previews (folio render pipeline service, native only).
 #[cfg(all(feature = "render-service", not(target_arch = "wasm32")))]
 pub use pipeline::{

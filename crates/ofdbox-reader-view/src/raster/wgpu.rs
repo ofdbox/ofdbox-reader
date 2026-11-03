@@ -18,7 +18,7 @@ use wgpu27 as wgpu;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{Element, Group, Page, Paint, Scene};
-use ofdbox_folio::render::{WgpuBackend, WgpuCapabilities, WgpuContext, WgpuTarget};
+use ofdbox_folio::render::{CacheBudget, WgpuBackend, WgpuCapabilities, WgpuContext, WgpuTarget};
 
 use crate::raster::{BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView};
 
@@ -43,6 +43,33 @@ impl WgpuRasterizer {
         queue: wgpu::Queue,
     ) -> Result<Self, RasterError> {
         Self::from_shared(Arc::new(WgpuContext::from_device_queue(device, queue)))
+    }
+
+    /// Reuse an external device whose decoded-image cache (including the CPU
+    /// fallback) shares `budget` with other renderers.
+    pub fn with_device_queue_and_budget(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        budget: CacheBudget,
+    ) -> Result<Self, RasterError> {
+        Self::from_shared_with_budget(
+            Arc::new(WgpuContext::from_device_queue(device, queue)),
+            budget,
+        )
+    }
+
+    /// Reuse an external shared context whose decoded-image cache shares
+    /// `budget` with other renderers.
+    pub fn from_shared_with_budget(
+        context: Arc<WgpuContext>,
+        budget: CacheBudget,
+    ) -> Result<Self, RasterError> {
+        let backend = WgpuBackend::from_shared_with_budget(Arc::clone(&context), budget.clone())?;
+        Ok(Self {
+            context,
+            backend,
+            cpu_fallback: CpuRasterizer::with_shared_budget(budget),
+        })
     }
 
     fn from_shared(context: Arc<WgpuContext>) -> Result<Self, RasterError> {

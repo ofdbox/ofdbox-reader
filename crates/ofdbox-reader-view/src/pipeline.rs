@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ofdbox_folio::render::CacheBudget;
 use ofdbox_folio::render::RenderPlan;
 use ofdbox_folio::service::RenderEvent;
 
@@ -167,6 +168,15 @@ impl PagePreviewService {
         })
     }
 
+    /// Creates a preview service using the CPU renderer whose decoded-image
+    /// cache shares `budget` with other renderers.
+    pub fn new_with_budget(budget: CacheBudget) -> Result<Self, PreviewError> {
+        Ok(Self {
+            scheduler: PlanScheduler::new_with_budget(Some(budget))?,
+            pages: HashMap::new(),
+        })
+    }
+
     /// Creates a preview service on an existing wgpu context.
     #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
     pub fn new_with_shared_context(
@@ -174,6 +184,19 @@ impl PagePreviewService {
     ) -> Result<Self, PreviewError> {
         Ok(Self {
             scheduler: PlanScheduler::new_with_shared_context(context)?,
+            pages: HashMap::new(),
+        })
+    }
+
+    /// Creates a preview service on an existing wgpu context whose decoded-image
+    /// cache shares `budget` with other renderers.
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    pub fn new_with_shared_context_and_budget(
+        context: Arc<ofdbox_folio::render::WgpuContext>,
+        budget: CacheBudget,
+    ) -> Result<Self, PreviewError> {
+        Ok(Self {
+            scheduler: PlanScheduler::new_with_shared_context_and_budget(context, Some(budget))?,
             pages: HashMap::new(),
         })
     }

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
 use ofdbox_folio::render::WgpuTarget;
-use ofdbox_folio::render::{PageSnapshot, RenderPlan, WgpuContext};
-use ofdbox_folio::service::{RenderEvent, RenderRequest, RenderService};
+use ofdbox_folio::render::{CacheBudget, PageSnapshot, RenderPlan, WgpuContext};
+use ofdbox_folio::service::{RenderBackend, RenderEvent, RenderRequest, RenderService};
 
 use crate::pipeline::{PreviewError, PreviewPriority};
 
@@ -66,17 +66,28 @@ pub(crate) struct PlanScheduler {
 
 impl PlanScheduler {
     pub(crate) fn new() -> Result<Self, PreviewError> {
-        Ok(Self::with_renderer(RenderService::new()))
+        Self::new_with_budget(None)
+    }
+
+    pub(crate) fn new_with_budget(budget: Option<CacheBudget>) -> Result<Self, PreviewError> {
+        let renderer = RenderService::new_with_backend_and_budget(RenderBackend::Cpu, budget)
+            .map_err(|error| PreviewError::Service(error.to_string()))?;
+        Ok(Self::with_renderer(renderer))
     }
 
     #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
     pub(crate) fn new_with_shared_context(context: Arc<WgpuContext>) -> Result<Self, PreviewError> {
+        Self::new_with_shared_context_and_budget(context, None)
+    }
+
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    pub(crate) fn new_with_shared_context_and_budget(
+        context: Arc<WgpuContext>,
+        budget: Option<CacheBudget>,
+    ) -> Result<Self, PreviewError> {
         Ok(Self::with_renderer(
-            RenderService::new_with_shared_context(
-                ofdbox_folio::service::RenderBackend::Wgpu,
-                context,
-            )
-            .map_err(|error| PreviewError::Service(error.to_string()))?,
+            RenderService::new_with_shared_context_and_budget(RenderBackend::Wgpu, context, budget)
+                .map_err(|error| PreviewError::Service(error.to_string()))?,
         ))
     }
 

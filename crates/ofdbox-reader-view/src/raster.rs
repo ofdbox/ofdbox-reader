@@ -12,7 +12,9 @@ pub mod wgpu;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{Page, Scene, Size};
-use ofdbox_folio::render::{CpuRenderer, PixelRect, RasterTarget, RenderOptions, RenderRegion};
+use ofdbox_folio::render::{
+    CacheBudget, CpuRenderer, PixelRect, RasterTarget, RenderOptions, RenderRegion,
+};
 
 use crate::geometry::{dpi_bucket, page_device_size};
 use crate::tiles::{TILE_PX, TileKey};
@@ -150,6 +152,15 @@ impl CpuRasterizer {
     pub fn new() -> Self {
         Self {
             renderer: CpuRenderer::new(RenderOptions::default()),
+            last_diagnostics: 0,
+        }
+    }
+
+    /// Create a rasterizer whose decoded-image cache shares `budget` with other
+    /// renderers.
+    pub fn with_shared_budget(budget: CacheBudget) -> Self {
+        Self {
+            renderer: CpuRenderer::with_shared_budget(RenderOptions::default(), budget),
             last_diagnostics: 0,
         }
     }
@@ -475,5 +486,66 @@ mod tests {
                 .expect("crop");
             assert_eq!(single.data, crop.data, "tile {col},{row} differs");
         }
+    }
+
+    #[test]
+    fn rasterizers_share_the_decoded_image_budget() {
+        use std::sync::Arc;
+
+        use ofdbox_folio::ir::{
+            Element, Group, ImageAsset, ImageElement, ImageFormat, Matrix, Rect, Scene, Size,
+        };
+
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, 8, 8);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().expect("png header");
+            writer
+                .write_image_data(&[200, 30, 30, 255].repeat(64))
+                .expect("png data");
+        }
+        let image = Arc::new(ImageAsset::new(ImageFormat::Png, Arc::from(png), 8, 8));
+        let scene = Scene {
+            size: Size::new(20.0, 20.0),
+            root: Group {
+                children: vec![Element::Image(ImageElement {
+                    image,
+                    rect: Rect::new(0.0, 0.0, 8.0, 8.0),
+                    transform: Matrix::scale(1.0 / 8.0, 1.0 / 8.0),
+                    alpha: 1.0,
+                })],
+                ..Group::default()
+            },
+            diagnostics: Vec::new(),
+        };
+        let view = TileView {
+            key: TileKey::new(0, 96, 0, 0),
+            size_px: (64, 64),
+            origin_px: (0.0, 0.0),
+            dpi: 96.0,
+        };
+
+        let budget = CacheBudget::new(1 << 20);
+        let mut first = CpuRasterizer::with_shared_budget(budget.clone());
+        first.rasterize_scene(&scene, &view).expect("first");
+        let one_image = budget.used();
+        assert!(one_image > 0, "the decoded image is charged to the budget");
+
+        let mut second = CpuRasterizer::with_shared_budget(budget.clone());
+        second.rasterize_scene(&scene, &view).expect("second");
+        assert_eq!(
+            budget.used(),
+            one_image * 2,
+            "both rasterizers charge their decoded images to one budget"
+        );
+
+        drop(first);
+        assert_eq!(
+            budget.used(),
+            one_image,
+            "dropping a rasterizer releases its share"
+        );
     }
 }
