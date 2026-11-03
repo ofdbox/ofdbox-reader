@@ -71,21 +71,37 @@ Findings while wiring this up:
 4. folio's fit requests for bitmaps (`PipelineService::request_fit`) are available but not used
    yet; thumbnails still render through the CPU rasterizer.
 
-### Viewport tiles: benchmark and decision
+### Viewport tiles: benchmark, bottleneck, decision
 
 The viewport can also be rendered through the pipeline into caller-provided targets
 (`--pipeline-tiles`): folio renders each `TileKey` into a `WgpuTarget` on the shared device and the
-UI only samples the textures. Benchmark (`crates/ofdbox-reader-view/examples/tile_pipeline_bench.rs`,
-dev profile, same device, 6 visible tiles):
+UI only samples the textures. Benchmark: `crates/ofdbox-reader-view/examples/tile_pipeline_bench.rs`
+(same device, 6 visible tiles). The workspace release profile uses fat LTO + 1 codegen unit, which
+is impractical for benchmarks, so release numbers below use `opt-level=3` with thin LTO
+(`CARGO_PROFILE_RELEASE_LTO=thin`, `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`); dev numbers are
+within ~10%.
 
-| Document / DPI | direct (warm) | pipeline first tile | pipeline all tiles |
+| Document / DPI | direct cold | direct warm | pipeline cold | pipeline warm | pipeline first tile |
+|---|---|---|---|---|---|
+| Multiple page 0 @144 | 9.46 ms | 4.09 ms | 99.82 ms | 2.42 ms | 0.73 ms |
+| newspaper page 0 @96 | 65.61 ms | 7.69 ms | 155.08 ms | 5.48 ms | 0.65 ms |
+| newspaper page 0 @144 | 41.90 ms | 4.25 ms | - | 2.43 ms | 0.47 ms |
+
+Pipeline cold phase breakdown (release): request -> snapshot, snapshot -> render start, render:
+
+| Document / DPI | request -> snapshot | snapshot -> render start | render |
 |---|---|---|---|
-| Multiple page 0 @144 | 4.24 ms | 1.55 ms | 4.61 ms |
-| newspaper page 0 @96 | 8.11 ms | 1.81 ms | 29.08 ms |
+| Multiple page 0 @144 | 94.0 ms | 3.5 ms | 1.0 ms/tile |
+| newspaper page 0 @96 | 97.3 ms | 35.4 ms | 9.6 ms/tile |
 
-Cold numbers are worse for the pipeline because it opens a **second document instance** and parses
-the page snapshot in its worker (Multiple: direct 10.0 ms vs pipeline 103.7 ms; newspaper: direct
-63.6 ms vs pipeline 167.2 ms).
+Bottleneck: the cold pipeline path is dominated by **page-snapshot creation in its second document**
+(~94-97 ms), not tile rendering. The cold direct path is dominated by page-plan construction and
+geometry flattening on the UI thread (9.5-65.6 ms). Warmed up, the pipeline costs ~0.05 ms snapshot
+(cached), 1-2 ms queueing and 0.4-0.9 ms render per tile, i.e. 2.4-5.5 ms off the UI thread versus
+4.1-7.7 ms on it for direct rendering. A cached `RenderPlan` (`render_plan_region`) cuts direct cold
+to 4.3-29.5 ms and warm to 2.4-5.9 ms, which is the cheapest next step for the direct path.
+In the app, pipeline tiles additionally wait for the document worker's 8 ms poll and keep a second
+document instance in memory.
 
 Decision: **the interactive viewport stays on the direct zero-copy path by default.** The
 pipeline path is kept behind `--pipeline-tiles` for experiments and for cases where UI-thread

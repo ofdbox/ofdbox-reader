@@ -12,11 +12,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
-use ofdbox_reader_view::{
-    PagePreviewService, PreviewEvent, PreviewPriority, TILE_PX, TileRequest, ViewCore,
-    page_device_size, tile_range, tile_size,
+use ofdbox_folio::render::{RenderPlan, WgpuBackend, WgpuContext, WgpuTarget};
+use ofdbox_folio::service::{
+    PipelineEvent, PipelineOptions, PipelinePriority, PipelineRequest, PipelineService,
+    RenderBackend, SystemFontsFactory,
 };
+use ofdbox_reader_view::{TILE_PX, ViewCore, page_device_size, tile_range, tile_size};
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -110,89 +111,183 @@ fn main() {
         warm_direct.as_secs_f64() * 1000.0 / count as f64,
     );
 
+    // ---- direct path with a prebuilt plan (no per-tile scene fingerprint) ----
+    let plan_started = Instant::now();
+    let plan = Arc::new(RenderPlan::from_scene(&scene));
+    let plan_time = plan_started.elapsed();
+    let mut prepared_time = Duration::ZERO;
+    for (col, row, (width, height)) in &tiles {
+        let target =
+            WgpuTarget::from_pixels(&context, *width, *height, dpi).expect("direct target");
+        let origin = ((*col * TILE_PX) as f64, (*row * TILE_PX) as f64);
+        let started = Instant::now();
+        backend
+            .render_plan_region(Arc::clone(&plan), &target, origin)
+            .expect("prepared direct render");
+        prepared_time += started.elapsed();
+    }
+    println!(
+        "direct : plan build {:.2} ms; prepared-plan cold {:.2} ms ({} tiles, {:.2} ms/tile)",
+        plan_time.as_secs_f64() * 1000.0,
+        prepared_time.as_secs_f64() * 1000.0,
+        count,
+        prepared_time.as_secs_f64() * 1000.0 / count as f64,
+    );
+    let mut prepared_warm = Duration::ZERO;
+    for (col, row, (width, height)) in &tiles {
+        let target =
+            WgpuTarget::from_pixels(&context, *width, *height, dpi).expect("direct target");
+        let origin = ((*col * TILE_PX) as f64, (*row * TILE_PX) as f64);
+        let started = Instant::now();
+        backend
+            .render_plan_region(Arc::clone(&plan), &target, origin)
+            .expect("prepared direct render");
+        prepared_warm += started.elapsed();
+    }
+    println!(
+        "direct : prepared-plan warm {:.2} ms ({} tiles, {:.2} ms/tile)",
+        prepared_warm.as_secs_f64() * 1000.0,
+        count,
+        prepared_warm.as_secs_f64() * 1000.0 / count as f64,
+    );
+
     // ---- pipeline path -----------------------------------------------------
+    // Raw PipelineService so the benchmark can see Page/Started/Target latencies.
     let opened = Instant::now();
-    let mut service = PagePreviewService::open_with_shared_context(&path, Arc::clone(&context))
-        .expect("open pipeline service");
+    let mut pipeline = PipelineService::open_path_with_shared_context(
+        &path,
+        Arc::new(SystemFontsFactory),
+        RenderBackend::Wgpu,
+        Arc::clone(&context),
+    )
+    .expect("open pipeline service");
     let open_time = opened.elapsed();
 
-    // warm-up: parse the page snapshot and prime the pipeline caches
-    {
-        let (warm_col, warm_row, (width, height)) = tiles[0];
-        let target = WgpuTarget::from_pixels(&context, width, height, dpi).expect("warm target");
-        service
-            .request_tile(
-                TileRequest {
-                    page,
-                    width,
-                    height,
-                    dpi,
-                    origin_px: ((warm_col * TILE_PX) as f64, (warm_row * TILE_PX) as f64),
-                    priority: PreviewPriority::Normal,
-                    generation: 0,
-                },
-                Arc::new(target),
-            )
-            .expect("queue warm tile");
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match service.poll() {
-                Some(PreviewEvent::Target { .. }) | Some(PreviewEvent::Error { .. }) => break,
-                _ => std::thread::sleep(Duration::from_millis(1)),
+    // warm-up: parse the page snapshot and prime all per-tile caches
+    let cold = std::env::args().any(|value| value == "--cold");
+    if !cold {
+        let mut warm_ids = Vec::new();
+        for (col, row, (width, height)) in &tiles {
+            let target =
+                WgpuTarget::from_pixels(&context, *width, *height, dpi).expect("warm target");
+            let id = pipeline
+                .request_to_target(
+                    PipelineRequest {
+                        page,
+                        width: *width,
+                        height: *height,
+                        dpi,
+                        origin_px: ((*col * TILE_PX) as f64, (*row * TILE_PX) as f64),
+                    },
+                    Arc::new(target),
+                    PipelineOptions::default(),
+                )
+                .expect("queue warm tile");
+            warm_ids.push(id);
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut done = 0usize;
+        while done < warm_ids.len() && Instant::now() < deadline {
+            match pipeline.try_recv() {
+                Some(PipelineEvent::Target { .. }) => done += 1,
+                Some(PipelineEvent::Error { .. }) => done += 1,
+                _ => std::hint::spin_loop(),
             }
         }
     }
 
+    let mut requests = Vec::new();
     let queue_started = Instant::now();
     for (col, row, (width, height)) in &tiles {
         let target =
             WgpuTarget::from_pixels(&context, *width, *height, dpi).expect("pipeline target");
-        service
-            .request_tile(
-                TileRequest {
+        let id = pipeline
+            .request_to_target(
+                PipelineRequest {
                     page,
                     width: *width,
                     height: *height,
                     dpi,
                     origin_px: ((*col * TILE_PX) as f64, (*row * TILE_PX) as f64),
-                    priority: PreviewPriority::High,
-                    generation: 1,
                 },
                 Arc::new(target),
+                PipelineOptions {
+                    priority: PipelinePriority::High,
+                    generation: 1,
+                },
             )
             .expect("queue tile");
+        requests.push(id);
     }
     let queue_time = queue_started.elapsed();
 
-    let mut first: Option<Duration> = None;
-    let mut completed = 0usize;
-    let mut failed = 0usize;
+    let mut page_at = std::collections::HashMap::new();
+    let mut started_at = std::collections::HashMap::new();
+    let mut target_at = std::collections::HashMap::new();
+    let mut errors = 0usize;
     let deadline = Instant::now() + Duration::from_secs(20);
-    let wait_started = Instant::now();
-    while completed + failed < count && Instant::now() < deadline {
-        match service.poll() {
-            Some(PreviewEvent::Target { .. }) => {
-                completed += 1;
-                if first.is_none() {
-                    first = Some(wait_started.elapsed());
-                }
+    while target_at.len() + errors < count && Instant::now() < deadline {
+        match pipeline.try_recv() {
+            Some(PipelineEvent::Page { request, .. }) => {
+                page_at.entry(request).or_insert_with(|| queue_started.elapsed());
             }
-            Some(PreviewEvent::Error { message, .. }) => {
-                failed += 1;
+            Some(PipelineEvent::Started { request, .. }) => {
+                started_at
+                    .entry(request)
+                    .or_insert_with(|| queue_started.elapsed());
+            }
+            Some(PipelineEvent::Target { request, .. }) => {
+                target_at
+                    .entry(request)
+                    .or_insert_with(|| queue_started.elapsed());
+            }
+            Some(PipelineEvent::Error { message, .. }) => {
+                errors += 1;
                 eprintln!("pipeline tile failed: {message}");
             }
-            Some(PreviewEvent::Frame { .. }) => {}
-            None => std::thread::sleep(Duration::from_millis(1)),
+            Some(PipelineEvent::Frame { .. }) => {}
+            None => std::hint::spin_loop(),
         }
     }
-    let wait_time = wait_started.elapsed();
+    let wait_time = queue_started.elapsed();
+
+    let average = |values: &mut Vec<f64>| {
+        if values.is_empty() {
+            f64::NAN
+        } else {
+            values.iter().sum::<f64>() / values.len() as f64
+        }
+    };
+    let mut page_ms = Vec::new();
+    let mut started_ms = Vec::new();
+    let mut render_ms = Vec::new();
+    let mut done_ms = Vec::new();
+    for id in &requests {
+        if let Some(page) = page_at.get(id) {
+            page_ms.push(page.as_secs_f64() * 1000.0);
+            if let Some(started) = started_at.get(id) {
+                started_ms.push((*started - *page).as_secs_f64() * 1000.0);
+                if let Some(target) = target_at.get(id) {
+                    render_ms.push((*target - *started).as_secs_f64() * 1000.0);
+                    done_ms.push(target.as_secs_f64() * 1000.0);
+                }
+            }
+        }
+    }
     println!(
         "pipeline: open {:.2} ms, queue {:.2} ms, first tile {:.2} ms, all {:.2} ms ({} ok, {} failed)",
         open_time.as_secs_f64() * 1000.0,
         queue_time.as_secs_f64() * 1000.0,
-        first.map_or(f64::NAN, |value| value.as_secs_f64() * 1000.0),
+        done_ms.first().copied().unwrap_or(f64::NAN),
         wait_time.as_secs_f64() * 1000.0,
-        completed,
-        failed,
+        target_at.len(),
+        errors,
+    );
+    println!(
+        "phases : request->snapshot {:.2} ms, snapshot->render-start {:.2} ms, render {:.2} ms, done spread {:.2} ms",
+        average(&mut page_ms),
+        average(&mut started_ms),
+        average(&mut render_ms),
+        done_ms.last().copied().unwrap_or(0.0) - done_ms.first().copied().unwrap_or(0.0),
     );
 }
