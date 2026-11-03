@@ -101,7 +101,7 @@ Config::new().with_custom_protocol("ofdbox", |_id, request| { ... })
 
 The web build runs the display core in wasm on the main thread: `TileSource`
 rasterizes visible tiles with the `vello_cpu` backend and the UI receives PNG
-blob URLs. Two build/runtime choices drive the frame cost:
+blob URLs. Build and runtime choices drive the frame cost:
 
 - **SIMD128**: `.cargo/config.toml` sets `-C target-feature=+simd128` for
   `wasm32-unknown-unknown`. wasm without SIMD is about 3x slower than native for
@@ -118,6 +118,12 @@ blob URLs. Two build/runtime choices drive the frame cost:
   roughly 70-130 ms in wasm SIMD). Larger pages, such as newspaper pages at
   7+ Mpx, use progressive time-sliced tiles instead: one whole-page pass there
   would block the main thread for 0.5-1.1 s, while tiles keep every frame short.
+- **Bounded page plan**: the plan only contains pages near the viewport and at
+  most `web_tiles::MAX_BLOB_PAGES` whole-page jobs. Planning more pages than the
+  blob cache holds makes the cache evict a page that is still planned, so the
+  next frame renders it again; on an 8-page newspaper OFD that surfaced as a
+  multi-minute freeze when switching to fit-page (fit-page makes every page
+  visible) and as a stutter in fit-width.
 
 ## Known issues
 

@@ -38,6 +38,14 @@ fn job_id(job: &Job) -> String {
     }
 }
 
+/// Maximum number of whole-page blob images kept.
+///
+/// Whole-page rendering is much faster than tiles at low zoom, but every blob costs memory,
+/// so the visible plan must not ask for more pages than this cache can hold: planning more
+/// makes the cache evict a page that is still planned, and the next frame renders it again
+/// (a rasterize -> evict -> rasterize loop that freezes the main thread).
+pub(crate) const MAX_BLOB_PAGES: usize = 6;
+
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use std::cell::RefCell;
@@ -46,7 +54,7 @@ mod imp {
 
     use ofdbox_reader_view::{TileKey, TileSource};
 
-    use super::{CompactLevel, Job, job_id};
+    use super::{CompactLevel, Job, MAX_BLOB_PAGES, job_id};
 
     /// Maximum blob URLs kept (each PNG is tens of KB; old positions are re-rasterized).
     ///
@@ -61,9 +69,6 @@ mod imp {
     /// tiles continue on the next animation frame. This keeps the main thread responsive
     /// while a viewport fills instead of blocking it for 100+ ms on a batch.
     const STEP_BUDGET_MS: f64 = 12.0;
-
-    /// Maximum full-page blobs kept (full-page rendering is much faster at low zoom).
-    const MAX_BLOB_PAGES: usize = 6;
 
     /// DPI cap for full-page images.
     ///

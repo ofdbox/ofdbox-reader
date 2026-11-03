@@ -256,15 +256,32 @@ fn web_page_image_ok(page_mm: (f64, f64), dpi: u32) -> bool {
 /// Plan the currently visible pages/tiles as jobs, sorted by distance to the viewport center.
 ///
 /// Far items go first and near items last, so the LIFO stack pops the nearest tiles first.
+///
+/// Only pages near the viewport are planned, and whole-page jobs are capped at
+/// [`crate::web_tiles::MAX_BLOB_PAGES`]: planning more pages than the blob cache holds makes
+/// it evict a page that is still planned, so the next frame renders it again (endless loop).
 fn plan_web_jobs(ctx: &TileContext<'_>, boxes: &[PageBox]) -> Vec<crate::web_tiles::Job> {
-    use crate::web_tiles::Job;
+    use crate::web_tiles::{Job, MAX_BLOB_PAGES};
     if !matches!(ctx.url_source, TileUrlSource::Blob) {
         return Vec::new();
     }
     let center_x = ctx.scroll_left + ctx.client.0 / 2.0;
     let center_y = ctx.scroll_top + ctx.client.1 / 2.0;
+    // Only pages near the viewport need jobs; planning every page made large documents
+    // plan and evict the same page images forever in continuous mode.
+    let view = (
+        ctx.scroll_left - ctx.client.0 * 0.25,
+        ctx.scroll_top - ctx.client.1 * 0.25,
+        ctx.scroll_left + ctx.client.0 * 1.25,
+        ctx.scroll_top + ctx.client.1 * 1.25,
+    );
     let mut jobs: Vec<(f64, Job)> = Vec::new();
     for page in boxes {
+        let right = page.left + page.size.0;
+        let bottom = page.top + page.size.1;
+        if right < view.0 || page.left > view.2 || bottom < view.1 || page.top > view.3 {
+            continue;
+        }
         if web_page_image_ok(page.mm, ctx.dpi) {
             let cx = page.left + page.size.0 / 2.0;
             let cy = page.top + page.size.1 / 2.0;
@@ -295,6 +312,34 @@ fn plan_web_jobs(ctx: &TileContext<'_>, boxes: &[PageBox]) -> Vec<crate::web_til
         }
     }
     jobs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    // Keep only the nearest whole-page jobs (the list is far-to-near, so walk from the end).
+    if jobs
+        .iter()
+        .filter(|(_, job)| matches!(job, Job::Page { .. }))
+        .count()
+        > MAX_BLOB_PAGES
+    {
+        let mut budget = MAX_BLOB_PAGES;
+        let mut kept = Vec::with_capacity(jobs.len());
+        for (distance, job) in jobs.into_iter().rev() {
+            let keep = match &job {
+                Job::Page { .. } => {
+                    if budget > 0 {
+                        budget -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Job::Tile(_) => true,
+            };
+            if keep {
+                kept.push((distance, job));
+            }
+        }
+        kept.reverse();
+        jobs = kept;
+    }
     jobs.into_iter().map(|(_, job)| job).collect()
 }
 
@@ -963,5 +1008,56 @@ mod tests {
         ctx.scroll_top = 0.0;
         let tiles = page_tiles(&ctx, 0, (210.0, 297.0), (794.0, 1123.0), 0.0, 0.0);
         assert!(tiles.is_empty(), "{tiles:?}");
+    }
+
+    fn blob_ctx<'a>() -> TileContext<'a> {
+        let mut ctx = ctx("ofdbox://blob");
+        ctx.url_source = TileUrlSource::Blob;
+        ctx
+    }
+
+    fn page_box(index: usize, top: f64, size: (f64, f64)) -> PageBox {
+        PageBox {
+            page: index,
+            mm: (210.0, 297.0),
+            size,
+            top,
+            left: 14.0,
+        }
+    }
+
+    fn planned_pages(jobs: &[crate::web_tiles::Job]) -> Vec<u32> {
+        jobs.iter()
+            .filter_map(|job| match job {
+                crate::web_tiles::Job::Page { page, .. } => Some(*page),
+                crate::web_tiles::Job::Tile(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plan_skips_pages_outside_the_viewport() {
+        // Eight A4 pages stacked at 1:1; only the first one touches the visible band.
+        // Regression: planning every page made the web pipeline re-render and evict the same
+        // page images forever, which froze the main thread on large documents.
+        let boxes: Vec<PageBox> = (0..8)
+            .map(|index| page_box(index, 14.0 + index as f64 * 1131.0, (794.0, 1123.0)))
+            .collect();
+        let pages = planned_pages(&plan_web_jobs(&blob_ctx(), &boxes));
+        assert_eq!(pages, vec![0]);
+    }
+
+    #[test]
+    fn plan_caps_whole_page_jobs_to_the_blob_cache() {
+        // Eight small pages intersect the prefetch band; only the nearest ones fit in the
+        // cache, so the farthest pages must not be planned at all.
+        let boxes: Vec<PageBox> = (0..8)
+            .map(|index| page_box(index, 14.0 + index as f64 * 100.0, (100.0, 100.0)))
+            .collect();
+        let pages = planned_pages(&plan_web_jobs(&blob_ctx(), &boxes));
+        assert_eq!(pages.len(), crate::web_tiles::MAX_BLOB_PAGES, "{pages:?}");
+        // The viewport center is near page 3, so the farthest pages (6, 7) are dropped.
+        assert!(!pages.contains(&6) && !pages.contains(&7), "{pages:?}");
+        assert!(pages.contains(&3), "{pages:?}");
     }
 }
