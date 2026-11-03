@@ -51,6 +51,26 @@ Command-line check (writes a frame image):
 cargo run -p ofdbox-reader-view --example render_frame -- <doc.ofd> out.png [zoom]
 ```
 
+Plan pipeline and shared image budget (native):
+
+- `ViewCore::page_plan(page)` returns an `Arc<RenderPlan>` built from the same
+  session that owns the parsed `Document`; nothing renders from a page path.
+- `PagePreviewService` (with `render-service`) schedules those plans and, on the
+  shared wgpu context, renders viewport tiles into caller-provided `WgpuTarget`s.
+- `CpuRasterizer::with_shared_budget`, `WgpuRasterizer::with_device_queue_and_budget`
+  and `PagePreviewService::new_with_shared_context_and_budget` all charge their
+  decoded images to `shared_image_budget()` (a process-wide `CacheBudget`,
+  256 MiB by default), so previews, viewport tiles and the CPU fallback stay
+  within one decoded-image limit.
+- `examples/scroll_bench.rs` scrolls pages through the plan pipeline and prints
+  per-page render/first-tile/prefetch timings, the decoded-image memory curve and
+  folio's parse counters (one document open, one parse per page):
+
+```text
+cargo run -q -p ofdbox-reader-view --features "wgpu27,render-service" --release \
+  --example scroll_bench -- <document> [first-page] [page-count] [dpi] [viewport-w] [viewport-h]
+```
+
 Custom protocol (desktop):
 
 ```rust

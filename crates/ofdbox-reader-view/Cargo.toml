@@ -51,3 +51,7 @@ required-features = ["wgpu30"]
 [[example]]
 name = "tile_pipeline_bench"
 required-features = ["wgpu27", "render-service"]
+
+[[example]]
+name = "scroll_bench"
+required-features = ["wgpu27", "render-service"]
