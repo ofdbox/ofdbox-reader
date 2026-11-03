@@ -484,7 +484,7 @@ pub fn spawn(
                             };
                             let Some(plan) = core
                                 .as_mut()
-                                .and_then(|core| core.session_mut().page_plan(request.page).ok())
+                                .and_then(|core| core.page_plan(request.page).ok())
                             else {
                                 let _ = events.unbounded_send(WorkerEvent::PreviewError {
                                     request: 0,
@@ -592,7 +592,7 @@ pub fn spawn(
                             };
                             let Some(plan) = core
                                 .as_mut()
-                                .and_then(|core| core.session_mut().page_plan(request.page).ok())
+                                .and_then(|core| core.page_plan(request.page).ok())
                             else {
                                 let _ = events.unbounded_send(WorkerEvent::TileFailed {
                                     key,

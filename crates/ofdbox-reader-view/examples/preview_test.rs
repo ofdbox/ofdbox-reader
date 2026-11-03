@@ -23,7 +23,7 @@ fn main() {
         println!("open failed: {error}");
         return;
     }
-    let plan = match core.session_mut().page_plan(0) {
+    let plan = match core.page_plan(0) {
         Ok(plan) => plan,
         Err(error) => {
             println!("page plan failed: {error}");

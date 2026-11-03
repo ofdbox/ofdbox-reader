@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{CompactLevel, CompactOptions, Page, Rect, Scene, TextPosition};
+use ofdbox_folio::render::RenderPlan;
 
 /// Maximum number of compacted page scenes kept per view.
 const COMPACT_CACHE_PAGES: usize = 8;
@@ -99,6 +100,7 @@ pub struct ViewCore {
     prev: Option<PrevFrame>,
     compact_level: CompactLevel,
     compacted: HashMap<u32, Arc<Scene>>,
+    plans: HashMap<u32, Arc<RenderPlan>>,
 }
 
 impl Default for ViewCore {
@@ -127,6 +129,7 @@ impl ViewCore {
             prev: None,
             compact_level: CompactLevel::Safe,
             compacted: HashMap::new(),
+            plans: HashMap::new(),
         }
     }
 
@@ -506,6 +509,7 @@ impl ViewCore {
         if self.compact_level != level {
             self.compact_level = level;
             self.compacted.clear();
+            self.plans.clear();
         }
         self.session.set_compact_level(level);
     }
@@ -527,9 +531,25 @@ impl ViewCore {
         let scene = Arc::new(scene);
         if self.compacted.len() >= COMPACT_CACHE_PAGES {
             self.compacted.clear();
+            self.plans.clear();
         }
         self.compacted.insert(key, Arc::clone(&scene));
         Ok(scene)
+    }
+
+    /// Builds or reuses a render plan from the compacted display scene.
+    pub fn page_plan(&mut self, index: usize) -> Result<Arc<RenderPlan>, ViewError> {
+        let key = u32::try_from(index).unwrap_or(u32::MAX);
+        if let Some(plan) = self.plans.get(&key) {
+            return Ok(Arc::clone(plan));
+        }
+        let scene = self.scene(index)?;
+        let plan = Arc::new(RenderPlan::from_scene(&scene));
+        if self.plans.len() >= COMPACT_CACHE_PAGES {
+            self.plans.clear();
+        }
+        self.plans.insert(key, Arc::clone(&plan));
+        Ok(plan)
     }
 
     /// Hit test in page millimeter coordinates.
@@ -546,6 +566,7 @@ impl ViewCore {
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.compacted.clear();
+        self.plans.clear();
         self.layout = None;
         self.prev = None;
     }
