@@ -327,3 +327,50 @@ impl PagePreviewService {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ofdbox_folio::ir::{Scene, Size};
+    use ofdbox_folio::render::RenderPlan;
+    use std::sync::Arc;
+
+    #[test]
+    fn renders_a_plan_without_opening_a_document() {
+        let scene = Scene {
+            size: Size::new(10.0, 10.0),
+            ..Scene::default()
+        };
+        let plan = Arc::new(RenderPlan::from_scene(&scene));
+        let mut service = PagePreviewService::new().expect("preview service");
+        service
+            .request(
+                PreviewRequest {
+                    page: 0,
+                    width: 8,
+                    height: 8,
+                    dpi: 96.0,
+                    origin_px: (0.0, 0.0),
+                    priority: PreviewPriority::High,
+                    generation: 7,
+                },
+                plan,
+            )
+            .expect("request");
+        for _ in 0..200 {
+            if let Some(PreviewEvent::Frame {
+                generation,
+                width,
+                height,
+                ..
+            }) = service.poll()
+            {
+                assert_eq!(generation, 7);
+                assert_eq!((width, height), (8, 8));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("preview frame did not arrive");
+    }
+}
