@@ -48,14 +48,19 @@ mod imp {
 
     use super::{CompactLevel, Job, job_id};
 
-    /// Maximum tiles rendered by one batch step.
-    const BATCH_TILES: usize = 32;
-
     /// Maximum blob URLs kept (each PNG is tens of KB; old positions are re-rasterized).
     ///
     /// Must cover one screen of visible tiles: at high zoom an A4 page can need 100+ tiles,
     /// and a smaller cap causes rasterize -> evict -> rasterize loops that freeze the main thread.
     const MAX_BLOB_TILES: usize = 256;
+
+    /// Wall-clock budget for one `step` call.
+    ///
+    /// The wasm rasterizer needs roughly 13-15 ms per 512 px tile (SIMD128), so the step
+    /// renders tiles one at a time and stops once the frame budget is spent; the remaining
+    /// tiles continue on the next animation frame. This keeps the main thread responsive
+    /// while a viewport fills instead of blocking it for 100+ ms on a batch.
+    const STEP_BUDGET_MS: f64 = 12.0;
 
     /// Maximum full-page blobs kept (full-page rendering is much faster at low zoom).
     const MAX_BLOB_PAGES: usize = 6;
@@ -301,10 +306,11 @@ mod imp {
         });
     }
 
-    /// Rasterize one task; returns whether a new blob was produced (the caller repaints on true).
+    /// Rasterize wanted tasks until the frame budget is spent.
     ///
-    /// A popped task is checked against the current plan first: many go stale while scrolling,
-    /// so they are dropped instead of rasterized for nothing.
+    /// Returns whether a new blob was produced (the caller repaints on true). A popped task
+    /// is checked against the current plan first: many go stale while scrolling, so they are
+    /// dropped instead of rasterized for nothing.
     pub fn step(generation: u64) -> bool {
         STORE.with(|slot| {
             let mut slot = slot.borrow_mut();
@@ -314,25 +320,28 @@ mod imp {
             if store.generation != generation {
                 return false;
             }
-            let limit = store.queue.len();
-            let mut scanned = 0usize;
-            while scanned <= limit {
-                let Some(job) = store.queue.pop() else {
-                    return false;
+            let started = js_sys::Date::now();
+            let mut produced = false;
+            loop {
+                // Pop the next task that is still wanted and not cached.
+                let job = loop {
+                    let Some(job) = store.queue.pop() else {
+                        return produced;
+                    };
+                    let id = job_id(&job);
+                    store.queued.remove(&id);
+                    if !store.wanted.contains(&id) || store.cached(&job) {
+                        continue;
+                    }
+                    break job;
                 };
-                scanned += 1;
-                let id = job_id(&job);
-                store.queued.remove(&id);
-                // Stale task: the viewport no longer needs it.
-                if !store.wanted.contains(&id) {
-                    continue;
+                if store.render(job) {
+                    produced = true;
                 }
-                if store.cached(&job) {
-                    continue;
+                if js_sys::Date::now() - started >= STEP_BUDGET_MS {
+                    return produced;
                 }
-                return store.render_with_batch(job);
             }
-            false
         })
     }
 
@@ -345,45 +354,6 @@ mod imp {
                     .pages
                     .contains_key(&page_id(*page as usize, (*dpi).min(PAGE_IMAGE_DPI_CAP))),
             }
-        }
-
-        /// Rasterize a task; tile jobs batch the other wanted tiles of the same page/DPI.
-        fn render_with_batch(&mut self, job: Job) -> bool {
-            let Job::Tile(key) = job else {
-                return self.render(job);
-            };
-            let mut keys = vec![key];
-            while keys.len() < BATCH_TILES {
-                let next = match self.queue.last() {
-                    Some(Job::Tile(next)) => *next,
-                    _ => break,
-                };
-                if next.page != key.page || next.dpi != key.dpi {
-                    break;
-                }
-                let id = job_id(&Job::Tile(next));
-                if !self.wanted.contains(&id) || self.urls.contains_key(&key_of(&next)) {
-                    self.queue.pop();
-                    self.queued.remove(&id);
-                    continue;
-                }
-                self.queue.pop();
-                self.queued.remove(&id);
-                keys.push(next);
-            }
-            let Ok(batch) = self.source.tile_png_batch(&keys, self.generation) else {
-                return false;
-            };
-            for (tile_key, png) in batch {
-                let Some(url) = blob_url(&png) else {
-                    continue;
-                };
-                let id = key_of(&tile_key);
-                self.urls.insert(id.clone(), url);
-                self.order.push_back(id);
-            }
-            self.evict_tiles();
-            true
         }
 
         /// Rasterize one task and store it in the cache.

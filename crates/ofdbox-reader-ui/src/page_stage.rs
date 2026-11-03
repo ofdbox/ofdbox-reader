@@ -596,8 +596,8 @@ pub fn PageStage(props: PageStageProps) -> Element {
             tile_pass_key.set(key);
             tile_passes.set(0);
         }
-        // Hand only the current visible plan to the queue; `step` rasterizes one job at a time
-        // and drops jobs that went stale while scrolling.
+        // Hand only the current visible plan to the queue; `step` rasterizes wanted jobs
+        // within a per-frame budget and drops jobs that went stale while scrolling.
         let jobs = plan_web_jobs(&ctx, &boxes);
         crate::web_tiles::set_plan(jobs, ctx.generation);
         if crate::web_tiles::step(ctx.generation) {
