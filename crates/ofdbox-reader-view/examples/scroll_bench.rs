@@ -1,4 +1,4 @@
-//! Benchmark: multi-page scroll and prefetch with the reader's plan pipeline.
+﻿//! Benchmark: multi-page scroll and prefetch with the reader's plan pipeline.
 //!
 //! Opens a document once through [`ViewCore`] (one `ReaderSession`, one parsed
 //! `Document`), then walks pages in reading order. For every page it renders the
@@ -73,8 +73,19 @@ fn main() {
     )
     .expect("preview service");
     println!(
-        "decoded-image budget: limit {:.1} MiB, shared by every reader renderer\n",
+        "decoded-image budget: limit {:.1} MiB, shared by every reader renderer",
         budget.limit() as f64 / (1024.0 * 1024.0)
+    );
+    // With prefetch the next page is read while the current page is shown (the desktop
+    // worker's idle prefetcher); `--cold` builds the plan right before rendering instead.
+    let cold = std::env::args().any(|value| value == "--cold");
+    println!(
+        "page parse: {}\n",
+        if cold {
+            "on the scroll path (cold, no prefetch)"
+        } else {
+            "hidden by prefetch (warm)"
+        }
     );
 
     println!(
@@ -82,9 +93,15 @@ fn main() {
         "page", "tiles", "render ms", "first tile ms", "prefetch ms", "used MiB"
     );
 
-    let plan_started = Instant::now();
-    let mut current_plan = core.page_plan(first_page).expect("page plan");
-    let initial_parse = plan_started.elapsed();
+    let mut initial_parse = Duration::ZERO;
+    let mut current_plan = if cold {
+        None
+    } else {
+        let plan_started = Instant::now();
+        let plan = core.page_plan(first_page).expect("page plan");
+        initial_parse = plan_started.elapsed();
+        Some(plan)
+    };
     let mut total_render = Duration::ZERO;
     let mut total_prefetch = Duration::ZERO;
     let mut total_tiles = 0usize;
@@ -111,6 +128,10 @@ fn main() {
 
         let generation = page as u64 + 1;
         let render_started = Instant::now();
+        if current_plan.is_none() {
+            current_plan = Some(core.page_plan(page).expect("page plan"));
+        }
+        let plan = Arc::clone(current_plan.as_ref().expect("current page plan"));
         let mut pending = 0usize;
         for (col, row, (width, height)) in &tiles {
             let target =
@@ -126,7 +147,7 @@ fn main() {
                         priority: PreviewPriority::High,
                         generation,
                     },
-                    Arc::clone(&current_plan),
+                    Arc::clone(&plan),
                     Arc::new(target),
                 )
                 .expect("queue tile");
@@ -155,9 +176,11 @@ fn main() {
         total_tiles += tiles.len();
 
         let mut prefetch = Duration::ZERO;
-        if page < last_page {
+        if cold {
+            current_plan = None;
+        } else if page < last_page {
             let prefetch_started = Instant::now();
-            current_plan = core.page_plan(page + 1).expect("next page plan");
+            current_plan = Some(core.page_plan(page + 1).expect("next page plan"));
             prefetch = prefetch_started.elapsed();
             total_prefetch += prefetch;
         }

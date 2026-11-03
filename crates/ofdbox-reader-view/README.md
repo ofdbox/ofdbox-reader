@@ -62,13 +62,23 @@ Plan pipeline and shared image budget (native):
   decoded images to `shared_image_budget()` (a process-wide `CacheBudget`,
   256 MiB by default), so previews, viewport tiles and the CPU fallback stay
   within one decoded-image limit.
+- `ViewCore::prefetch(page)` warms the page parse, compaction and plan caches;
+  `ViewCore::has_page_plan(page)` tells whether rendering a page still needs a
+  parse. Page parsing dominates first-visit latency (5–200 ms for OFD/PDF pages,
+  while compaction and plan building take about 1–2 ms) and must run on the
+  session thread, so the desktop worker prefetches one page per idle slice
+  (`PREFETCH_RADIUS = 2`, ahead first, after 250 ms without input) to hide the
+  parse behind reading time.
 - `examples/scroll_bench.rs` scrolls pages through the plan pipeline and prints
   per-page render/first-tile/prefetch timings, the decoded-image memory curve and
-  folio's parse counters (one document open, one parse per page):
+  folio's parse counters (one document open, one parse per page). Pass `--cold`
+  to build plans on the scroll path for comparison; on a 10-page image PDF the
+  prefetched run is ~3.4× cheaper per page (first tile drops from 8–186 ms to
+  1–12 ms):
 
 ```text
 cargo run -q -p ofdbox-reader-view --features "wgpu27,render-service" --release \
-  --example scroll_bench -- <document> [first-page] [page-count] [dpi] [viewport-w] [viewport-h]
+  --example scroll_bench -- <document> [first-page] [page-count] [dpi] [viewport-w] [viewport-h] [--cold]
 ```
 
 Custom protocol (desktop):
