@@ -13,22 +13,28 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ofdbox_folio::render::{RenderPlan, WgpuBackend, WgpuContext, WgpuTarget};
-use ofdbox_folio::service::{
-    PipelineEvent, PipelineOptions, PipelinePriority, PipelineRequest, PipelineService,
-    RenderBackend, SystemFontsFactory,
-};
+use ofdbox_reader_view::{PagePreviewService, PreviewEvent, PreviewPriority, TileRequest};
 use ofdbox_reader_view::{TILE_PX, ViewCore, page_device_size, tile_range, tile_size};
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let path = args.next().expect("usage: <document> [page] [dpi] [w] [h]");
-    let page = args.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+    let page = args
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
     let dpi = args
         .next()
         .and_then(|value| value.parse::<f64>().ok())
         .unwrap_or(144.0);
-    let viewport_width = args.next().and_then(|value| value.parse().ok()).unwrap_or(1200.0);
-    let viewport_height = args.next().and_then(|value| value.parse().ok()).unwrap_or(860.0);
+    let viewport_width = args
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1200.0);
+    let viewport_height = args
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(860.0);
 
     let bytes = std::fs::read(&path).expect("read document");
     let mut core = ViewCore::new();
@@ -151,46 +157,36 @@ fn main() {
         prepared_warm.as_secs_f64() * 1000.0 / count as f64,
     );
 
-    // ---- pipeline path -----------------------------------------------------
-    // Raw PipelineService so the benchmark can see Page/Started/Target latencies.
-    let opened = Instant::now();
-    let mut pipeline = PipelineService::open_path_with_shared_context(
-        &path,
-        Arc::new(SystemFontsFactory),
-        RenderBackend::Wgpu,
-        Arc::clone(&context),
-    )
-    .expect("open pipeline service");
-    let open_time = opened.elapsed();
-
-    // warm-up: parse the page snapshot and prime all per-tile caches
+    // ---- plan scheduler path -------------------------------------------------
+    let mut preview =
+        PagePreviewService::new_with_shared_context(Arc::clone(&context)).expect("preview service");
     let cold = std::env::args().any(|value| value == "--cold");
     if !cold {
-        let mut warm_ids = Vec::new();
+        let mut warm = 0usize;
         for (col, row, (width, height)) in &tiles {
             let target =
                 WgpuTarget::from_pixels(&context, *width, *height, dpi).expect("warm target");
-            let id = pipeline
-                .request_to_target(
-                    PipelineRequest {
+            preview
+                .request_tile(
+                    TileRequest {
                         page,
                         width: *width,
                         height: *height,
                         dpi,
                         origin_px: ((*col * TILE_PX) as f64, (*row * TILE_PX) as f64),
+                        priority: PreviewPriority::High,
+                        generation: 1,
                     },
+                    Arc::clone(&plan),
                     Arc::new(target),
-                    PipelineOptions::default(),
                 )
                 .expect("queue warm tile");
-            warm_ids.push(id);
         }
         let deadline = Instant::now() + Duration::from_secs(30);
-        let mut done = 0usize;
-        while done < warm_ids.len() && Instant::now() < deadline {
-            match pipeline.try_recv() {
-                Some(PipelineEvent::Target { .. }) => done += 1,
-                Some(PipelineEvent::Error { .. }) => done += 1,
+        while warm < count && Instant::now() < deadline {
+            match preview.poll() {
+                Some(PreviewEvent::Target { .. }) => warm += 1,
+                Some(PreviewEvent::Error { .. }) => warm += 1,
                 _ => std::hint::spin_loop(),
             }
         }
@@ -201,93 +197,55 @@ fn main() {
     for (col, row, (width, height)) in &tiles {
         let target =
             WgpuTarget::from_pixels(&context, *width, *height, dpi).expect("pipeline target");
-        let id = pipeline
-            .request_to_target(
-                PipelineRequest {
+        let id = preview
+            .request_tile(
+                TileRequest {
                     page,
                     width: *width,
                     height: *height,
                     dpi,
                     origin_px: ((*col * TILE_PX) as f64, (*row * TILE_PX) as f64),
-                },
-                Arc::new(target),
-                PipelineOptions {
-                    priority: PipelinePriority::High,
+                    priority: PreviewPriority::High,
                     generation: 1,
                 },
+                Arc::clone(&plan),
+                Arc::new(target),
             )
             .expect("queue tile");
         requests.push(id);
     }
     let queue_time = queue_started.elapsed();
 
-    let mut page_at = std::collections::HashMap::new();
-    let mut started_at = std::collections::HashMap::new();
     let mut target_at = std::collections::HashMap::new();
     let mut errors = 0usize;
     let deadline = Instant::now() + Duration::from_secs(20);
     while target_at.len() + errors < count && Instant::now() < deadline {
-        match pipeline.try_recv() {
-            Some(PipelineEvent::Page { request, .. }) => {
-                page_at.entry(request).or_insert_with(|| queue_started.elapsed());
-            }
-            Some(PipelineEvent::Started { request, .. }) => {
-                started_at
-                    .entry(request)
-                    .or_insert_with(|| queue_started.elapsed());
-            }
-            Some(PipelineEvent::Target { request, .. }) => {
+        match preview.poll() {
+            Some(PreviewEvent::Target { request, .. }) => {
                 target_at
                     .entry(request)
                     .or_insert_with(|| queue_started.elapsed());
             }
-            Some(PipelineEvent::Error { message, .. }) => {
+            Some(PreviewEvent::Error { message, .. }) => {
                 errors += 1;
                 eprintln!("pipeline tile failed: {message}");
             }
-            Some(PipelineEvent::Frame { .. }) => {}
+            Some(_) => {}
             None => std::hint::spin_loop(),
         }
     }
     let wait_time = queue_started.elapsed();
-
-    let average = |values: &mut Vec<f64>| {
-        if values.is_empty() {
-            f64::NAN
-        } else {
-            values.iter().sum::<f64>() / values.len() as f64
-        }
-    };
-    let mut page_ms = Vec::new();
-    let mut started_ms = Vec::new();
-    let mut render_ms = Vec::new();
-    let mut done_ms = Vec::new();
-    for id in &requests {
-        if let Some(page) = page_at.get(id) {
-            page_ms.push(page.as_secs_f64() * 1000.0);
-            if let Some(started) = started_at.get(id) {
-                started_ms.push((*started - *page).as_secs_f64() * 1000.0);
-                if let Some(target) = target_at.get(id) {
-                    render_ms.push((*target - *started).as_secs_f64() * 1000.0);
-                    done_ms.push(target.as_secs_f64() * 1000.0);
-                }
-            }
-        }
-    }
+    let mut done_ms = target_at
+        .values()
+        .map(|value| value.as_secs_f64() * 1000.0)
+        .collect::<Vec<_>>();
+    done_ms.sort_by(f64::total_cmp);
     println!(
-        "pipeline: open {:.2} ms, queue {:.2} ms, first tile {:.2} ms, all {:.2} ms ({} ok, {} failed)",
-        open_time.as_secs_f64() * 1000.0,
+        "plan   : queue {:.2} ms, first tile {:.2} ms, all {:.2} ms ({} ok, {} failed)",
         queue_time.as_secs_f64() * 1000.0,
         done_ms.first().copied().unwrap_or(f64::NAN),
         wait_time.as_secs_f64() * 1000.0,
         target_at.len(),
         errors,
-    );
-    println!(
-        "phases : request->snapshot {:.2} ms, snapshot->render-start {:.2} ms, render {:.2} ms, done spread {:.2} ms",
-        average(&mut page_ms),
-        average(&mut started_ms),
-        average(&mut render_ms),
-        done_ms.last().copied().unwrap_or(0.0) - done_ms.first().copied().unwrap_or(0.0),
     );
 }
