@@ -26,6 +26,8 @@ compile_error!(
 );
 #[cfg(all(feature = "render-service", not(target_arch = "wasm32")))]
 pub mod pipeline;
+#[cfg(all(feature = "render-service", not(target_arch = "wasm32")))]
+mod plan_scheduler;
 pub mod raster;
 pub mod tiles;
 

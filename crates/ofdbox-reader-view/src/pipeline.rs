@@ -1,29 +1,20 @@
-//! Asynchronous whole-page previews through folio's render pipeline service.
+//! Asynchronous previews from plans produced by the document session.
 //!
 //! [`ViewCore`](crate::ViewCore) owns the interactive session and its tiled rendering.
-//! This module adds a second, asynchronous path for *whole-page* images: low-resolution
-//! placeholders while tiles render, and cheap prefetch. Rendering happens on folio's
-//! pipeline worker with priorities and generation cancellation; frames arrive as
-//! straight-alpha RGBA and are uploaded to a texture by the UI.
-//!
-//! The pipeline service currently renders the region starting at the page origin
-//! (`RenderRegion::new((0.0, 0.0), dpi)`), so a request must describe the whole page:
-//! `width`/`height` are the page size in device pixels at `dpi`.
+//! This module adds an asynchronous path for whole-page images and viewport tiles:
+//! low-resolution placeholders while tiles render, and cheap prefetch. It never opens
+//! a document; callers pass the `Arc<RenderPlan>` produced by `ViewCore`'s session.
 
 use std::collections::HashMap;
-use std::path::Path;
-
-use ofdbox_folio::service::{
-    PipelineEvent, PipelineFitRequest, PipelineOptions, PipelinePriority, PipelineRequest,
-    PipelineService, SystemFontsFactory,
-};
-
-#[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
 use std::sync::Arc;
+
+use ofdbox_folio::render::RenderPlan;
+use ofdbox_folio::service::RenderEvent;
+
+use crate::plan_scheduler::PlanScheduler;
+
 #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
 use ofdbox_folio::render::WgpuTarget;
-#[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
-use ofdbox_folio::service::RenderBackend;
 
 /// Priority of a preview request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,16 +26,6 @@ pub enum PreviewPriority {
     Normal,
     /// The page the user is looking at.
     High,
-}
-
-impl From<PreviewPriority> for PipelinePriority {
-    fn from(value: PreviewPriority) -> Self {
-        match value {
-            PreviewPriority::Low => PipelinePriority::Low,
-            PreviewPriority::Normal => PipelinePriority::Normal,
-            PreviewPriority::High => PipelinePriority::High,
-        }
-    }
 }
 
 /// A whole-page preview request.
@@ -105,7 +86,7 @@ pub struct TileRequest {
 pub enum PreviewError {
     /// The pipeline queue is full (admission control, not a blocking queue).
     QueueFull,
-    /// The service failed to open the document or initialize its backend.
+    /// The render service failed to initialize or process a request.
     Service(String),
 }
 
@@ -173,41 +154,26 @@ pub enum PreviewEvent {
 
 /// Asynchronous whole-page preview renderer.
 pub struct PagePreviewService {
-    pipeline: PipelineService,
+    scheduler: PlanScheduler,
     pages: HashMap<u64, usize>,
 }
 
 impl PagePreviewService {
-    /// Opens a document and renders previews on the CPU backend.
-    ///
-    /// This is the fallback used when no shared wgpu context is available.
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, PreviewError> {
-        let pipeline = PipelineService::open_path_with_backend(path, RenderBackend::Cpu)
-            .map_err(|error| PreviewError::Service(error.to_string()))?;
+    /// Creates a preview service using the CPU renderer.
+    pub fn new() -> Result<Self, PreviewError> {
         Ok(Self {
-            pipeline,
+            scheduler: PlanScheduler::new()?,
             pages: HashMap::new(),
         })
     }
 
-    /// Opens a document and renders previews on an existing wgpu context.
-    ///
-    /// The caller passes the device/queue already used by the UI framework (for iced via
-    /// `WgpuContext::from_device_queue`), so the pipeline never creates a second GPU device.
+    /// Creates a preview service on an existing wgpu context.
     #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
-    pub fn open_with_shared_context(
-        path: impl AsRef<Path>,
+    pub fn new_with_shared_context(
         context: Arc<ofdbox_folio::render::WgpuContext>,
     ) -> Result<Self, PreviewError> {
-        let pipeline = PipelineService::open_path_with_shared_context(
-            path,
-            Arc::new(SystemFontsFactory),
-            RenderBackend::Wgpu,
-            context,
-        )
-        .map_err(|error| PreviewError::Service(error.to_string()))?;
         Ok(Self {
-            pipeline,
+            scheduler: PlanScheduler::new_with_shared_context(context)?,
             pages: HashMap::new(),
         })
     }
@@ -217,25 +183,19 @@ impl PagePreviewService {
     pub fn request_to_target(
         &mut self,
         request: PreviewRequest,
+        plan: Arc<RenderPlan>,
         target: Arc<WgpuTarget>,
     ) -> Result<u64, PreviewError> {
-        let id = self
-            .pipeline
-            .request_to_target(
-                PipelineRequest {
-                    page: request.page,
-                    width: request.width,
-                    height: request.height,
-                    dpi: request.dpi,
-                    origin_px: request.origin_px,
-                },
-                target,
-                PipelineOptions {
-                    priority: request.priority.into(),
-                    generation: request.generation,
-                },
-            )
-            .map_err(map_queue_error)?;
+        let id = self.scheduler.request_target(
+            plan,
+            request.width,
+            request.height,
+            request.dpi,
+            request.origin_px,
+            request.priority,
+            request.generation,
+            target,
+        )?;
         self.pages.insert(id, request.page);
         Ok(id)
     }
@@ -245,99 +205,83 @@ impl PagePreviewService {
     pub fn request_tile(
         &mut self,
         request: TileRequest,
+        plan: Arc<RenderPlan>,
         target: Arc<WgpuTarget>,
     ) -> Result<u64, PreviewError> {
-        let id = self
-            .pipeline
-            .request_to_target(
-                PipelineRequest {
-                    page: request.page,
-                    width: request.width,
-                    height: request.height,
-                    dpi: request.dpi,
-                    origin_px: request.origin_px,
-                },
-                target,
-                PipelineOptions {
-                    priority: request.priority.into(),
-                    generation: request.generation,
-                },
-            )
-            .map_err(map_queue_error)?;
+        let id = self.scheduler.request_target(
+            plan,
+            request.width,
+            request.height,
+            request.dpi,
+            request.origin_px,
+            request.priority,
+            request.generation,
+            target,
+        )?;
         self.pages.insert(id, request.page);
         Ok(id)
     }
 
     /// Queues a fit-to-target preview into an existing texture (no readback).
-    ///
-    /// folio scales the page to fit the target and centers it; the resulting
-    /// [`PreviewEvent::Target`] reports the page origin and DPI inside the target.
     #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
     pub fn request_fit_to_target(
         &mut self,
         request: PreviewFitRequest,
+        plan: Arc<RenderPlan>,
         target: Arc<WgpuTarget>,
     ) -> Result<u64, PreviewError> {
-        let id = self
-            .pipeline
-            .request_fit_to_target(
-                PipelineFitRequest {
-                    page: request.page,
-                    width: request.width,
-                    height: request.height,
-                },
-                target,
-                PipelineOptions {
-                    priority: request.priority.into(),
-                    generation: request.generation,
-                },
-            )
-            .map_err(map_queue_error)?;
+        let id = self.scheduler.request_fit_target(
+            plan,
+            request.width,
+            request.height,
+            request.priority,
+            request.generation,
+            target,
+        )?;
         self.pages.insert(id, request.page);
         Ok(id)
     }
 
-    /// Queues a preview request.
-    pub fn request(&mut self, request: PreviewRequest) -> Result<u64, PreviewError> {
-        let id = self
-            .pipeline
-            .request_with_options(
-                PipelineRequest {
-                    page: request.page,
-                    width: request.width,
-                    height: request.height,
-                    dpi: request.dpi,
-                    origin_px: request.origin_px,
-                },
-                PipelineOptions {
-                    priority: request.priority.into(),
-                    generation: request.generation,
-                },
-            )
-            .map_err(map_queue_error)?;
+    /// Queues a preview request rendered to RGBA.
+    pub fn request(
+        &mut self,
+        request: PreviewRequest,
+        plan: Arc<RenderPlan>,
+    ) -> Result<u64, PreviewError> {
+        let id = self.scheduler.request(
+            plan,
+            request.width,
+            request.height,
+            request.dpi,
+            request.origin_px,
+            request.priority,
+            request.generation,
+        )?;
         self.pages.insert(id, request.page);
         Ok(id)
     }
 
     /// Cancels every queued request whose generation is lower than `generation`.
     pub fn cancel_before(&mut self, generation: u64) {
-        self.pipeline.cancel_before(generation);
-        self.pages.retain(|_, _| true);
+        self.scheduler.cancel_before(generation);
     }
 
     /// Pops the next ready preview event without blocking.
     pub fn poll(&mut self) -> Option<PreviewEvent> {
         loop {
-            match self.pipeline.try_recv()? {
+            let planned = self.scheduler.try_recv()?;
+            let generation = planned.generation;
+            match planned.event {
+                RenderEvent::Started { .. } => continue,
                 #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
-                PipelineEvent::Target {
+                RenderEvent::Target {
                     request,
-                    generation,
                     width,
                     height,
                     origin_px,
                     dpi,
                     target,
+                    ..
                 } => {
                     let page = self.pages.remove(&request).unwrap_or(0);
                     return Some(PreviewEvent::Target {
@@ -351,9 +295,8 @@ impl PagePreviewService {
                         target,
                     });
                 }
-                PipelineEvent::Frame {
+                RenderEvent::Frame {
                     request,
-                    generation,
                     width,
                     height,
                     rgba,
@@ -369,11 +312,8 @@ impl PagePreviewService {
                         rgba,
                     });
                 }
-                PipelineEvent::Error {
-                    request,
-                    generation,
-                    message,
-                    ..
+                RenderEvent::Error {
+                    request, message, ..
                 } => {
                     let page = self.pages.remove(&request).unwrap_or(0);
                     return Some(PreviewEvent::Error {
@@ -383,18 +323,7 @@ impl PagePreviewService {
                         message,
                     });
                 }
-                // Page snapshots and "started" notifications are not interesting here.
-                _ => continue,
             }
         }
-    }
-}
-
-fn map_queue_error(error: ofdbox_folio::Error) -> PreviewError {
-    match &error {
-        ofdbox_folio::Error::Service(message) if message.contains("queue is full") => {
-            PreviewError::QueueFull
-        }
-        other => PreviewError::Service(other.to_string()),
     }
 }

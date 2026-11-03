@@ -28,6 +28,9 @@ use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderPlan};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery};
 use thiserror::Error;
 
+/// Injected font bytes and optional fallback.
+type InjectedFonts = (Vec<(String, Arc<[u8]>)>, Option<Arc<[u8]>>);
+
 /// Reader error.
 #[derive(Debug, Error)]
 pub enum ReaderError {
@@ -397,7 +400,7 @@ impl ReaderDocument {
     fn open_with_fonts(
         bytes: Vec<u8>,
         password: Option<&str>,
-        fonts: Option<(Vec<(String, Arc<[u8]>)>, Option<Arc<[u8]>>)>,
+        fonts: Option<InjectedFonts>,
     ) -> Result<Self, ReaderError> {
         let provider = SharedFontProvider::new();
         if let Some((fonts, fallback)) = fonts {

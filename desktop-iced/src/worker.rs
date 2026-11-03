@@ -155,7 +155,6 @@ pub fn spawn(
         .name("ofdbox-document".to_owned())
         .spawn(move || {
             let mut core: Option<ViewCore> = None;
-            let mut doc_path: Option<PathBuf> = None;
             let mut preview: Option<PagePreviewService> = None;
             let mut preview_uses_targets = false;
             let mut preview_context: Option<Arc<WgpuContext>> = None;
@@ -190,7 +189,6 @@ pub fn spawn(
                                     let page_sizes = candidate.page_sizes().to_vec();
                                     let missing_fonts = candidate.session().has_missing_fonts();
                                     core = Some(candidate);
-                                    doc_path = Some(path.clone());
                                     preview = None;
                                     preview_uses_targets = false;
                                     preview_context = None;
@@ -432,21 +430,15 @@ pub fn spawn(
                         }
                         WorkerCommand::RequestPreview(request) => {
                             if preview.is_none() {
-                                let Some(path) = doc_path.clone() else {
-                                    continue;
-                                };
                                 // Reuse iced's wgpu device when the page pipeline has published
                                 // it; otherwise (or when forced) render on the CPU backend.
                                 let opened = if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
                                     log::info!("preview: CPU backend (forced)");
-                                    PagePreviewService::open(&path)
+                                    PagePreviewService::new()
                                 } else {
                                     match crate::page_view::shared_wgpu_context() {
                                         Some(context) => {
-                                            match PagePreviewService::open_with_shared_context(
-                                                &path,
-                                                Arc::clone(&context),
-                                            ) {
+                                            match PagePreviewService::new_with_shared_context(Arc::clone(&context)) {
                                                 Ok(service) => {
                                                     log::info!(
                                                         "preview: rendering on iced's shared wgpu device (zero-copy targets)"
@@ -462,7 +454,7 @@ pub fn spawn(
                                                     );
                                                     preview_uses_targets = false;
                                                     preview_context = None;
-                                                    PagePreviewService::open(&path)
+                                                    PagePreviewService::new()
                                                 }
                                             }
                                         }
@@ -472,7 +464,7 @@ pub fn spawn(
                                             );
                                             preview_uses_targets = false;
                                             preview_context = None;
-                                            PagePreviewService::open(&path)
+                                            PagePreviewService::new()
                                         }
                                     }
                                 };
@@ -488,6 +480,16 @@ pub fn spawn(
                                 }
                             }
                             let Some(service) = preview.as_mut() else {
+                                continue;
+                            };
+                            let Some(plan) = core
+                                .as_mut()
+                                .and_then(|core| core.session_mut().page_plan(request.page).ok())
+                            else {
+                                let _ = events.unbounded_send(WorkerEvent::PreviewError {
+                                    request: 0,
+                                    message: "page plan unavailable".to_owned(),
+                                });
                                 continue;
                             };
                             let target = if preview_uses_targets {
@@ -516,7 +518,7 @@ pub fn spawn(
                                 None
                             };
                             let result = match target {
-                                Some(target) => service.request_fit_to_target(request, target),
+                                Some(target) => service.request_fit_to_target(request, plan, target),
                                 None => {
                                     // CPU/RGBA fallback: render the page at the DPI that fills
                                     // the target with no margins.
@@ -537,7 +539,7 @@ pub fn spawn(
                                         origin_px: (0.0, 0.0),
                                         priority: request.priority,
                                         generation: request.generation,
-                                    })
+                                    }, plan)
                                 }
                             };
                             match result {
@@ -555,9 +557,6 @@ pub fn spawn(
                         }
                         WorkerCommand::RequestTile(request, key) => {
                             if preview.is_none() {
-                                let Some(path) = doc_path.clone() else {
-                                    continue;
-                                };
                                 if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
                                     let _ = events.unbounded_send(WorkerEvent::TileFailed {
                                         key,
@@ -573,10 +572,7 @@ pub fn spawn(
                                     });
                                     continue;
                                 };
-                                match PagePreviewService::open_with_shared_context(
-                                    &path,
-                                    Arc::clone(&context),
-                                ) {
+                                match PagePreviewService::new_with_shared_context(Arc::clone(&context)) {
                                     Ok(service) => {
                                         preview = Some(service);
                                         preview_uses_targets = true;
@@ -592,6 +588,16 @@ pub fn spawn(
                                 }
                             }
                             let Some(service) = preview.as_mut() else {
+                                continue;
+                            };
+                            let Some(plan) = core
+                                .as_mut()
+                                .and_then(|core| core.session_mut().page_plan(request.page).ok())
+                            else {
+                                let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                    key,
+                                    message: "page plan unavailable".to_owned(),
+                                });
                                 continue;
                             };
                             let Some(context) = preview_context.clone() else {
@@ -617,7 +623,7 @@ pub fn spawn(
                                     continue;
                                 }
                             };
-                            match service.request_tile(request, target) {
+                            match service.request_tile(request, plan, target) {
                                 Ok(id) => {
                                     tile_keys.insert(id, key);
                                 }

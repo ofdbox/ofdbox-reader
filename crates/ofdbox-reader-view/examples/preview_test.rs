@@ -2,17 +2,38 @@
 
 use std::time::{Duration, Instant};
 
-use ofdbox_reader_view::{PagePreviewService, PreviewEvent, PreviewPriority, PreviewRequest};
+use ofdbox_reader_view::{
+    PagePreviewService, PreviewEvent, PreviewPriority, PreviewRequest, ViewCore,
+};
 
 fn main() {
     let Some(path) = std::env::args().nth(1) else {
         eprintln!("usage: preview_test <document>");
         return;
     };
-    let mut service = match PagePreviewService::open(&path) {
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            println!("read failed: {error}");
+            return;
+        }
+    };
+    let mut core = ViewCore::new();
+    if let Err(error) = core.open_bytes(bytes) {
+        println!("open failed: {error}");
+        return;
+    }
+    let plan = match core.session_mut().page_plan(0) {
+        Ok(plan) => plan,
+        Err(error) => {
+            println!("page plan failed: {error}");
+            return;
+        }
+    };
+    let mut service = match PagePreviewService::new() {
         Ok(service) => service,
         Err(error) => {
-            println!("open failed: {error}");
+            println!("preview service failed: {error}");
             return;
         }
     };
@@ -25,7 +46,7 @@ fn main() {
         priority: PreviewPriority::High,
         generation: 1,
     };
-    match service.request(request) {
+    match service.request(request, plan) {
         Ok(id) => println!("queued request {id}"),
         Err(error) => {
             println!("request failed: {error}");
@@ -58,9 +79,7 @@ fn main() {
                 height,
                 ..
             }) => {
-                println!(
-                    "target request {request} gen {generation} page {page} {width}x{height}"
-                );
+                println!("target request {request} gen {generation} page {page} {width}x{height}");
                 return;
             }
             Some(PreviewEvent::Error {
