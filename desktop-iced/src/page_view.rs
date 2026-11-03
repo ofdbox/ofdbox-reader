@@ -17,7 +17,9 @@ use iced::widget::shader::{self, Viewport};
 use ofdbox_folio::ir::Scene;
 use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
 use ofdbox_reader_view::raster::wgpu::scene_supported_with;
-use ofdbox_reader_view::{CpuRasterizer, TILE_PX, TileKey, TilePlacement, TileView};
+use ofdbox_reader_view::{
+    CpuRasterizer, TILE_PX, TileKey, TilePlacement, TileView, shared_image_budget,
+};
 
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
 const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
@@ -347,6 +349,9 @@ pub struct PagePipeline {
     preview: Option<PreviewEntry>,
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
+    /// CPU fallback for tiles the wgpu backend cannot draw; kept across frames so its
+    /// font/image caches survive scrolling and it charges the shared image budget.
+    cpu_fallback: Option<CpuRasterizer>,
     tiles: HashMap<TileKey, TileEntry>,
     bytes: usize,
     frame: u64,
@@ -516,6 +521,7 @@ impl shader::Pipeline for PagePipeline {
             preview: None,
             context: Some(context),
             backend: None,
+            cpu_fallback: None,
             tiles: HashMap::new(),
             bytes: 0,
             frame: 0,
@@ -718,15 +724,17 @@ impl PagePipeline {
                                 depth_or_array_layers: 1,
                             },
                         );
-                        let view =
-                            texture.create_view(&wgpu::TextureViewDescriptor::default());
+                        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                         (view, PreviewKeepalive::Rgba(texture))
                     }
                     PreviewImage::Target { target, .. } => {
                         let view = target
                             .texture()
                             .create_view(&wgpu::TextureViewDescriptor::default());
-                        (view, PreviewKeepalive::Target(std::sync::Arc::clone(target)))
+                        (
+                            view,
+                            PreviewKeepalive::Target(std::sync::Arc::clone(target)),
+                        )
                     }
                 };
                 let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -850,15 +858,20 @@ impl PagePipeline {
         dpi: f64,
         origin: (f64, f64),
     ) -> bool {
-        let mut cpu = CpuRasterizer::new();
         let view = TileView {
             key,
             size_px: size,
             origin_px: origin,
             dpi,
         };
-        let Ok(image) = cpu.rasterize_scene(scene, &view) else {
-            return false;
+        let image = {
+            let cpu = self
+                .cpu_fallback
+                .get_or_insert_with(|| CpuRasterizer::with_shared_budget(shared_image_budget()));
+            let Ok(image) = cpu.rasterize_scene(scene, &view) else {
+                return false;
+            };
+            image
         };
 
         let texture = device.create_texture(&wgpu::TextureDescriptor {
