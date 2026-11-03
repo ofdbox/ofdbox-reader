@@ -1,4 +1,4 @@
-﻿//! Background document thread.
+//! Background document thread.
 //!
 //! `ViewCore` owns a `DocumentSource` that is not `Send`, so it cannot move across threads.
 //! This thread owns the `ViewCore`; the UI thread sends commands and receives plain,
@@ -159,13 +159,18 @@ pub fn spawn(
             let mut preview_uses_targets = false;
             let mut preview_context: Option<Arc<WgpuContext>> = None;
             let mut tile_keys: HashMap<u64, TileKey> = HashMap::new();
+            // Page whose plan the idle prefetcher warms next; updated by page requests.
+            let mut prefetch_focus: Option<usize> = None;
+            let mut last_activity = std::time::Instant::now();
             loop {
                 let command = match receiver.recv_timeout(std::time::Duration::from_millis(8)) {
                     Ok(command) => Some(command),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 };
+                let idle = command.is_none();
                 if let Some(command) = command {
+                    last_activity = std::time::Instant::now();
                     match command {
                         WorkerCommand::Open { path, password } => {
                             let bytes = match std::fs::read(&path) {
@@ -193,6 +198,7 @@ pub fn spawn(
                                     preview_uses_targets = false;
                                     preview_context = None;
                                     tile_keys.clear();
+                                    prefetch_focus = Some(0);
                                     let event = WorkerEvent::Opened {
                                         count,
                                         page_sizes,
@@ -220,6 +226,7 @@ pub fn spawn(
                             let Some(core) = core.as_mut() else {
                                 continue;
                             };
+                            prefetch_focus = Some(index);
                             let started = Instant::now();
                             match core.scene(index) {
                                 Ok(scene) => {
@@ -429,6 +436,7 @@ pub fn spawn(
                             let _ = events.unbounded_send(WorkerEvent::Invalidated);
                         }
                         WorkerCommand::RequestPreview(request) => {
+                            prefetch_focus = Some(request.page);
                             if preview.is_none() {
                                 // Reuse iced's wgpu device when the page pipeline has published
                                 // it; otherwise (or when forced) render on the CPU backend.
@@ -556,6 +564,7 @@ pub fn spawn(
                             }
                         }
                         WorkerCommand::RequestTile(request, key) => {
+                            prefetch_focus = Some(request.page);
                             if preview.is_none() {
                                 if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
                                     let _ = events.unbounded_send(WorkerEvent::TileFailed {
@@ -661,8 +670,11 @@ pub fn spawn(
                         }
                     }
                 }
+                let mut polled_any = false;
                 if let Some(service) = preview.as_mut() {
                     while let Some(event) = service.poll() {
+                        polled_any = true;
+                        last_activity = std::time::Instant::now();
                         let message = match event {
                             PreviewEvent::Frame {
                                 request,
@@ -726,8 +738,51 @@ pub fn spawn(
                         }
                     }
                 }
+                // Idle prefetch: page parsing dominates first-visit latency and must run on
+                // this thread, so hide it behind reading time. Only start after a short idle
+                // period and one page per idle slice, so scrolling commands are not queued
+                // behind a long chain of parses.
+                if idle
+                    && !polled_any
+                    && tile_keys.is_empty()
+                    && last_activity.elapsed() >= std::time::Duration::from_millis(250)
+                {
+                    if let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus) {
+                        if let Some(target) = next_prefetch_target(core, focus) {
+                            last_activity = std::time::Instant::now();
+                            let _ = core.prefetch(target);
+                        }
+                    }
+                }
             }
         })
         .expect("failed to spawn document thread");
     commands
+}
+
+/// Pages prefetched ahead of and behind the focus page.
+const PREFETCH_RADIUS: usize = 2;
+
+/// Picks the next page to prefetch: ahead first (reading direction), then behind.
+fn next_prefetch_target(core: &ViewCore, focus: usize) -> Option<usize> {
+    let count = core.page_count();
+    if count == 0 {
+        return None;
+    }
+    let focus = focus.min(count - 1);
+    for delta in 1..=PREFETCH_RADIUS {
+        if let Some(ahead) = focus.checked_add(delta).filter(|index| *index < count)
+            && !core.has_page_plan(ahead)
+        {
+            return Some(ahead);
+        }
+    }
+    for delta in 1..=PREFETCH_RADIUS {
+        if let Some(behind) = focus.checked_sub(delta)
+            && !core.has_page_plan(behind)
+        {
+            return Some(behind);
+        }
+    }
+    None
 }

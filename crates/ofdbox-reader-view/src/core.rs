@@ -552,6 +552,22 @@ impl ViewCore {
         Ok(plan)
     }
 
+    /// Prefetches the parse, compaction and plan of one page.
+    ///
+    /// Page parsing dominates first-visit latency (roughly 5-200 ms for OFD/PDF
+    /// pages) and has to run on the session thread because `Document` is
+    /// thread-confined; the compaction and `RenderPlan` build are cheap (about
+    /// 1-2 ms). Calling this while the reader is idle therefore hides the parse
+    /// behind the user's reading time, and a repeated call hits every cache.
+    pub fn prefetch(&mut self, index: usize) -> Result<Arc<RenderPlan>, ViewError> {
+        self.page_plan(index)
+    }
+
+    /// Whether a page plan is already cached, so rendering it needs no parse.
+    pub fn has_page_plan(&self, index: usize) -> bool {
+        u32::try_from(index).is_ok_and(|key| self.plans.contains_key(&key))
+    }
+
     /// Hit test in page millimeter coordinates.
     pub fn hit_test(
         &mut self,
