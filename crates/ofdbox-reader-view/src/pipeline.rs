@@ -81,6 +81,25 @@ pub struct PreviewFitRequest {
     pub generation: u64,
 }
 
+/// A tile request rendered into a caller-provided target (viewport tiles).
+#[derive(Clone, Copy, Debug)]
+pub struct TileRequest {
+    /// Page index.
+    pub page: usize,
+    /// Tile width in pixels.
+    pub width: u32,
+    /// Tile height in pixels.
+    pub height: u32,
+    /// Render DPI.
+    pub dpi: f64,
+    /// Tile origin in whole-page device pixels.
+    pub origin_px: (f64, f64),
+    /// Request priority.
+    pub priority: PreviewPriority,
+    /// Caller generation; older generations can be cancelled in bulk.
+    pub generation: u64,
+}
+
 /// Errors returned when queueing a preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreviewError {
@@ -198,6 +217,34 @@ impl PagePreviewService {
     pub fn request_to_target(
         &mut self,
         request: PreviewRequest,
+        target: Arc<WgpuTarget>,
+    ) -> Result<u64, PreviewError> {
+        let id = self
+            .pipeline
+            .request_to_target(
+                PipelineRequest {
+                    page: request.page,
+                    width: request.width,
+                    height: request.height,
+                    dpi: request.dpi,
+                    origin_px: request.origin_px,
+                },
+                target,
+                PipelineOptions {
+                    priority: request.priority.into(),
+                    generation: request.generation,
+                },
+            )
+            .map_err(map_queue_error)?;
+        self.pages.insert(id, request.page);
+        Ok(id)
+    }
+
+    /// Queues a viewport tile rendered into an existing texture (no readback).
+    #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    pub fn request_tile(
+        &mut self,
+        request: TileRequest,
         target: Arc<WgpuTarget>,
     ) -> Result<u64, PreviewError> {
         let id = self

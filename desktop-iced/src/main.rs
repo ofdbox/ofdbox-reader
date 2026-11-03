@@ -26,8 +26,8 @@ use iced::{Alignment, ContentFit, Element, Length, Size, Subscription, Task, The
 use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition};
 use ofdbox_reader_view::{
-    DisplayMode, OverlayKind, PageOverlay, PreviewFitRequest, PreviewPriority, TILE_PX,
-    clamp_zoom, zoom_for_mode,
+    DisplayMode, OverlayKind, PageOverlay, PreviewFitRequest, PreviewPriority, TILE_PX, TileKey,
+    TileRequest, clamp_zoom, zoom_for_mode,
 };
 
 use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, PreviewImage, RenderMode};
@@ -124,6 +124,11 @@ struct App {
     preview_generation: u64,
     preview_requested: Option<usize>,
     preview_only: bool,
+    pipeline_tiles: bool,
+    tile_targets: HashMap<TileKey, SharedTarget>,
+    tile_inflight: std::collections::HashSet<TileKey>,
+    tile_dpi: Option<u32>,
+    tile_generation: u64,
     pending_search: Option<String>,
     pending_settings: bool,
     pending_tab: Option<SidebarTab>,
@@ -242,6 +247,11 @@ impl App {
             preview_generation: 0,
             preview_requested: None,
             preview_only: false,
+            pipeline_tiles: false,
+            tile_targets: HashMap::new(),
+            tile_inflight: std::collections::HashSet::new(),
+            tile_dpi: None,
+            tile_generation: 0,
             pending_search: None,
             pending_settings: false,
             pending_tab: None,
@@ -272,6 +282,10 @@ impl App {
                 }
                 "--preview-only" => {
                     app.preview_only = true;
+                    index += 1;
+                }
+                "--pipeline-tiles" => {
+                    app.pipeline_tiles = true;
                     index += 1;
                 }
                 "--tab" => {
@@ -379,6 +393,8 @@ impl App {
         }
         self.layout = Some(computed.layout);
         self.page_mm = self.page_sizes.get(self.current).copied();
+
+        self.request_pipeline_tiles();
 
         if !self.previews.contains_key(&self.current)
             && self.preview_requested != Some(self.current)
@@ -503,6 +519,10 @@ impl App {
         self.thumbnails.clear();
         self.previews.clear();
         self.preview_requested = None;
+        self.tile_targets.clear();
+        self.tile_inflight.clear();
+        self.tile_dpi = None;
+        self.tile_generation = self.tile_generation.wrapping_add(1);
         self.outline.clear();
         self.attachments.clear();
         self.search_hits.clear();
@@ -656,6 +676,24 @@ impl App {
                             },
                         );
                     }
+                }
+                WorkerEvent::TileTarget {
+                    key,
+                    width: _width,
+                    height: _height,
+                    dpi: _dpi,
+                    origin_px: _origin,
+                    target,
+                } => {
+                    self.tile_inflight.remove(&key);
+                    self.tile_targets.insert(key, target);
+                }
+                WorkerEvent::TileFailed { key, message } => {
+                    self.tile_inflight.remove(&key);
+                    log::warn!("pipeline tile {key:?} failed: {message}");
+                    self.status = format!("管线 tile 渲染失败，回退直连渲染：{message}");
+                    self.pipeline_tiles = false;
+                    self.tile_targets.clear();
                 }
                 WorkerEvent::PreviewError { request, message } => {
                     if request != 0 {
@@ -1031,6 +1069,8 @@ impl App {
                 placements: Vec::new(),
                 viewport_px: self.viewport_px,
                 pages: HashMap::new(),
+                tile_targets: HashMap::new(),
+                pipeline_tiles: false,
                 overlays: Vec::new(),
                 preview: None,
                 dpr: self.dpr,
@@ -1046,6 +1086,15 @@ impl App {
             placements,
             viewport_px: self.viewport_px,
             pages: self.pages.clone(),
+            tile_targets: if self.pipeline_tiles {
+                self.tile_targets
+                    .iter()
+                    .map(|(key, target)| (*key, Arc::clone(&target.0)))
+                    .collect()
+            } else {
+                HashMap::new()
+            },
+            pipeline_tiles: self.pipeline_tiles,
             overlays: self.overlay_quads(),
             preview,
             dpr: self.dpr,
@@ -1265,6 +1314,49 @@ impl App {
                 priority,
                 generation: self.preview_generation,
             }));
+    }
+
+    fn request_pipeline_tiles(&mut self) {
+        if !self.pipeline_tiles || self.placements.is_empty() {
+            return;
+        }
+        if self.tile_dpi != Some(self.dpi) {
+            self.tile_dpi = Some(self.dpi);
+            self.tile_generation = self.tile_generation.wrapping_add(1);
+            self.tile_targets.clear();
+            self.tile_inflight.clear();
+        }
+        if self.tile_targets.len() > 256 {
+            let visible: std::collections::HashSet<TileKey> =
+                self.placements.iter().map(|placement| placement.key).collect();
+            self.tile_targets.retain(|key, _| visible.contains(key));
+        }
+        for placement in &self.placements {
+            let key = placement.key;
+            if self.tile_targets.contains_key(&key) || !self.tile_inflight.insert(key) {
+                continue;
+            }
+            let priority = if key.page as usize == self.current {
+                PreviewPriority::High
+            } else {
+                PreviewPriority::Normal
+            };
+            let _ = self.worker.send(WorkerCommand::RequestTile(
+                TileRequest {
+                    page: key.page as usize,
+                    width: placement.width,
+                    height: placement.height,
+                    dpi: f64::from(key.dpi),
+                    origin_px: (
+                        f64::from(key.col * TILE_PX),
+                        f64::from(key.row * TILE_PX),
+                    ),
+                    priority,
+                    generation: self.tile_generation,
+                },
+                key,
+            ));
+        }
     }
 
     fn store_preview(&mut self, page: usize, data: PreviewData) {

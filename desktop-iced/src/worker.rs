@@ -4,6 +4,7 @@
 //! This thread owns the `ViewCore`; the UI thread sends commands and receives plain,
 //! `Send` results (`Arc<Scene>`, RGBA thumbnails, outline/attachment/search lists).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -15,7 +16,7 @@ use ofdbox_reader_core::{
 };
 use ofdbox_reader_view::{
     CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewFitRequest,
-    PreviewRequest, ViewCore,
+    PreviewRequest, TileKey, TileRequest, ViewCore,
 };
 
 /// A preview texture rendered on iced's device and handed to the UI thread.
@@ -52,6 +53,7 @@ pub enum WorkerCommand {
     },
     RequestPreview(PreviewFitRequest),
     CancelPreviews(u64),
+    RequestTile(TileRequest, TileKey),
     HitTest {
         page: usize,
         x_mm: f64,
@@ -119,6 +121,18 @@ pub enum WorkerEvent {
         message: String,
     },
     PreviewQueueFull,
+    TileTarget {
+        key: TileKey,
+        width: u32,
+        height: u32,
+        dpi: f64,
+        origin_px: (f64, f64),
+        target: SharedTarget,
+    },
+    TileFailed {
+        key: TileKey,
+        message: String,
+    },
     /// Render caches were dropped (compact level or fonts changed); reload pages.
     Invalidated,
     PasswordRequired,
@@ -145,6 +159,7 @@ pub fn spawn(
             let mut preview: Option<PagePreviewService> = None;
             let mut preview_uses_targets = false;
             let mut preview_context: Option<Arc<WgpuContext>> = None;
+            let mut tile_keys: HashMap<u64, TileKey> = HashMap::new();
             loop {
                 let command = match receiver.recv_timeout(std::time::Duration::from_millis(8)) {
                     Ok(command) => Some(command),
@@ -176,6 +191,10 @@ pub fn spawn(
                                     let missing_fonts = candidate.session().has_missing_fonts();
                                     core = Some(candidate);
                                     doc_path = Some(path.clone());
+                                    preview = None;
+                                    preview_uses_targets = false;
+                                    preview_context = None;
+                                    tile_keys.clear();
                                     let event = WorkerEvent::Opened {
                                         count,
                                         page_sizes,
@@ -534,6 +553,88 @@ pub fn spawn(
                                 }
                             }
                         }
+                        WorkerCommand::RequestTile(request, key) => {
+                            if preview.is_none() {
+                                let Some(path) = doc_path.clone() else {
+                                    continue;
+                                };
+                                if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
+                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                        key,
+                                        message: "pipeline tiles need the shared GPU context"
+                                            .to_owned(),
+                                    });
+                                    continue;
+                                }
+                                let Some(context) = crate::page_view::shared_wgpu_context() else {
+                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                        key,
+                                        message: "shared GPU context not ready".to_owned(),
+                                    });
+                                    continue;
+                                };
+                                match PagePreviewService::open_with_shared_context(
+                                    &path,
+                                    Arc::clone(&context),
+                                ) {
+                                    Ok(service) => {
+                                        preview = Some(service);
+                                        preview_uses_targets = true;
+                                        preview_context = Some(context);
+                                    }
+                                    Err(error) => {
+                                        let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                            key,
+                                            message: error.to_string(),
+                                        });
+                                        continue;
+                                    }
+                                }
+                            }
+                            let Some(service) = preview.as_mut() else {
+                                continue;
+                            };
+                            let Some(context) = preview_context.clone() else {
+                                let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                    key,
+                                    message: "pipeline tiles need the shared GPU context"
+                                        .to_owned(),
+                                });
+                                continue;
+                            };
+                            let target = match WgpuTarget::from_pixels(
+                                context.as_ref(),
+                                request.width,
+                                request.height,
+                                request.dpi,
+                            ) {
+                                Ok(target) => Arc::new(target),
+                                Err(error) => {
+                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                        key,
+                                        message: error.to_string(),
+                                    });
+                                    continue;
+                                }
+                            };
+                            match service.request_tile(request, target) {
+                                Ok(id) => {
+                                    tile_keys.insert(id, key);
+                                }
+                                Err(PreviewError::QueueFull) => {
+                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                        key,
+                                        message: "pipeline queue is full".to_owned(),
+                                    });
+                                }
+                                Err(PreviewError::Service(message)) => {
+                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                        key,
+                                        message,
+                                    });
+                                }
+                            }
+                        }
                         WorkerCommand::CancelPreviews(generation) => {
                             if let Some(service) = preview.as_mut() {
                                 service.cancel_before(generation);
@@ -581,19 +682,38 @@ pub fn spawn(
                                 origin_px,
                                 dpi,
                                 target,
-                            } => WorkerEvent::PreviewTarget {
-                                request,
-                                generation,
-                                page,
-                                width,
-                                height,
-                                origin_px,
-                                dpi,
-                                target: SharedTarget(target),
-                            },
+                            } => {
+                                if let Some(key) = tile_keys.remove(&request) {
+                                    WorkerEvent::TileTarget {
+                                        key,
+                                        width,
+                                        height,
+                                        dpi,
+                                        origin_px,
+                                        target: SharedTarget(target),
+                                    }
+                                } else {
+                                    WorkerEvent::PreviewTarget {
+                                        request,
+                                        generation,
+                                        page,
+                                        width,
+                                        height,
+                                        origin_px,
+                                        dpi,
+                                        target: SharedTarget(target),
+                                    }
+                                }
+                            }
                             PreviewEvent::Error {
                                 request, message, ..
-                            } => WorkerEvent::PreviewError { request, message },
+                            } => {
+                                if let Some(key) = tile_keys.remove(&request) {
+                                    WorkerEvent::TileFailed { key, message }
+                                } else {
+                                    WorkerEvent::PreviewError { request, message }
+                                }
+                            }
                         };
                         if events.unbounded_send(message).is_err() {
                             return;

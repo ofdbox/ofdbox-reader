@@ -47,3 +47,7 @@ name = "render_frame"
 [[example]]
 name = "render_frame_wgpu"
 required-features = ["wgpu30"]
+
+[[example]]
+name = "tile_pipeline_bench"
+required-features = ["wgpu27", "render-service"]

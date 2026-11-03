@@ -55,7 +55,7 @@ pub use tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
 #[cfg(all(feature = "render-service", not(target_arch = "wasm32")))]
 pub use pipeline::{
     PagePreviewService, PreviewError, PreviewEvent, PreviewFitRequest, PreviewPriority,
-    PreviewRequest,
+    PreviewRequest, TileRequest,
 };
 
 #[cfg(all(target_arch = "wasm32", feature = "canvas"))]

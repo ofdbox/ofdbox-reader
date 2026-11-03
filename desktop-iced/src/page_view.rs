@@ -157,6 +157,10 @@ pub struct PageScene {
     pub placements: Vec<TilePlacement>,
     pub viewport_px: (u32, u32),
     pub pages: HashMap<u32, Arc<Scene>>,
+    /// Ready-to-sample tile textures rendered by folio's pipeline (opt-in viewport path).
+    pub tile_targets: HashMap<TileKey, Arc<WgpuTarget>>,
+    /// When true, draw `tile_targets` instead of rendering tiles on the UI thread.
+    pub pipeline_tiles: bool,
     pub overlays: Vec<OverlayQuad>,
     /// Optional whole-page preview drawn beneath the tiles.
     pub preview: Option<PreviewImage>,
@@ -207,6 +211,8 @@ where
             placements: self.placements.clone(),
             viewport_px: self.viewport_px,
             pages: self.pages.clone(),
+            tile_targets: self.tile_targets.clone(),
+            pipeline_tiles: self.pipeline_tiles,
             overlays: self.overlays.clone(),
             preview: self.preview.clone(),
             session: self.session,
@@ -220,6 +226,8 @@ pub struct PagePrimitive {
     placements: Vec<TilePlacement>,
     viewport_px: (u32, u32),
     pages: HashMap<u32, Arc<Scene>>,
+    tile_targets: HashMap<TileKey, Arc<WgpuTarget>>,
+    pipeline_tiles: bool,
     overlays: Vec<OverlayQuad>,
     preview: Option<PreviewImage>,
     session: u64,
@@ -243,6 +251,8 @@ impl shader::Primitive for PagePrimitive {
             &self.placements,
             self.viewport_px,
             &self.pages,
+            &self.tile_targets,
+            self.pipeline_tiles,
             &self.overlays,
             self.preview.as_ref(),
             self.session,
@@ -316,6 +326,7 @@ struct TileEntry {
 enum TileKeepalive {
     Gpu(WgpuTarget),
     Cpu(wgpu::Texture),
+    External(Arc<WgpuTarget>),
 }
 
 /// One overlay vertex: NDC position plus straight RGBA.
@@ -532,6 +543,8 @@ impl PagePipeline {
         placements: &[TilePlacement],
         viewport_px: (u32, u32),
         pages: &HashMap<u32, Arc<Scene>>,
+        tile_targets: &HashMap<TileKey, Arc<WgpuTarget>>,
+        pipeline_tiles: bool,
         overlays: &[OverlayQuad],
         preview: Option<&PreviewImage>,
         session: u64,
@@ -563,7 +576,14 @@ impl PagePipeline {
 
         for placement in placements {
             let key = placement.key;
-            if !self.tiles.contains_key(&key) {
+            if pipeline_tiles {
+                let Some(target) = tile_targets.get(&key) else {
+                    continue;
+                };
+                if !self.ensure_external_tile(device, key, target) {
+                    continue;
+                }
+            } else if !self.tiles.contains_key(&key) {
                 let Some(scene) = pages.get(&key.page) else {
                     continue;
                 };
@@ -756,6 +776,35 @@ impl PagePipeline {
                 started.elapsed().as_millis()
             );
         }
+    }
+
+    fn ensure_external_tile(
+        &mut self,
+        device: &wgpu::Device,
+        key: TileKey,
+        target: &Arc<WgpuTarget>,
+    ) -> bool {
+        if let Some(entry) = self.tiles.get(&key) {
+            if let TileKeepalive::External(existing) = &entry._keepalive {
+                if Arc::ptr_eq(existing, target) {
+                    return true;
+                }
+            }
+        }
+        if let Some(entry) = self.tiles.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(entry.bytes);
+        }
+        let size = (target.width(), target.height());
+        let view = target
+            .texture()
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        self.insert_tile(
+            device,
+            key,
+            size,
+            view,
+            TileKeepalive::External(Arc::clone(target)),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

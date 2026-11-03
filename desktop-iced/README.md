@@ -71,6 +71,30 @@ Findings while wiring this up:
 4. folio's fit requests for bitmaps (`PipelineService::request_fit`) are available but not used
    yet; thumbnails still render through the CPU rasterizer.
 
+### Viewport tiles: benchmark and decision
+
+The viewport can also be rendered through the pipeline into caller-provided targets
+(`--pipeline-tiles`): folio renders each `TileKey` into a `WgpuTarget` on the shared device and the
+UI only samples the textures. Benchmark (`crates/ofdbox-reader-view/examples/tile_pipeline_bench.rs`,
+dev profile, same device, 6 visible tiles):
+
+| Document / DPI | direct (warm) | pipeline first tile | pipeline all tiles |
+|---|---|---|---|
+| Multiple page 0 @144 | 4.24 ms | 1.55 ms | 4.61 ms |
+| newspaper page 0 @96 | 8.11 ms | 1.81 ms | 29.08 ms |
+
+Cold numbers are worse for the pipeline because it opens a **second document instance** and parses
+the page snapshot in its worker (Multiple: direct 10.0 ms vs pipeline 103.7 ms; newspaper: direct
+63.6 ms vs pipeline 167.2 ms).
+
+Decision: **the interactive viewport stays on the direct zero-copy path by default.** The
+pipeline path is kept behind `--pipeline-tiles` for experiments and for cases where UI-thread
+blocking matters more than latency; it falls back to direct rendering if a tile request fails.
+Previews (fit-to-target) remain on the pipeline.
+
+Open documents now also reset the pipeline service: previews/tiles never render the previous
+document's pages after switching files.
+
 ## Architecture
 
 ```text
@@ -108,6 +132,7 @@ cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
 cargo run -p ofdbox-reader-desktop-iced -- --tab recent
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --fonts
 cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --preview-only
+cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --pipeline-tiles
 # diagnostics: wgpu/iced logs; force CPU previews instead of the shared GPU device
 $env:OFDBOX_LOG = "info"; $env:OFDBOX_PREVIEW_CPU = "1"
 ```
