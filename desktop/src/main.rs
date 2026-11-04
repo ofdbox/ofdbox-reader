@@ -50,11 +50,6 @@ const STATUS_HEIGHT: f32 = 25.0;
 /// Total vertical space consumed by the chrome rows, hairlines included.
 const CHROME_HEIGHT: f32 = COMMAND_BAR_HEIGHT + STATUS_HEIGHT + 2.0;
 const RAIL_WIDTH: f32 = 52.0;
-/// Gutter between the page canvas and the window chrome, in CSS px.
-///
-/// The layout viewport is inset by this on all four sides so the page never touches the canvas
-/// edges when it is zoomed past the viewport size.
-const STAGE_PAD: f32 = 12.0;
 const SIDEBAR_WIDTH: f32 = 288.0;
 const SCROLL_STEP: f64 = 48.0;
 /// Characters of the document title shown in the command bar before it is elided.
@@ -482,13 +477,8 @@ impl App {
             0.0
         };
         (
-            f64::from(
-                (self.window_size.0 - RAIL_WIDTH - sidebar).max(120.0 + 2.0 * STAGE_PAD)
-                    - 2.0 * STAGE_PAD,
-            ),
-            f64::from(
-                (self.window_size.1 - CHROME_HEIGHT).max(120.0 + 2.0 * STAGE_PAD) - 2.0 * STAGE_PAD,
-            ),
+            f64::from((self.window_size.0 - RAIL_WIDTH - sidebar).max(120.0)),
+            f64::from((self.window_size.1 - CHROME_HEIGHT).max(120.0)),
         )
     }
 
@@ -1661,7 +1651,6 @@ impl App {
         let canvas_area = container(self.page_area())
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(STAGE_PAD)
             .style(ui::surface(skin, skin.canvas));
 
         if self.page_sizes().is_empty() {
