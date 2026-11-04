@@ -1418,15 +1418,21 @@ impl App {
     }
 
     fn page_area(&self) -> Element<'_, Message> {
-        let preview = if self.no_preview {
-            None
-        } else {
-            self.preview_image()
-        };
         let placements = if self.preview_only {
             Vec::new()
         } else {
             self.frame.placements.clone()
+        };
+        // The preview is only a first-paint placeholder for frames without tiles.
+        //
+        // Drawing it underneath the tiles produced a visible double image: the preview is a
+        // half-viewport-resolution placeholder scaled onto the page slot, so any difference
+        // between its fit and the tile placement shows up as blurred text at a slightly
+        // different scale (barely visible when zoomed out, obvious when zoomed in).
+        let preview = if self.no_preview || (!self.preview_only && !placements.is_empty()) {
+            None
+        } else {
+            self.preview_image()
         };
         if placements.is_empty() && preview.is_none() {
             // Render a tiny shader even before any page exists: creating the primitive publishes
