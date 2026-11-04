@@ -21,7 +21,7 @@ use crate::frame::{DirtyRect, FramePlan, OverlayKind, OverlayRect, PageOverlay, 
 use crate::geometry::{
     DisplayMode, PX_PER_MM, clamp_zoom, dpi_bucket, dpi_for_zoom, page_device_size, zoom_for_mode,
 };
-use crate::layout::{DocumentLayout, PAGE_GAP_PX};
+use crate::layout::{CONTENT_PAD_X_PX, CONTENT_PAD_Y_PX, DocumentLayout, PAGE_GAP_PX};
 use crate::raster::{TileView, tile_views_for_page};
 use crate::tiles::{TILE_PX, TileKey, TilePlacement, tile_range, tile_size};
 
@@ -219,12 +219,21 @@ impl DisplayState {
         if self.mode.is_fit() || self.mode == DisplayMode::ActualSize {
             self.zoom = clamp_zoom(zoom_for_mode(
                 self.mode,
-                self.viewport_css,
+                self.fit_viewport(),
                 &self.page_sizes,
                 self.current,
                 self.zoom,
             ));
         }
+    }
+
+    /// Viewport available to the page itself: the document margins are subtracted so a fit mode
+    /// really fits and never needs scrolling.
+    fn fit_viewport(&self) -> (f64, f64) {
+        (
+            (self.viewport_css.0 - 2.0 * CONTENT_PAD_X_PX).max(1.0),
+            (self.viewport_css.1 - 2.0 * CONTENT_PAD_Y_PX).max(1.0),
+        )
     }
 
     /// Set the zoom manually (switches to Custom mode).
