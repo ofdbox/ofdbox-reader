@@ -151,6 +151,8 @@ struct App {
     dpr: f32,
     /// A window drag is in progress: keep the previous frame anchored until it settles.
     resize_pending: bool,
+    /// Bumped on every resize event; a settle tick only applies to the latest generation.
+    resize_generation: u64,
 
     path: Option<PathBuf>,
     doc_name: String,
@@ -204,7 +206,7 @@ struct App {
 static WORKER_RECEIVER: OnceLock<Mutex<Option<UnboundedReceiver<WorkerEvent>>>> = OnceLock::new();
 
 /// Debounced resize requests posted by the UI on every window resize event.
-static RESIZE_REQUEST: OnceLock<std::sync::mpsc::Sender<()>> = OnceLock::new();
+static RESIZE_REQUEST: OnceLock<std::sync::mpsc::Sender<u64>> = OnceLock::new();
 /// Debounced resize ticks delivered back into the app message loop.
 static RESIZE_RECEIVER: OnceLock<Mutex<Option<UnboundedReceiver<Message>>>> = OnceLock::new();
 
@@ -265,7 +267,7 @@ enum Message {
     Scroll(mouse::ScrollDelta),
     Resize(Size),
     /// The window size has been stable for the debounce delay; rebuild the frame plan.
-    ResizeTick,
+    ResizeTick(u64),
     WindowFound(Option<window::Id>),
     ScaleFactor(f32),
     PasswordInput(String),
@@ -295,7 +297,7 @@ impl App {
         // Debounced window resizes: a helper thread waits for 120 ms of quiescence after the last
         // request (coalescing the ones that arrived meanwhile) and posts a single tick back into
         // the message loop, so dragging never rebuilds the frame plan per frame.
-        let (resize_request, resize_requests) = std::sync::mpsc::channel::<()>();
+        let (resize_request, resize_requests) = std::sync::mpsc::channel::<u64>();
         let (resize_messages, resize_receiver) =
             iced::futures::channel::mpsc::unbounded::<Message>();
         let _ = RESIZE_REQUEST.set(resize_request);
@@ -304,10 +306,17 @@ impl App {
             .name("ofdbox-resize".to_owned())
             .spawn(move || {
                 let requests = resize_requests;
-                while requests.recv().is_ok() {
+                while let Ok(mut generation) = requests.recv() {
                     std::thread::sleep(std::time::Duration::from_millis(120));
-                    while requests.try_recv().is_ok() {}
-                    if resize_messages.unbounded_send(Message::ResizeTick).is_err() {
+                    // Coalesce the requests that arrived while sleeping; only the newest one may
+                    // settle the drag.
+                    while let Ok(newer) = requests.try_recv() {
+                        generation = newer;
+                    }
+                    if resize_messages
+                        .unbounded_send(Message::ResizeTick(generation))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -320,6 +329,7 @@ impl App {
             window_size: (1200.0, 860.0),
             dpr: 1.0,
             resize_pending: false,
+            resize_generation: 0,
             path: None,
             doc_name: String::new(),
             session: 0,
@@ -929,12 +939,15 @@ impl App {
                 // it anchored instead of stretched) and rebuild once the drag settles.
                 self.window_size = (size.width, size.height);
                 self.resize_pending = true;
+                self.resize_generation = self.resize_generation.wrapping_add(1);
                 if let Some(sender) = RESIZE_REQUEST.get() {
-                    let _ = sender.send(());
+                    let _ = sender.send(self.resize_generation);
                 }
             }
-            Message::ResizeTick => {
-                if self.resize_pending {
+            Message::ResizeTick(generation) => {
+                // Ignore ticks scheduled before the newest resize event: during a drag they would
+                // settle mid-way and rebuild the plan, which shows up as stutter and flicker.
+                if self.resize_pending && generation == self.resize_generation {
                     self.resize_pending = false;
                     self.refresh_plan();
                 }
