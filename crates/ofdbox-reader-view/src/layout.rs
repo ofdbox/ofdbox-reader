@@ -8,6 +8,13 @@ use crate::geometry::page_display_size;
 /// Gap between two pages in continuous mode (CSS px).
 pub const PAGE_GAP_PX: f64 = 16.0;
 
+/// Margin around the whole document in document coordinates (CSS px).
+///
+/// It behaves like the page gap: the page can be scrolled away from the edges, so the canvas shows
+/// a margin above/around the page when scrolled to the top and the page fills the viewport while
+/// scrolled through the middle (the behaviour of WPS/Acrobat readers).
+pub const CONTENT_PAD_PX: f64 = 16.0;
+
 /// Position of one page in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PageSlot {
@@ -72,17 +79,18 @@ impl DocumentLayout {
     ) -> Self {
         let page = page_sizes.get(current).copied().unwrap_or((210.0, 297.0));
         let size_px = page_display_size(zoom, page);
-        let left = ((viewport.0 - size_px.0) / 2.0).max(0.0);
+        let pad = CONTENT_PAD_PX;
+        let left = pad + ((viewport.0 - 2.0 * pad - size_px.0) / 2.0).max(0.0);
         let slot = PageSlot {
             page: current,
             left_px: left,
-            top_px: 0.0,
+            top_px: pad,
             size_px,
         };
         Self {
             slots: vec![slot],
-            total_height_px: size_px.1,
-            max_width_px: size_px.0,
+            total_height_px: size_px.1 + 2.0 * pad,
+            max_width_px: size_px.0 + 2.0 * pad,
             zoom,
         }
     }
@@ -94,12 +102,13 @@ impl DocumentLayout {
         gap: f64,
         viewport: (f64, f64),
     ) -> Self {
+        let pad = CONTENT_PAD_PX;
         let mut slots = Vec::with_capacity(page_sizes.len());
-        let mut top = 0.0;
+        let mut top = pad;
         let mut max_width = 0.0_f64;
         for (index, page) in page_sizes.iter().copied().enumerate() {
             let size_px = page_display_size(zoom, page);
-            let left = ((viewport.0 - size_px.0) / 2.0).max(0.0);
+            let left = pad + ((viewport.0 - 2.0 * pad - size_px.0) / 2.0).max(0.0);
             slots.push(PageSlot {
                 page: index,
                 left_px: left,
@@ -112,12 +121,12 @@ impl DocumentLayout {
         let total_height = if slots.is_empty() {
             0.0
         } else {
-            (top - gap).max(0.0)
+            ((top - gap) + pad).max(0.0)
         };
         Self {
             slots,
             total_height_px: total_height,
-            max_width_px: max_width,
+            max_width_px: max_width + 2.0 * pad,
             zoom,
         }
     }
@@ -170,8 +179,13 @@ mod tests {
     fn continuous_layout_stacks_with_gap() {
         let layout = DocumentLayout::continuous(&sizes(), 1.0, PAGE_GAP_PX, (800.0, 600.0));
         assert_eq!(layout.slots.len(), 2);
-        assert_eq!(layout.slots[0].top_px, 0.0);
-        assert!((layout.slots[1].top_px - (layout.slots[0].size_px.1 + PAGE_GAP_PX)).abs() < 0.01);
+        assert_eq!(layout.slots[0].top_px, CONTENT_PAD_PX);
+        assert!(
+            (layout.slots[1].top_px
+                - (layout.slots[0].top_px + layout.slots[0].size_px.1 + PAGE_GAP_PX))
+                .abs()
+                < 0.01
+        );
         assert!(layout.total_height_px > layout.slots[1].top_px);
     }
 
