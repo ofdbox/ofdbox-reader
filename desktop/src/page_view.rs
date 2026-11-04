@@ -73,12 +73,22 @@ pub struct PagePoint {
     pub screen: (f32, f32),
 }
 
-/// Pointer events emitted by the page shader (text selection).
+/// Pointer phase for events that are not over a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerKind {
+    Press,
+    Move,
+    Release,
+}
+
+/// Pointer events emitted by the page shader.
 #[derive(Debug, Clone, Copy)]
 pub enum PageEvent {
     Press(PagePoint),
     Move(PagePoint),
     Release(PagePoint),
+    /// Raw pointer event inside the page area but not over a page (page margins, canvas gaps).
+    Pointer(PointerKind, (f32, f32)),
 }
 
 /// A whole-page preview (low-resolution placeholder) drawn under the tiles.
@@ -205,16 +215,28 @@ where
         let iced::Event::Mouse(mouse_event) = event else {
             return None;
         };
-        let page_event = match mouse_event {
-            mouse::Event::ButtonPressed(mouse::Button::Left) => {
-                PageEvent::Press(self.page_point(bounds, cursor)?)
-            }
-            mouse::Event::CursorMoved { .. } => PageEvent::Move(self.page_point(bounds, cursor)?),
-            mouse::Event::ButtonReleased(mouse::Button::Left) => {
-                PageEvent::Release(self.page_point(bounds, cursor)?)
-            }
+        let (kind, page_event) = match mouse_event {
+            mouse::Event::ButtonPressed(mouse::Button::Left) => (
+                PointerKind::Press,
+                self.page_point(bounds, cursor).map(PageEvent::Press),
+            ),
+            mouse::Event::CursorMoved { .. } => (
+                PointerKind::Move,
+                self.page_point(bounds, cursor).map(PageEvent::Move),
+            ),
+            mouse::Event::ButtonReleased(mouse::Button::Left) => (
+                PointerKind::Release,
+                self.page_point(bounds, cursor).map(PageEvent::Release),
+            ),
             _ => return None,
         };
+        // Always report the pointer, even outside a page: the hand tool pans the whole canvas.
+        let page_event = page_event.unwrap_or_else(|| {
+            let screen = cursor.position().map_or((0.0, 0.0), |position| {
+                (position.x - bounds.x, position.y - bounds.y)
+            });
+            PageEvent::Pointer(kind, screen)
+        });
         Some(shader::Action::publish(Message::from(page_event)))
     }
 

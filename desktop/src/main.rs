@@ -36,7 +36,9 @@ use ofdbox_reader_view::{
     PreviewPriority, TILE_PX, TileKey, TileRequest, clamp_zoom, dpi_bucket,
 };
 
-use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, PreviewImage, RenderMode};
+use page_view::{
+    OverlayQuad, PageEvent, PagePoint, PageScene, PointerKind, PreviewImage, RenderMode,
+};
 use worker::{SharedTarget, WorkerCommand, WorkerEvent};
 
 /// Window chrome measurements, in logical pixels.
@@ -183,6 +185,8 @@ struct App {
     tool: Tool,
     /// Last pointer position of an in-progress hand-tool drag (CSS px inside the page area).
     pan_last: Option<(f32, f32)>,
+    /// Last known cursor position in window logical px.
+    cursor: Option<(f32, f32)>,
     recent: Vec<PathBuf>,
     previews: HashMap<usize, PreviewData>,
     preview_generation: u64,
@@ -280,6 +284,7 @@ enum Message {
     SearchChanged(String),
     SearchSubmit,
     Scroll(mouse::ScrollDelta),
+    CursorMoved(f32, f32),
     Resize(Size),
     /// The window size has been stable for the debounce delay; rebuild the frame plan.
     ResizeTick(u64),
@@ -369,6 +374,7 @@ impl App {
             selected_text: None,
             tool: Tool::Hand,
             pan_last: None,
+            cursor: None,
             recent: load_recent(),
             previews: HashMap::new(),
             preview_generation: 0,
@@ -500,6 +506,22 @@ impl App {
 
     fn dpi(&self) -> u32 {
         dpi_bucket(self.display.dpi())
+    }
+
+    /// Whether the cursor is over the page canvas (right of the rail/sidebar, below the
+    /// command bar and above the status bar).
+    fn cursor_in_page_area(&self) -> bool {
+        let Some((x, y)) = self.cursor else {
+            return true;
+        };
+        let sidebar = if self.sidebar.is_some() {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
+        let left = RAIL_WIDTH + sidebar;
+        let top = CHROME_HEIGHT - STATUS_HEIGHT;
+        x >= left && y >= top && y <= self.window_size.1 - STATUS_HEIGHT
     }
 
     /// Viewport in device pixels for the live window.
@@ -975,7 +997,15 @@ impl App {
                     self.status = format!("搜索「{}」…", self.search_query);
                 }
             }
+            Message::CursorMoved(x, y) => {
+                self.cursor = Some((x, y));
+            }
             Message::Scroll(delta) => {
+                // The sidebar has its own scroll area; wheel events bubble app-wide, so only
+                // scroll the page when the pointer is actually over the page canvas.
+                if !self.cursor_in_page_area() {
+                    return Task::none();
+                }
                 let dy = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => y,
                     mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
@@ -1068,6 +1098,22 @@ impl App {
                 (Tool::Hand, PageEvent::Release(_)) => {
                     self.pan_last = None;
                 }
+                (Tool::Hand, PageEvent::Pointer(kind, screen)) => match kind {
+                    PointerKind::Press => self.pan_last = Some(screen),
+                    PointerKind::Move => {
+                        if let Some((last_x, last_y)) = self.pan_last {
+                            let (x, y) = screen;
+                            if x != last_x || y != last_y {
+                                self.display
+                                    .scroll_by(-f64::from(x - last_x), -f64::from(y - last_y));
+                                self.pan_last = Some((x, y));
+                                self.refresh_plan();
+                            }
+                        }
+                    }
+                    PointerKind::Release => self.pan_last = None,
+                },
+                (Tool::Select, PageEvent::Pointer(..)) => {}
                 (Tool::Select, PageEvent::Press(point)) => {
                     self.selection_anchor = None;
                     self.selected_text = None;
@@ -1124,6 +1170,9 @@ impl App {
             iced::event::listen_with(|event, _status, _window| match event {
                 iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                     Some(Message::Scroll(delta))
+                }
+                iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    Some(Message::CursorMoved(position.x, position.y))
                 }
                 _ => None,
             }),
