@@ -875,8 +875,8 @@ impl PagePipeline {
         };
         let image = {
             let cached = CPU_FALLBACK.with(|slot| slot.borrow_mut().take());
-            let mut cpu = cached
-                .unwrap_or_else(|| CpuRasterizer::with_shared_budget(shared_image_budget()));
+            let mut cpu =
+                cached.unwrap_or_else(|| CpuRasterizer::with_shared_budget(shared_image_budget()));
             let rasterized = cpu.rasterize_scene(scene, &view);
             CPU_FALLBACK.with(|slot| *slot.borrow_mut() = Some(cpu));
             let Ok(image) = rasterized else {

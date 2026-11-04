@@ -16,7 +16,11 @@ fn main() {
         match session.page_text(index) {
             Ok(text) => {
                 let preview: String = text.chars().take(120).collect();
-                println!("page {index}: {} chars, preview: {:?}", text.chars().count(), preview);
+                println!(
+                    "page {index}: {} chars, preview: {:?}",
+                    text.chars().count(),
+                    preview
+                );
             }
             Err(error) => println!("page {index}: error {error}"),
         }
@@ -29,7 +33,10 @@ fn main() {
     let attachments = session.attachments().to_vec();
     println!("attachments: {}", attachments.len());
     for attachment in &attachments {
-        println!("  - {} ({:?}, {} bytes)", attachment.name, attachment.format, attachment.size);
+        println!(
+            "  - {} ({:?}, {} bytes)",
+            attachment.name, attachment.format, attachment.size
+        );
     }
     for query in ["China", "中国"] {
         match session.search(query) {

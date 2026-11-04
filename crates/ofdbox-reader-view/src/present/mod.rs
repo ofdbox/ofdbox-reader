@@ -1,8 +1,8 @@
 //! Presentation layer: turns a frame plan plus tiles into platform draw calls.
 //!
-//! - [`canvas2d`]: web and desktop webview, one `putImageData` per tile;
-//! - [`TileSource`]: desktop custom protocol (`ofdbox://`), PNG per URL;
-//! - A future native presenter (dioxus-native/gpui) hands tile textures to the UI.
+//! - [`canvas2d`]: wasm only, one `putImageData` per tile;
+//! - [`TileSource`]: rasterize + cache + PNG per tile URL (the custom-protocol path);
+//! - native presenters (the iced desktop app) sample tile textures directly instead.
 
 pub mod tile_source;
 pub mod webview;

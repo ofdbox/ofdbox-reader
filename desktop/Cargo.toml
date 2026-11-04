@@ -6,18 +6,19 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "OFDBox Reader 桌面版入口"
+description = "OFDBox Reader desktop app on iced + wgpu 27, rendering pages with folio's wgpu backend on iced's device (zero-copy)"
 
 [[bin]]
 name = "ofdbox-reader-desktop"
 path = "src/main.rs"
 
 [dependencies]
-dioxus = { workspace = true, features = ["lib", "desktop", "launch", "logger"] }
-ofdbox-reader-ui.workspace = true
-ofdbox-reader-view.workspace = true
-rfd.workspace = true
+iced = { version = "0.14", features = ["image", "canvas"] }
+bytemuck = { version = "1.20", features = ["derive"] }
+log = "0.4"
+rfd = { workspace = true }
+# wgpu 27: same major version as iced 0.14, so we can share iced's device/queue (zero-copy)
+ofdbox-folio = { workspace = true, features = ["gpu27"] }
+ofdbox-reader-core = { path = "../crates/ofdbox-reader-core" }
+ofdbox-reader-view = { workspace = true, features = ["wgpu27", "render-service"] }
 
-[dev-dependencies]
-# 测试里现场生成一份最小 OFD，避免依赖外部样例文件。
-ofdbox-folio.workspace = true

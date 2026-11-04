@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "desktop", "desktop-iced", "mobile", "web"]
-default-members = ["crates/ofdbox-reader-core", "crates/ofdbox-reader-ui", "crates/ofdbox-reader-cli", "desktop"]
+members = ["crates/*", "desktop"]
+default-members = ["crates/ofdbox-reader-core", "crates/ofdbox-reader-view", "crates/ofdbox-reader-cli", "desktop"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,10 +13,8 @@ homepage = "https://github.com/ofdbox/ofdbox-reader"
 
 [workspace.dependencies]
 base64 = "0.23"
-dioxus = { version = "0.7.10", default-features = false }
 ofdbox-folio = { path = "../ofdbox-folio/crates/ofdbox-folio", default-features = false, features = ["ofd", "pdf", "docx", "layout", "cpu"] }
 ofdbox-reader-core = { path = "crates/ofdbox-reader-core" }
-ofdbox-reader-ui = { path = "crates/ofdbox-reader-ui" }
 ofdbox-reader-view = { path = "crates/ofdbox-reader-view" }
 png = "0.18"
 rfd = "0.17"

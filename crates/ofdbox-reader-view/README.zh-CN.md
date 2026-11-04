@@ -8,7 +8,7 @@
 ## 分层
 
 ```
-UI（web / desktop-webview / 未来 native）
+UI（iced 桌面应用；未来的 web / 移动端）
   │ set_viewport / set_zoom / set_mode / set_scroll / set_highlights
   ▼
 ViewCore（纯逻辑，无 IO / 无 JS / 无 GPU 依赖）
@@ -17,7 +17,7 @@ ViewCore（纯逻辑，无 IO / 无 JS / 无 GPU 依赖）
 Rasterizer（vello_cpu / wgpu）        TileCache（LRU）
   │ rasterize(page, TileView) → TileImage
   ▼
-Presenter（canvas2d / 桌面自定义协议 / 未来 native 纹理）
+Presenter（wasm putImageData / 每 tile PNG URL / native wgpu 纹理）
 ```
 
 ## 已实现（M0–M4）
@@ -60,16 +60,11 @@ Config::new().with_custom_protocol("ofdbox", |_id, request| { ... })
 
 ## 已知问题
 
-1. **wgpu 30 与 dioxus-desktop（tao/webview2）的 windows crate 版本冲突**：
-   tao 依赖 `windows ^0.61`，wgpu-hal 30 的 dx12 后端需要 `windows ^0.62`，
-   而 `gpu-allocator` 的 `>=0.53,<=0.62` 在同一个 workspace lock 里会统一到
-   0.61，导致 wgpu-hal 的 dx12 代码类型不匹配而编译失败。
-   - 已用不含 tao 的独立 workspace 验证 wgpu 区域光栅：向量页与 CPU 差异
-     0.165%（仅抗锯齿），含图片页自动 CPU 回退差异 0%。
-   - 阶段一（web/桌面 webview）保持 vello_cpu；阶段二 native（winit，无 tao）
-     可直接启用 wgpu，或临时把 `gpu-allocator` patch 到固定 `windows = "0.62"`
-     的 vendored 版本。
-2. **Web 的 wgpu 后端 = WebGPU-only**：现有 compute 管线依赖 WebGPU，
-   WebGL2 不支持 compute，因此 web 端保持 vello_cpu 基线、wgpu 渐进增强。
-3. **UI 接线尚未完成**：PageStage 仍是 `<img data:...>`；下一步把页面区换成
-   `webview_tiles(&plan)` 拼接的 `<img>`（桌面协议图）或 `Canvas2dPresenter`。
+1. **wgpu 大版本分裂**：桌面应用用 iced 0.14，锁在 wgpu 27，因此这里构建的是 `wgpu27`
+   后端并与 iced 共享 device（零拷贝）。`wgpu30` feature 仍保留，供未来自建 device/窗口的
+   外壳使用。
+2. **wgpu 后端依赖 compute**：渲染管线是 compute 实现，需要 Vulkan/Metal/DX12（浏览器里是
+   WebGPU）；没有 WebGL2 路径，`vello_cpu` 仍是回退后端，按场景由 `scene_supported_with`
+   选择。
+3. **wasm presenter 目前无人使用**：`present::canvas2d` 与 `canvas` feature 仍可在 wasm32
+   编译，但自 2026-11 移除 Dioxus web 前端后没有调用方。

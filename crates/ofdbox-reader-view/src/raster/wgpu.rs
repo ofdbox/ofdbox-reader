@@ -37,7 +37,7 @@ impl WgpuRasterizer {
         Self::from_shared(Arc::new(context))
     }
 
-    /// Reuse an external device (dioxus-native `DeviceHandle` etc.).
+    /// Reuse an external device (the iced app's device, for zero-copy tile textures).
     pub fn with_device_queue(
         device: wgpu::Device,
         queue: wgpu::Queue,

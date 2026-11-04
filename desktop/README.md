@@ -1,13 +1,11 @@
-# desktop-iced
+# desktop
 
 OFDBox Reader on **iced 0.14 + wgpu 27**, sharing iced's GPU device with folio's wgpu backend
 (zero-copy: folio renders page tiles straight into textures that iced samples).
 
-The existing `desktop` crate (Dioxus/wry) is left untouched; this is the native path.
-
 ## Status
 
-Feature parity with the Dioxus desktop is complete for the main reader flows:
+All main reader flows are implemented:
 
 | Feature | Notes |
 |---|---|
@@ -29,13 +27,13 @@ Feature parity with the Dioxus desktop is complete for the main reader flows:
 | Theme | dark / light |
 | Status bar | file, page, zoom, mode, page size, DPI, backend, compaction, parse time, selection |
 
-Not ported on purpose: the Dioxus floating panel's diagnostics/cross-page selection debug
-sections and the Dioxus-specific web tile protocol. Thumbnail virtualization, prefetching and
-off-thread tile rendering are performance follow-ups, not missing features.
+Not implemented on purpose: the old Dioxus frontend's diagnostics/cross-page selection debug
+sections and its web tile protocol (both removed with that frontend). Thumbnail virtualization,
+prefetching and off-thread tile rendering are performance follow-ups, not missing features.
 
 Note: the OFD text layer produced by the converter stores one character per text item, so
-multi-character search only matches inside a single item for those documents. The Dioxus version
-behaves the same; fixing it belongs to the document front end (folio), not to this UI.
+multi-character search only matches inside a single item for those documents. Fixing it belongs
+to the document front end (folio), not to this UI.
 Selection text is normalized (per-glyph lines are joined) before preview and copy.
 
 ## Folio render pipeline integration (previews)
@@ -140,15 +138,15 @@ UI thread (iced)                                  document thread
 ## Run
 
 ```powershell
-cargo run -p ofdbox-reader-desktop-iced
-cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd
+cargo run -p ofdbox-reader-desktop
+cargo run -p ofdbox-reader-desktop -- path\to\document.ofd
 # developer/test flags:
-cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --search 国 --tab search
-cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --settings
-cargo run -p ofdbox-reader-desktop-iced -- --tab recent
-cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --fonts
-cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --preview-only
-cargo run -p ofdbox-reader-desktop-iced -- path\to\document.ofd --pipeline-tiles
+cargo run -p ofdbox-reader-desktop -- path\to\document.ofd --search 国 --tab search
+cargo run -p ofdbox-reader-desktop -- path\to\document.ofd --settings
+cargo run -p ofdbox-reader-desktop -- --tab recent
+cargo run -p ofdbox-reader-desktop -- path\to\document.ofd --fonts
+cargo run -p ofdbox-reader-desktop -- path\to\document.ofd --preview-only
+cargo run -p ofdbox-reader-desktop -- path\to\document.ofd --pipeline-tiles
 # diagnostics: wgpu/iced logs; force CPU previews instead of the shared GPU device
 $env:OFDBOX_LOG = "info"; $env:OFDBOX_PREVIEW_CPU = "1"
 ```

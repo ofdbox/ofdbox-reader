@@ -6,9 +6,10 @@
 //! 3. hands the tiles and dirty rects from [`ViewCore::plan`] to a platform presenter.
 //!
 //! The core depends on no UI framework and touches no DOM/JS/wgpu device:
-//! - Web / desktop webview: `present::canvas2d` uploads tiles with `putImageData`, or
-//!   `TileSource` serves PNGs through the `ofdbox://` custom protocol;
-//! - Future native: a presenter hands tile textures to dioxus-native / gpui.
+//! - `present::canvas2d` uploads tiles with `putImageData` (wasm only), and [`TileSource`]
+//!   serves PNGs through a per-tile URL (the custom-protocol path of the former webviews);
+//! - the iced desktop app samples tile textures that folio's wgpu backend rendered on iced's
+//!   own device, so a native presenter needs no readback.
 //!
 //! Raster backends are abstracted by [`Rasterizer`]; vello_cpu ([`CpuRasterizer`]) is built in and
 //! a wgpu backend implements the same trait behind its own feature/crate and is swappable.

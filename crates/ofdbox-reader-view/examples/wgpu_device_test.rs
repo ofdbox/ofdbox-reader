@@ -13,7 +13,10 @@ fn main() {
     for index in 0..count {
         match ofdbox_folio::render::WgpuContext::new_blocking() {
             Ok(context) => {
-                println!("device {index}: ok (features={:?})", context.device().features());
+                println!(
+                    "device {index}: ok (features={:?})",
+                    context.device().features()
+                );
                 contexts.push(context);
             }
             Err(error) => {

@@ -270,7 +270,10 @@ pub fn ghost_button(skin: Skin) -> impl Fn(&Theme, button::Status) -> button::St
 }
 
 /// Tightly packed segment inside a bordered control group.
-pub fn segment_button(skin: Skin, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn segment_button(
+    skin: Skin,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
         let background = if active {
             Some(skin.surface_alt.into())
@@ -503,8 +506,8 @@ impl Pen {
         let center = self.point(cx, cy);
         let points: Vec<Point> = (0..=steps)
             .map(|step| {
-                let angle = (start_deg + (end_deg - start_deg) * step as f32 / steps as f32)
-                    .to_radians();
+                let angle =
+                    (start_deg + (end_deg - start_deg) * step as f32 / steps as f32).to_radians();
                 self.point(cx + radius * angle.cos(), cy + radius * angle.sin())
             })
             .collect();
@@ -568,10 +571,7 @@ impl Pen {
                 ],
                 Vec::new(),
             ),
-            Glyph::Expand => (
-                vec![self.round_rect(4.5, 4.5, 15.0, 15.0, 2.5)],
-                Vec::new(),
-            ),
+            Glyph::Expand => (vec![self.round_rect(4.5, 4.5, 15.0, 15.0, 2.5)], Vec::new()),
             Glyph::Grid => (
                 vec![
                     self.round_rect(4.0, 4.0, 7.0, 7.0, 1.6),
@@ -605,10 +605,7 @@ impl Pen {
                         ],
                         true,
                     ),
-                    self.polyline(
-                        &[(14.0, 3.5), (14.0, 8.5), (19.0, 8.5)],
-                        false,
-                    ),
+                    self.polyline(&[(14.0, 3.5), (14.0, 8.5), (19.0, 8.5)], false),
                 ],
                 Vec::new(),
             ),

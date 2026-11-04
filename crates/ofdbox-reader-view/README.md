@@ -9,7 +9,7 @@ outputs "which tiles to draw this frame, what became dirty, and which overlays e
 ## Layers
 
 ```
-UI (web / desktop-webview / future native)
+UI (iced desktop app; future web / mobile frontends)
   │ set_viewport / set_zoom / set_mode / set_scroll / set_highlights
   ▼
 ViewCore (pure logic: no IO, no JS, no GPU dependency)
@@ -18,7 +18,7 @@ ViewCore (pure logic: no IO, no JS, no GPU dependency)
 Rasterizer (vello_cpu / wgpu)        TileCache (LRU)
   │ rasterize(page, TileView) → TileImage
   ▼
-Presenter (canvas2d / desktop custom protocol / future native texture)
+Presenter (wasm putImageData / per-tile PNG URL / native wgpu textures)
 ```
 
 ## Implemented (M0–M4)
@@ -29,7 +29,7 @@ Presenter (canvas2d / desktop custom protocol / future native texture)
 | M1 | `ofdbox-folio-render::RenderRegion` (CPU region raster) + `CpuRasterizer` + `TileCache` LRU | ✅ includes pixel-level region consistency tests |
 | M2 | `canvas2d` presenter (compiles on wasm), overlays (search highlight / selection), continuous and paged tile planning, thumbnails, headless frame composition | ✅ 41 tests |
 | M3 | `WgpuRasterizer` (reuses the folio compute backend, external Device/Queue, region rendering, capability detection + CPU fallback) | ✅ validated in a separate workspace without tao: 0.165% CPU/GPU difference on vector pages (anti-aliasing), 0% on image pages (automatic fallback) |
-| M4 | Desktop `ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={gen}` custom protocol + `TileService` + `webview_tiles()` | ✅ desktop builds; page-stage UI migration still pending |
+| M4 | Desktop `ofdbox://tile/{page}/{dpi}/{col}/{row}.png?g={gen}` custom protocol + `TileService` + `webview_tiles()` | ✅ used by the former webviews; the iced desktop samples wgpu textures directly instead (no protocol, no readback) |
 
 ## Usage
 
@@ -97,49 +97,40 @@ Config::new().with_custom_protocol("ofdbox", |_id, request| { ... })
 // after opening a document, desktop/src/tiles.rs serves PNGs by URL
 ```
 
-## Web build (wasm32)
+## Web build (wasm32, reference for a future frontend)
 
-The web build runs the display core in wasm on the main thread: `TileSource`
-rasterizes visible tiles with the `vello_cpu` backend and the UI receives PNG
-blob URLs. Build and runtime choices drive the frame cost:
+The Dioxus web frontend was removed in 2026-11; these notes are kept because the next web
+frontend will work the same way: the display core runs in wasm on the main thread, `TileSource`
+rasterizes visible tiles with the `vello_cpu` backend and the UI receives PNG blob URLs. Build
+and runtime choices drive the frame cost:
 
 - **SIMD128**: `.cargo/config.toml` sets `-C target-feature=+simd128` for
   `wasm32-unknown-unknown`. wasm without SIMD is about 3x slower than native for
   the software rasterizer; with SIMD it is within 1.1-1.5x. All evergreen
   browsers support wasm SIMD128 (Chrome 91+, Firefox 89+, Safari 16.4+); builds
   for older browsers need a separate non-SIMD artifact.
-- **Frame budget**: `web_tiles::step` renders wanted tiles one at a time until a
-  ~12 ms budget is spent and continues on the next animation frame. A 512 px
-  tile costs roughly 13-15 ms in wasm SIMD, so a viewport fills progressively
-  instead of blocking the main thread for 100+ ms with a batch. Rendering
-  tile-by-tile costs about 10-15% more total raster CPU than a union batch,
-  which is traded for responsive frames.
+- **Frame budget**: the removed `web_tiles::step` rendered wanted tiles one at a time until a
+  ~12 ms budget was spent, then continued on the next animation frame. A 512 px tile costs
+  roughly 13-15 ms in wasm SIMD, so a viewport fills progressively instead of blocking the main
+  thread for 100+ ms with a batch. Rendering tile-by-tile costs about 10-15% more total raster
+  CPU than a union batch, which is traded for responsive frames.
 - Whole-page images are only used for pages up to 3 Mpx (about A4 at 160 dpi,
   roughly 70-130 ms in wasm SIMD). Larger pages, such as newspaper pages at
   7+ Mpx, use progressive time-sliced tiles instead: one whole-page pass there
   would block the main thread for 0.5-1.1 s, while tiles keep every frame short.
-- **Bounded page plan**: the plan only contains pages near the viewport and at
-  most `web_tiles::MAX_BLOB_PAGES` whole-page jobs. Planning more pages than the
-  blob cache holds makes the cache evict a page that is still planned, so the
-  next frame renders it again; on an 8-page newspaper OFD that surfaced as a
-  multi-minute freeze when switching to fit-page (fit-page makes every page
-  visible) and as a stutter in fit-width.
+- **Bounded page plan** (requirement for the new frontend): the plan must only contain pages
+  near the viewport, and at most as many whole-page jobs as the image cache can hold. Planning
+  more pages than the cache holds makes it evict a page that is still planned, so the next frame
+  renders it again; on an 8-page newspaper OFD that surfaced as a multi-minute freeze when
+  switching to fit-page. The removed `web_tiles` queue enforced this with `MAX_BLOB_PAGES = 6`.
 
 ## Known issues
 
-1. **wgpu 30 conflicts with dioxus-desktop (tao/webview2) over the windows crate version**:
-   tao depends on `windows ^0.61`, while the dx12 backend of wgpu-hal 30 needs
-   `windows ^0.62`; `gpu-allocator`'s `>=0.53,<=0.62` resolves to 0.61 in the same
-   workspace lock, which makes the wgpu-hal dx12 code fail to compile with type mismatches.
-   - Wgpu region rasterization was validated in a separate workspace without tao:
-     0.165% difference from CPU on vector pages (anti-aliasing only), 0% on image pages
-     (automatic CPU fallback).
-   - Stage one (web / desktop webview) keeps vello_cpu; stage two native (winit, no tao)
-     can enable wgpu directly, or temporarily patch `gpu-allocator` to a vendored
-     version pinned to `windows = "0.62"`.
-2. **The web wgpu backend is WebGPU-only**: the current compute pipeline requires WebGPU;
-   WebGL2 has no compute support, so the web build keeps the vello_cpu baseline and treats
-   wgpu as progressive enhancement.
-3. **UI wiring is not finished**: `PageStage` still renders `<img data:...>`; the next step
-   is to switch the page area to `<img>` tiles assembled from `webview_tiles(&plan)`
-   (desktop protocol images) or to `Canvas2dPresenter`.
+1. **wgpu major version split**: the desktop app runs iced 0.14, which pins wgpu 27, so there
+   `reader-view` builds its `wgpu27` backend and shares iced's device (zero-copy). The `wgpu30`
+   feature remains available for a future shell that creates its own device and window.
+2. **The wgpu backend needs compute**: the render pipeline is compute-based, so it requires
+   Vulkan/Metal/DX12 (or WebGPU in a browser). There is no WebGL2 path; the `vello_cpu` backend
+   remains the fallback, chosen per scene through `scene_supported_with`.
+3. **The wasm presenters are unused**: `present::canvas2d` and the `canvas` feature still compile
+   on wasm32, but no frontend consumes them since the Dioxus web build was removed (2026-11).
