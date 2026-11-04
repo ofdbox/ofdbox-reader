@@ -502,6 +502,35 @@ impl App {
         )
     }
 
+    /// Visible page slots as NDC paper rectangles.
+    ///
+    /// Drawn before the tiles, so a page flip shows a paper page immediately instead of the dark
+    /// app background while the first tiles are still rendering.
+    fn paper_quads(&self) -> Vec<[f32; 4]> {
+        let (viewport_w, viewport_h) = self.live_viewport_px();
+        let viewport_w = viewport_w.max(1) as f64;
+        let viewport_h = viewport_h.max(1) as f64;
+        let (scroll_x, scroll_y) = self.scroll();
+        let dpr = f64::from(self.dpr.max(0.25));
+        let mut quads = Vec::new();
+        for slot in &self.frame.layout.slots {
+            let x0 = (slot.left_px - scroll_x) * dpr;
+            let y0 = (slot.top_px - scroll_y) * dpr;
+            let x1 = x0 + slot.size_px.0 * dpr;
+            let y1 = y0 + slot.size_px.1 * dpr;
+            if x1 < 0.0 || y1 < 0.0 || x0 > viewport_w || y0 > viewport_h {
+                continue;
+            }
+            quads.push([
+                (2.0 * x0 / viewport_w - 1.0) as f32,
+                (1.0 - 2.0 * y0 / viewport_h) as f32,
+                (2.0 * x1 / viewport_w - 1.0) as f32,
+                (1.0 - 2.0 * y1 / viewport_h) as f32,
+            ]);
+        }
+        quads
+    }
+
     fn refresh_plan(&mut self) {
         // Fit modes resolve their zoom inside `DisplayState`, so no local zoom math is needed.
         self.display.set_viewport(self.viewport_css(), self.dpr);
@@ -1535,6 +1564,7 @@ impl App {
                 tile_targets: HashMap::new(),
                 pipeline_tiles: false,
                 overlays: Vec::new(),
+                paper: Vec::new(),
                 preview: None,
                 dpr: self.dpr,
                 session: self.session,
@@ -1559,6 +1589,7 @@ impl App {
             },
             pipeline_tiles: self.pipeline_tiles,
             overlays: self.overlay_quads(),
+            paper: self.paper_quads(),
             preview,
             dpr: self.dpr,
             session: self.session,

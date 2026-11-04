@@ -174,6 +174,9 @@ pub struct PageScene {
     /// When true, draw `tile_targets` instead of rendering tiles on the UI thread.
     pub pipeline_tiles: bool,
     pub overlays: Vec<OverlayQuad>,
+    /// Page paper quads (NDC), drawn before the tiles so a page flip shows paper instead of the
+    /// dark app background while the first tiles are still rendering.
+    pub paper: Vec<[f32; 4]>,
     /// Optional whole-page preview drawn beneath the tiles.
     pub preview: Option<PreviewImage>,
     /// Device pixel ratio, used to turn cursor positions into page millimetres.
@@ -226,6 +229,7 @@ where
             tile_targets: self.tile_targets.clone(),
             pipeline_tiles: self.pipeline_tiles,
             overlays: self.overlays.clone(),
+            paper: self.paper.clone(),
             preview: self.preview.clone(),
             session: self.session,
             render_mode: self.render_mode,
@@ -241,6 +245,7 @@ pub struct PagePrimitive {
     tile_targets: HashMap<TileKey, Arc<WgpuTarget>>,
     pipeline_tiles: bool,
     overlays: Vec<OverlayQuad>,
+    paper: Vec<[f32; 4]>,
     preview: Option<PreviewImage>,
     session: u64,
     render_mode: RenderMode,
@@ -266,6 +271,7 @@ impl shader::Primitive for PagePrimitive {
             &self.tile_targets,
             self.pipeline_tiles,
             &self.overlays,
+            &self.paper,
             self.preview.as_ref(),
             self.session,
             self.render_mode,
@@ -356,6 +362,8 @@ pub struct PagePipeline {
     overlay: wgpu::RenderPipeline,
     overlay_buffer: Option<wgpu::Buffer>,
     overlay_vertices: u32,
+    paper_buffer: Option<wgpu::Buffer>,
+    paper_vertices: u32,
     preview: Option<PreviewEntry>,
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
@@ -525,6 +533,8 @@ impl shader::Pipeline for PagePipeline {
             overlay,
             overlay_buffer: None,
             overlay_vertices: 0,
+            paper_buffer: None,
+            paper_vertices: 0,
             preview: None,
             context: Some(context),
             backend: None,
@@ -558,6 +568,7 @@ impl PagePipeline {
         tile_targets: &HashMap<TileKey, Arc<WgpuTarget>>,
         pipeline_tiles: bool,
         overlays: &[OverlayQuad],
+        paper: &[[f32; 4]],
         preview: Option<&PreviewImage>,
         session: u64,
         render_mode: RenderMode,
@@ -642,6 +653,51 @@ impl PagePipeline {
 
         self.draw_list = draw_list;
         self.evict();
+
+        // Paper rectangles: drawn in the tile pass before anything else, so a page flip shows
+        // paper immediately instead of the dark app background.
+        let mut paper_vertices = Vec::with_capacity(paper.len() * 6);
+        for rect in paper {
+            let [left, top, right, bottom] = *rect;
+            let color = [0.988, 0.988, 0.98, 1.0];
+            let a = OverlayVertex {
+                position: [left, top],
+                color,
+            };
+            let b = OverlayVertex {
+                position: [right, top],
+                color,
+            };
+            let c = OverlayVertex {
+                position: [right, bottom],
+                color,
+            };
+            let d = OverlayVertex {
+                position: [left, bottom],
+                color,
+            };
+            paper_vertices.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+        self.paper_vertices = paper_vertices.len() as u32;
+        if !paper_vertices.is_empty() {
+            let bytes = bytemuck::cast_slice(&paper_vertices);
+            let needed = bytes.len() as wgpu::BufferAddress;
+            let recreate = self
+                .paper_buffer
+                .as_ref()
+                .map_or(true, |buffer| buffer.size() < needed);
+            if recreate {
+                self.paper_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("page.paper.vertices"),
+                    size: needed.max(64),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+            }
+            if let Some(buffer) = self.paper_buffer.as_ref() {
+                queue.write_buffer(buffer, 0, bytes);
+            }
+        }
 
         // Overlay geometry: two triangles per rectangle.
         let mut vertices = Vec::with_capacity(overlays.len() * 6);
@@ -1033,6 +1089,15 @@ impl PagePipeline {
                 clip_bounds.height,
             );
             pass.set_pipeline(&self.blit);
+
+            if self.paper_vertices > 0
+                && let Some(buffer) = self.paper_buffer.as_ref()
+            {
+                pass.set_pipeline(&self.overlay);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..self.paper_vertices, 0..1);
+                pass.set_pipeline(&self.blit);
+            }
 
             if let Some(preview) = self.preview.as_ref() {
                 pass.set_bind_group(0, &preview.bind_group, &[]);
