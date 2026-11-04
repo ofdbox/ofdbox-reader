@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ofdbox_folio::ir::{CompactLevel, Group, Scene, Size};
-use ofdbox_folio::render::{RenderPlan, WgpuContext, WgpuTarget};
+use ofdbox_folio::render::{RenderPlan, WgpuBackend, WgpuContext, WgpuTarget};
 use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
 };
@@ -234,6 +234,9 @@ pub fn spawn(
             let mut preview: Option<PagePreviewService> = None;
             let mut preview_uses_targets = false;
             let mut preview_context: Option<Arc<WgpuContext>> = None;
+            // Shared-device renderer for `--pipeline-tiles`: renders the scene region directly,
+            // exactly like the UI thread does (see the RequestTile branch).
+            let mut tile_backend: Option<WgpuBackend> = None;
             // Warm-up request id whose preview events are swallowed (they are not UI frames).
             let mut warmup_request: Option<u64> = None;
             let mut tile_keys: HashMap<u64, TileKey> = HashMap::new();
@@ -277,6 +280,7 @@ pub fn spawn(
                                     preview = None;
                                     preview_uses_targets = false;
                                     preview_context = None;
+                                    tile_backend = None;
                                     warmup_request = None;
                                     tile_keys.clear();
                                     prefetch_focus = Some(0);
@@ -702,24 +706,42 @@ pub fn spawn(
                                     }
                                 }
                             }
-                            let Some(service) = preview.as_mut() else {
-                                continue;
-                            };
-                            let Some(plan) = core
+                            let Some(scene) = core
                                 .as_mut()
-                                .and_then(|core| core.page_plan(request.page).ok())
+                                .and_then(|core| core.scene(request.page).ok())
                             else {
                                 let _ = events.unbounded_send(WorkerEvent::TileFailed {
                                     key,
-                                    message: "page plan unavailable".to_owned(),
+                                    message: "page scene unavailable".to_owned(),
                                 });
                                 continue;
                             };
+                            if tile_backend.is_none() {
+                                let Some(context) = preview_context.clone() else {
+                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                        key,
+                                        message: "pipeline tiles need the shared GPU context"
+                                            .to_owned(),
+                                    });
+                                    continue;
+                                };
+                                match WgpuBackend::from_shared(Arc::clone(&context)) {
+                                    Ok(backend) => tile_backend = Some(backend),
+                                    Err(error) => {
+                                        let _ =
+                                            events.unbounded_send(WorkerEvent::TileFailed {
+                                                key,
+                                                message: error.to_string(),
+                                            });
+                                        continue;
+                                    }
+                                }
+                            }
+                            let backend = tile_backend.as_mut().expect("tile backend");
                             let Some(context) = preview_context.clone() else {
                                 let _ = events.unbounded_send(WorkerEvent::TileFailed {
                                     key,
-                                    message: "pipeline tiles need the shared GPU context"
-                                        .to_owned(),
+                                    message: "pipeline tiles need the shared GPU context".to_owned(),
                                 });
                                 continue;
                             };
@@ -738,23 +760,26 @@ pub fn spawn(
                                     continue;
                                 }
                             };
-                            match service.request_tile(request, plan, target) {
-                                Ok(id) => {
-                                    tile_keys.insert(id, key);
-                                }
-                                Err(PreviewError::QueueFull) => {
-                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
-                                        key,
-                                        message: "pipeline queue is full".to_owned(),
-                                    });
-                                }
-                                Err(PreviewError::Service(message)) => {
-                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
-                                        key,
-                                        message,
-                                    });
-                                }
+                            // Render the scene region exactly like the UI thread: routing the tile
+                            // through a `RenderPlan` applied a second page->pixel scale, so every
+                            // tile came out slightly larger than the placement it is drawn into.
+                            if let Err(error) =
+                                backend.render_region(scene.as_ref(), &target, request.origin_px)
+                            {
+                                let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                    key,
+                                    message: error.to_string(),
+                                });
+                                continue;
                             }
+                            let _ = events.unbounded_send(WorkerEvent::TileTarget {
+                                key,
+                                width: request.width,
+                                height: request.height,
+                                dpi: request.dpi,
+                                origin_px: request.origin_px,
+                                target: SharedTarget(target),
+                            });
                         }
                         WorkerCommand::CancelPreviews(generation) => {
                             if let Some(service) = preview.as_mut() {
