@@ -13,7 +13,7 @@ pub const PAGE_GAP_PX: f64 = 16.0;
 /// It behaves like the page gap: the page can be scrolled away from the edges, so the canvas shows
 /// a margin above/around the page when scrolled to the top and the page fills the viewport while
 /// scrolled through the middle (the behaviour of WPS/Acrobat readers).
-pub const CONTENT_PAD_PX: f64 = 16.0;
+pub const CONTENT_PAD_PX: f64 = 32.0;
 
 /// Position of one page in document coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
