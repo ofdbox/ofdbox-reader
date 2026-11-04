@@ -187,6 +187,8 @@ struct App {
     pan_last: Option<(f32, f32)>,
     /// Last known cursor position in window logical px.
     cursor: Option<(f32, f32)>,
+    /// Scrollbar drag: pointer offset inside the thumb, CSS px.
+    scrollbar_grab: Option<f32>,
     recent: Vec<PathBuf>,
     previews: HashMap<usize, PreviewData>,
     preview_generation: u64,
@@ -375,6 +377,7 @@ impl App {
             tool: Tool::Hand,
             pan_last: None,
             cursor: None,
+            scrollbar_grab: None,
             recent: load_recent(),
             previews: HashMap::new(),
             preview_generation: 0,
@@ -506,6 +509,132 @@ impl App {
 
     fn dpi(&self) -> u32 {
         dpi_bucket(self.display.dpi())
+    }
+
+    /// Scrollbar geometry in CSS px inside the page area:
+    /// `(track_left, thumb_top, thumb_height, viewport_height, content_height)`. `None` when the
+    /// content fits (nothing to scroll).
+    fn scrollbar_metrics(&self) -> Option<(f32, f32, f32, f32, f32)> {
+        let (viewport_width, viewport_height) = self.viewport_css();
+        let viewport_width = viewport_width as f32;
+        let viewport_height = viewport_height as f32;
+        let content_height = self.frame.layout.total_height_px as f32;
+        if content_height <= viewport_height + 1.0 {
+            return None;
+        }
+        let thumb_height = (viewport_height * viewport_height / content_height)
+            .max(28.0)
+            .min(viewport_height);
+        let max_scroll = (content_height - viewport_height).max(1.0);
+        let scroll = self.scroll().1 as f32;
+        let thumb_top = (scroll / max_scroll) * (viewport_height - thumb_height);
+        Some((
+            viewport_width - 14.0,
+            thumb_top,
+            thumb_height,
+            viewport_height,
+            content_height,
+        ))
+    }
+
+    /// Scrollbar hit test + drag: returns true when the pointer was consumed by the scrollbar.
+    fn handle_scrollbar_pointer(&mut self, kind: PointerKind, screen: (f32, f32)) -> bool {
+        let Some((track_left, thumb_top, thumb_height, viewport_height, content_height)) =
+            self.scrollbar_metrics()
+        else {
+            self.scrollbar_grab = None;
+            return false;
+        };
+        if screen.0 < track_left - 6.0 {
+            self.scrollbar_grab = None;
+            return false;
+        }
+        match kind {
+            PointerKind::Press => {
+                let grab = if screen.1 >= thumb_top && screen.1 <= thumb_top + thumb_height {
+                    screen.1 - thumb_top
+                } else {
+                    thumb_height * 0.5
+                };
+                self.scrollbar_grab = Some(grab);
+                self.scroll_from_thumb(
+                    screen.1 - grab,
+                    thumb_height,
+                    viewport_height,
+                    content_height,
+                );
+                true
+            }
+            PointerKind::Move => {
+                let Some(grab) = self.scrollbar_grab else {
+                    return false;
+                };
+                self.scroll_from_thumb(
+                    screen.1 - grab,
+                    thumb_height,
+                    viewport_height,
+                    content_height,
+                );
+                true
+            }
+            PointerKind::Release => {
+                let active = self.scrollbar_grab.is_some();
+                self.scrollbar_grab = None;
+                active
+            }
+        }
+    }
+
+    fn scroll_from_thumb(
+        &mut self,
+        thumb_top: f32,
+        thumb_height: f32,
+        viewport_height: f32,
+        content_height: f32,
+    ) {
+        let travel = (viewport_height - thumb_height).max(1.0);
+        let ratio = (thumb_top / travel).clamp(0.0, 1.0) as f64;
+        let max_scroll = f64::from((content_height - viewport_height).max(0.0));
+        let scroll = self.scroll();
+        self.display.set_scroll((scroll.0, ratio * max_scroll));
+        self.refresh_plan();
+    }
+
+    /// Existing overlays plus the scrollbar track and thumb.
+    fn overlay_quads_with_scrollbar(&self) -> Vec<OverlayQuad> {
+        let mut quads = self.overlay_quads();
+        let Some((track_left, thumb_top, thumb_height, _viewport_height, _content_height)) =
+            self.scrollbar_metrics()
+        else {
+            return quads;
+        };
+        let dpr = f64::from(self.dpr.max(0.25)) as f32;
+        let (viewport_w, viewport_h) = self.viewport_px();
+        let viewport_w = viewport_w.max(1) as f32;
+        let viewport_h = viewport_h.max(1) as f32;
+        let ndc_x = |x: f32| 2.0 * (x * dpr) / viewport_w - 1.0;
+        let ndc_y = |y: f32| 1.0 - 2.0 * (y * dpr) / viewport_h;
+        let x_left = track_left;
+        let x_right = track_left + 8.0;
+        quads.push(OverlayQuad {
+            rect: [
+                ndc_x(x_left),
+                ndc_y(0.0),
+                ndc_x(x_right),
+                ndc_y(self.viewport_css().1 as f32),
+            ],
+            color: [0.55, 0.57, 0.60, 0.16],
+        });
+        quads.push(OverlayQuad {
+            rect: [
+                ndc_x(x_left),
+                ndc_y(thumb_top),
+                ndc_x(x_right),
+                ndc_y(thumb_top + thumb_height),
+            ],
+            color: [0.62, 0.65, 0.70, 0.85],
+        });
+        quads
     }
 
     /// Whether the cursor is over the page canvas (right of the rail/sidebar, below the
@@ -1082,10 +1211,14 @@ impl App {
             Message::Page(event) => match (self.tool, event) {
                 // Hand tool: drag the page (screen-space deltas, so it also works across pages).
                 (Tool::Hand, PageEvent::Press(point)) => {
-                    self.pan_last = Some(point.screen);
+                    if !self.handle_scrollbar_pointer(PointerKind::Press, point.screen) {
+                        self.pan_last = Some(point.screen);
+                    }
                 }
                 (Tool::Hand, PageEvent::Move(point)) => {
-                    if let Some((last_x, last_y)) = self.pan_last {
+                    if self.handle_scrollbar_pointer(PointerKind::Move, point.screen) {
+                        // Scrollbar drag consumed the move.
+                    } else if let Some((last_x, last_y)) = self.pan_last {
                         let (x, y) = point.screen;
                         if x != last_x || y != last_y {
                             self.display
@@ -1096,12 +1229,19 @@ impl App {
                     }
                 }
                 (Tool::Hand, PageEvent::Release(_)) => {
+                    self.handle_scrollbar_pointer(PointerKind::Release, (0.0, 0.0));
                     self.pan_last = None;
                 }
                 (Tool::Hand, PageEvent::Pointer(kind, screen)) => match kind {
-                    PointerKind::Press => self.pan_last = Some(screen),
+                    PointerKind::Press => {
+                        if !self.handle_scrollbar_pointer(kind, screen) {
+                            self.pan_last = Some(screen);
+                        }
+                    }
                     PointerKind::Move => {
-                        if let Some((last_x, last_y)) = self.pan_last {
+                        if self.handle_scrollbar_pointer(kind, screen) {
+                            // Scrollbar drag consumed the move.
+                        } else if let Some((last_x, last_y)) = self.pan_last {
                             let (x, y) = screen;
                             if x != last_x || y != last_y {
                                 self.display
@@ -1111,9 +1251,14 @@ impl App {
                             }
                         }
                     }
-                    PointerKind::Release => self.pan_last = None,
+                    PointerKind::Release => {
+                        self.handle_scrollbar_pointer(kind, screen);
+                        self.pan_last = None;
+                    }
                 },
-                (Tool::Select, PageEvent::Pointer(..)) => {}
+                (Tool::Select, PageEvent::Pointer(kind, screen)) => {
+                    self.handle_scrollbar_pointer(kind, screen);
+                }
                 (Tool::Select, PageEvent::Press(point)) => {
                     self.selection_anchor = None;
                     self.selected_text = None;
@@ -1702,7 +1847,7 @@ impl App {
                 HashMap::new()
             },
             pipeline_tiles: self.pipeline_tiles,
-            overlays: self.overlay_quads(),
+            overlays: self.overlay_quads_with_scrollbar(),
             paper: self.paper_quads(),
             preview,
             dpr: self.dpr,
