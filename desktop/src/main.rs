@@ -180,6 +180,9 @@ struct App {
     preview_generation: u64,
     preview_requested: Option<usize>,
     preview_only: bool,
+    /// Diagnostic switch: never draw the pipeline preview (a wrong preview can look like
+    /// misaligned tiles, so it must be possible to switch it off).
+    no_preview: bool,
     pipeline_tiles: bool,
     tile_targets: HashMap<TileKey, SharedTarget>,
     tile_inflight: std::collections::HashSet<TileKey>,
@@ -296,6 +299,7 @@ impl App {
             preview_generation: 0,
             preview_requested: None,
             preview_only: false,
+            no_preview: false,
             pipeline_tiles: false,
             tile_targets: HashMap::new(),
             tile_inflight: std::collections::HashSet::new(),
@@ -331,6 +335,10 @@ impl App {
                 }
                 "--preview-only" => {
                     app.preview_only = true;
+                    index += 1;
+                }
+                "--no-preview" => {
+                    app.no_preview = true;
                     index += 1;
                 }
                 "--pipeline-tiles" => {
@@ -1410,7 +1418,11 @@ impl App {
     }
 
     fn page_area(&self) -> Element<'_, Message> {
-        let preview = self.preview_image();
+        let preview = if self.no_preview {
+            None
+        } else {
+            self.preview_image()
+        };
         let placements = if self.preview_only {
             Vec::new()
         } else {
