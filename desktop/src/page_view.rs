@@ -69,6 +69,8 @@ pub struct PagePoint {
     pub page: usize,
     pub x_mm: f64,
     pub y_mm: f64,
+    /// Pointer position inside the widget, in CSS px (used for panning and scrollbar drags).
+    pub screen: (f32, f32),
 }
 
 /// Pointer events emitted by the page shader (text selection).
@@ -310,6 +312,7 @@ impl PageScene {
                 page: placement.key.page as usize,
                 x_mm: f64::from(page_x) * 25.4 / f64::from(dpi),
                 y_mm: f64::from(page_y) * 25.4 / f64::from(dpi),
+                screen: (position.x - bounds.x, position.y - bounds.y),
             });
         }
         None

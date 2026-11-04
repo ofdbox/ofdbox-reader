@@ -297,6 +297,34 @@ pub fn segment_button(
     }
 }
 
+/// Canvas tool toggle inside the command-bar tool group.
+///
+/// The active tool keeps the accent tint so the current mode is readable at a glance, mirroring
+/// the rail buttons.
+pub fn tool_button(skin: Skin, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let background = if active {
+            Some(skin.accent_soft.into())
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => Some(skin.hover.into()),
+                _ => None,
+            }
+        };
+        button::Style {
+            background,
+            text_color: if active { skin.accent } else { skin.text_muted },
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 6.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// Rail entry: highlighted with the accent tint when its panel is open.
 pub fn rail_button(skin: Skin, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_theme, status| {
@@ -388,6 +416,10 @@ pub enum Glyph {
     File,
     Clock,
     Folder,
+    /// Text/graphics selection tool (arrow pointer).
+    Cursor,
+    /// Panning tool (open hand).
+    Hand,
 }
 
 /// A canvas program that paints one [`Glyph`].
@@ -629,6 +661,23 @@ impl Pen {
                     true,
                 )],
                 Vec::new(),
+            ),
+            Glyph::Cursor => (
+                Vec::new(),
+                vec![self.polyline(
+                    &[(4.0, 4.0), (11.07, 21.0), (13.58, 13.61), (21.0, 11.07)],
+                    true,
+                )],
+            ),
+            Glyph::Hand => (
+                Vec::new(),
+                vec![
+                    self.round_rect(6.9, 7.0, 2.3, 7.0, 1.15),
+                    self.round_rect(9.9, 5.6, 2.3, 8.4, 1.15),
+                    self.round_rect(12.9, 6.0, 2.3, 8.0, 1.15),
+                    self.round_rect(15.9, 7.4, 2.3, 6.6, 1.15),
+                    self.round_rect(6.0, 11.4, 13.2, 8.6, 4.3),
+                ],
             ),
         }
     }

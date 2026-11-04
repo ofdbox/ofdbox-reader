@@ -179,6 +179,10 @@ struct App {
     font_status: Option<String>,
     selection_anchor: Option<TextPosition>,
     selected_text: Option<String>,
+    /// Canvas tool selected in the command bar.
+    tool: Tool,
+    /// Last pointer position of an in-progress hand-tool drag (CSS px inside the page area).
+    pan_last: Option<(f32, f32)>,
     recent: Vec<PathBuf>,
     previews: HashMap<usize, PreviewData>,
     preview_generation: u64,
@@ -242,6 +246,16 @@ fn worker_event_stream() -> impl Stream<Item = Message> {
     })
 }
 
+/// Canvas interaction mode offered by the command bar.
+///
+/// Only the selection is tracked for now: the page view does not act on the mode yet, so the
+/// buttons are UI state only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Select,
+    Hand,
+}
+
 #[derive(Debug, Clone)]
 enum Message {
     OpenFile,
@@ -262,6 +276,7 @@ enum Message {
     FontIgnore,
     ToggleSidebar(SidebarTab),
     CloseSidebar,
+    SetTool(Tool),
     SearchChanged(String),
     SearchSubmit,
     Scroll(mouse::ScrollDelta),
@@ -352,6 +367,8 @@ impl App {
             font_status: None,
             selection_anchor: None,
             selected_text: None,
+            tool: Tool::Hand,
+            pan_last: None,
             recent: load_recent(),
             previews: HashMap::new(),
             preview_generation: 0,
@@ -946,6 +963,9 @@ impl App {
                 self.sidebar = None;
                 self.refresh_plan();
             }
+            Message::SetTool(tool) => {
+                self.tool = tool;
+            }
             Message::SearchChanged(query) => self.search_query = query,
             Message::SearchSubmit => {
                 if !self.search_query.trim().is_empty() {
@@ -1029,19 +1049,37 @@ impl App {
                     let _ = self.worker.send(WorkerCommand::SaveAttachment { id, path });
                 }
             }
-            Message::Page(event) => match event {
-                PageEvent::Press(point) => {
+            Message::Page(event) => match (self.tool, event) {
+                // Hand tool: drag the page (screen-space deltas, so it also works across pages).
+                (Tool::Hand, PageEvent::Press(point)) => {
+                    self.pan_last = Some(point.screen);
+                }
+                (Tool::Hand, PageEvent::Move(point)) => {
+                    if let Some((last_x, last_y)) = self.pan_last {
+                        let (x, y) = point.screen;
+                        if x != last_x || y != last_y {
+                            self.display
+                                .scroll_by(-f64::from(x - last_x), -f64::from(y - last_y));
+                            self.pan_last = Some((x, y));
+                            self.refresh_plan();
+                        }
+                    }
+                }
+                (Tool::Hand, PageEvent::Release(_)) => {
+                    self.pan_last = None;
+                }
+                (Tool::Select, PageEvent::Press(point)) => {
                     self.selection_anchor = None;
                     self.selected_text = None;
                     self.selection_overlays.clear();
                     self.request_hit(point);
                 }
-                PageEvent::Move(point) => {
+                (Tool::Select, PageEvent::Move(point)) => {
                     if self.selection_anchor.is_some() {
                         self.request_selection(point);
                     }
                 }
-                PageEvent::Release(point) => {
+                (Tool::Select, PageEvent::Release(point)) => {
                     if self.selection_anchor.is_some() {
                         self.request_selection(point);
                     }
@@ -1152,6 +1190,31 @@ impl App {
         .style(ui::primary_button(skin))
         .on_press(Message::OpenFile);
 
+        // Canvas tools: selection and panning. Icon-only, compact, grouped like the page/zoom
+        // clusters next to them.
+        let tools = container(
+            row![
+                tool_button(
+                    skin,
+                    Glyph::Cursor,
+                    self.tool == Tool::Select,
+                    Message::SetTool(Tool::Select),
+                ),
+                tool_button(
+                    skin,
+                    Glyph::Hand,
+                    self.tool == Tool::Hand,
+                    Message::SetTool(Tool::Hand),
+                ),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+        )
+        .padding([0, 3])
+        .height(Length::Fixed(32.0))
+        .align_y(Alignment::Center)
+        .style(ui::group(skin));
+
         let left = row![
             open,
             icon_button(
@@ -1162,6 +1225,8 @@ impl App {
                 ui::ghost_button(skin),
                 Message::ToggleSidebar(SidebarTab::Recent),
             ),
+            divider(skin, 22.0),
+            tools,
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -2319,6 +2384,24 @@ fn segment<'a>(skin: Skin, glyph: Glyph, size: f32, message: Message) -> Element
         .style(ui::segment_button(skin, false))
         .on_press(message)
         .into()
+}
+
+/// Tool toggle inside the command-bar tool group.
+fn tool_button<'a>(
+    skin: Skin,
+    glyph: Glyph,
+    active: bool,
+    message: Message,
+) -> Element<'a, Message> {
+    button(centered(
+        Icon::new(glyph, if active { skin.accent } else { skin.text_muted }).view(16.0),
+    ))
+    .width(Length::Fixed(28.0))
+    .height(Length::Fixed(28.0))
+    .padding(0)
+    .style(ui::tool_button(skin, active))
+    .on_press(message)
+    .into()
 }
 
 /// Fill the parent and center the content on both axes (fixed-size buttons).
