@@ -149,6 +149,9 @@ struct App {
     window_id: Option<window::Id>,
     window_size: (f32, f32),
     dpr: f32,
+    /// Window resize debounce: keep the previous frame until the drag settles.
+    resize_pending: bool,
+    resize_deadline: Option<std::time::Instant>,
 
     path: Option<PathBuf>,
     doc_name: String,
@@ -241,6 +244,8 @@ enum Message {
     SearchSubmit,
     Scroll(mouse::ScrollDelta),
     Resize(Size),
+    /// Debounce tick: refreshes the frame plan once a window drag settles.
+    ResizeTick,
     WindowFound(Option<window::Id>),
     ScaleFactor(f32),
     PasswordInput(String),
@@ -272,6 +277,8 @@ impl App {
             window_id: None,
             window_size: (1200.0, 860.0),
             dpr: 1.0,
+            resize_pending: false,
+            resize_deadline: None,
             path: None,
             doc_name: String::new(),
             session: 0,
@@ -860,8 +867,25 @@ impl App {
                 self.scroll_by(-f64::from(dy) * SCROLL_STEP);
             }
             Message::Resize(size) => {
+                // Dragging the window fires this per frame. Rebuilding the plan each time makes
+                // the old tiles leave the draw list while the new ones are still rendering, so
+                // the black background flashes through. Keep the previous frame and refresh once
+                // the drag settles (see `Message::ResizeTick`).
                 self.window_size = (size.width, size.height);
-                self.refresh_plan();
+                self.resize_pending = true;
+                self.resize_deadline =
+                    Some(std::time::Instant::now() + std::time::Duration::from_millis(120));
+            }
+            Message::ResizeTick => {
+                if self.resize_pending
+                    && self
+                        .resize_deadline
+                        .is_some_and(|deadline| std::time::Instant::now() >= deadline)
+                {
+                    self.resize_pending = false;
+                    self.resize_deadline = None;
+                    self.refresh_plan();
+                }
             }
             Message::WindowFound(id) => {
                 self.window_id = id;
@@ -961,7 +985,7 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut subscriptions = vec![
             Subscription::run(worker_event_stream),
             keyboard::listen().map(Message::Key),
             iced::event::listen_with(|event, _status, _window| match event {
@@ -971,7 +995,12 @@ impl App {
                 _ => None,
             }),
             window::resize_events().map(|(_, size)| Message::Resize(size)),
-        ])
+        ];
+        // Only tick while a window drag is pending, so an idle app does not repaint every frame.
+        if self.resize_pending {
+            subscriptions.push(window::frames().map(|_| Message::ResizeTick));
+        }
+        Subscription::batch(subscriptions)
     }
 
     fn view(&self) -> Element<'_, Message> {
