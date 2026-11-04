@@ -198,7 +198,25 @@ impl DisplayState {
         self.viewport_css = viewport;
         self.dpr = dpr;
         self.layout = None;
-        if self.mode.is_fit() {
+        self.resolve_mode_zoom();
+        self.clamp_scroll();
+    }
+
+    /// Set the display mode (fit modes and actual size recompute the zoom).
+    pub fn set_mode(&mut self, mode: DisplayMode) {
+        self.mode = mode;
+        self.resolve_mode_zoom();
+        self.layout = None;
+        self.clamp_scroll();
+    }
+
+    /// Resolve the zoom for modes that derive it from the viewport.
+    ///
+    /// Fit modes compute it from the page table, and `ActualSize` is fixed at 100%: selecting it
+    /// must reset a manual zoom (previously it kept the previous factor, so "1:1" did nothing
+    /// once the user had zoomed).
+    fn resolve_mode_zoom(&mut self) {
+        if self.mode.is_fit() || self.mode == DisplayMode::ActualSize {
             self.zoom = clamp_zoom(zoom_for_mode(
                 self.mode,
                 self.viewport_css,
@@ -207,23 +225,6 @@ impl DisplayState {
                 self.zoom,
             ));
         }
-        self.clamp_scroll();
-    }
-
-    /// Set the display mode (fit modes recompute the zoom).
-    pub fn set_mode(&mut self, mode: DisplayMode) {
-        self.mode = mode;
-        if mode.is_fit() {
-            self.zoom = clamp_zoom(zoom_for_mode(
-                mode,
-                self.viewport_css,
-                &self.page_sizes,
-                self.current,
-                self.zoom,
-            ));
-        }
-        self.layout = None;
-        self.clamp_scroll();
     }
 
     /// Set the zoom manually (switches to Custom mode).
@@ -252,15 +253,7 @@ impl DisplayState {
         self.current = page;
         self.scroll = (0.0, 0.0);
         self.layout = None;
-        if self.mode.is_fit() {
-            self.zoom = clamp_zoom(zoom_for_mode(
-                self.mode,
-                self.viewport_css,
-                &self.page_sizes,
-                self.current,
-                self.zoom,
-            ));
-        }
+        self.resolve_mode_zoom();
     }
 
     /// Note which page the viewport currently shows without changing the scroll offset.
@@ -799,5 +792,26 @@ mod tests {
         display.note_visible_page(1);
         assert_eq!(display.current_page(), 1);
         assert_eq!(display.scroll(), scroll);
+    }
+
+    #[test]
+    fn actual_size_resets_a_manual_zoom() {
+        use crate::geometry::DisplayMode;
+
+        let mut display = DisplayState::new();
+        display.set_page_sizes(vec![(210.0, 297.0)]);
+        display.set_viewport((400.0, 300.0), 1.0);
+        display.set_mode(DisplayMode::FitWidth);
+        assert!(
+            display.zoom() < 0.7,
+            "fit width should shrink an A4 page into 400 px: {}",
+            display.zoom()
+        );
+        display.set_zoom(2.5);
+        assert_eq!(display.mode(), DisplayMode::Custom);
+        // Selecting 1:1 after zooming must reset the factor (it used to keep the manual zoom).
+        display.set_mode(DisplayMode::ActualSize);
+        assert_eq!(display.mode(), DisplayMode::ActualSize);
+        assert_eq!(display.zoom(), 1.0);
     }
 }
