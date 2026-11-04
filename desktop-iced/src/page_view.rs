@@ -30,6 +30,16 @@ const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
 /// [`shared_wgpu_context`] instead of creating a second GPU device.
 static SHARED_CONTEXT: OnceLock<Arc<WgpuContext>> = OnceLock::new();
 
+thread_local! {
+    /// CPU rasterizer for tiles the wgpu backend cannot draw.
+    ///
+    /// `vello_cpu`'s dispatcher is not `Sync`, so a pipeline cannot own it: iced stores
+    /// pipelines in a shared renderer. The pipeline only ever renders on the render thread,
+    /// so the rasterizer lives there and keeps its font/image caches across frames.
+    static CPU_FALLBACK: std::cell::RefCell<Option<CpuRasterizer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Returns the wgpu context shared with iced, once the page pipeline has been created.
 pub fn shared_wgpu_context() -> Option<Arc<WgpuContext>> {
     SHARED_CONTEXT.get().cloned()
@@ -349,9 +359,6 @@ pub struct PagePipeline {
     preview: Option<PreviewEntry>,
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
-    /// CPU fallback for tiles the wgpu backend cannot draw; kept across frames so its
-    /// font/image caches survive scrolling and it charges the shared image budget.
-    cpu_fallback: Option<CpuRasterizer>,
     tiles: HashMap<TileKey, TileEntry>,
     bytes: usize,
     frame: u64,
@@ -521,7 +528,6 @@ impl shader::Pipeline for PagePipeline {
             preview: None,
             context: Some(context),
             backend: None,
-            cpu_fallback: None,
             tiles: HashMap::new(),
             bytes: 0,
             frame: 0,
@@ -567,7 +573,7 @@ impl PagePipeline {
             self.preview = None;
             // Asset ids restart per document, so a cached fallback rasterizer must not
             // outlive the session whose fonts/images it decoded.
-            self.cpu_fallback = None;
+            CPU_FALLBACK.with(|slot| *slot.borrow_mut() = None);
             self.identity = Some(identity);
         }
         if !self.ensure_backend(device, queue) {
@@ -868,10 +874,12 @@ impl PagePipeline {
             dpi,
         };
         let image = {
-            let cpu = self
-                .cpu_fallback
-                .get_or_insert_with(|| CpuRasterizer::with_shared_budget(shared_image_budget()));
-            let Ok(image) = cpu.rasterize_scene(scene, &view) else {
+            let cached = CPU_FALLBACK.with(|slot| slot.borrow_mut().take());
+            let mut cpu = cached
+                .unwrap_or_else(|| CpuRasterizer::with_shared_budget(shared_image_budget()));
+            let rasterized = cpu.rasterize_scene(scene, &view);
+            CPU_FALLBACK.with(|slot| *slot.borrow_mut() = Some(cpu));
+            let Ok(image) = rasterized else {
                 return false;
             };
             image

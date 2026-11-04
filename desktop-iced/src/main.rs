@@ -6,6 +6,7 @@
 
 mod page_view;
 mod plan;
+mod ui;
 mod worker;
 
 use std::collections::HashMap;
@@ -16,12 +17,18 @@ use iced::futures::channel::mpsc::{Sender, UnboundedReceiver};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard;
 use iced::mouse;
+use iced::widget::pick_list;
 use iced::widget::shader;
 use iced::widget::{
     Space, button, column, container, image, row, scrollable, stack, text, text_input, toggler,
 };
 use iced::window;
-use iced::{Alignment, ContentFit, Element, Length, Size, Subscription, Task, Theme};
+use iced::{
+    Alignment, Border, Color, ContentFit, Element, Length, Padding, Shadow, Size, Subscription,
+    Task, Theme,
+};
+
+use ui::{Glyph, Icon, Skin};
 
 use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition};
@@ -34,10 +41,19 @@ use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, PreviewImage, Rend
 use plan::{ViewParams, current_page, plan};
 use worker::{SharedTarget, WorkerCommand, WorkerEvent};
 
-const TOOLBAR_HEIGHT: f32 = 44.0;
-const STATUS_HEIGHT: f32 = 28.0;
-const SIDEBAR_WIDTH: f32 = 220.0;
+/// Window chrome measurements, in logical pixels.
+///
+/// The window keeps its native decorations, so the in-app chrome is only the command bar and
+/// the status bar. Each owns its hairline, hence the one-pixel-short constants.
+const COMMAND_BAR_HEIGHT: f32 = 55.0;
+const STATUS_HEIGHT: f32 = 25.0;
+/// Total vertical space consumed by the chrome rows, hairlines included.
+const CHROME_HEIGHT: f32 = COMMAND_BAR_HEIGHT + STATUS_HEIGHT + 2.0;
+const RAIL_WIDTH: f32 = 52.0;
+const SIDEBAR_WIDTH: f32 = 288.0;
 const SCROLL_STEP: f64 = 48.0;
+/// Characters of the document title shown in the command bar before it is elided.
+const TITLE_CHARS: usize = 18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarTab {
@@ -49,6 +65,14 @@ enum SidebarTab {
 }
 
 impl SidebarTab {
+    const ALL: [Self; 5] = [
+        Self::Thumbnails,
+        Self::Outline,
+        Self::Attachments,
+        Self::Search,
+        Self::Recent,
+    ];
+
     fn label(self) -> &'static str {
         match self {
             Self::Thumbnails => "缩略图",
@@ -58,7 +82,48 @@ impl SidebarTab {
             Self::Recent => "最近",
         }
     }
+
+    /// Glyph shown on the tool rail.
+    fn icon(self) -> Glyph {
+        match self {
+            Self::Thumbnails => Glyph::Grid,
+            Self::Outline => Glyph::List,
+            Self::Attachments => Glyph::File,
+            Self::Search => Glyph::Search,
+            Self::Recent => Glyph::Clock,
+        }
+    }
 }
+
+/// Zoom mode wrapper so the mode can be offered through a `pick_list` (needs `Display`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ZoomMode(DisplayMode);
+
+impl ZoomMode {
+    /// Short caption for the command bar (`DisplayMode::label` is a full sentence).
+    fn short(self) -> &'static str {
+        match self.0 {
+            DisplayMode::ActualSize => "1:1",
+            DisplayMode::FitWidth => "适宽",
+            DisplayMode::FitHeight => "适高",
+            DisplayMode::FitPage => "整页",
+            DisplayMode::Custom => "自定义",
+        }
+    }
+}
+
+impl std::fmt::Display for ZoomMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.short())
+    }
+}
+
+const ZOOM_MODES: [ZoomMode; 4] = [
+    ZoomMode(DisplayMode::ActualSize),
+    ZoomMode(DisplayMode::FitWidth),
+    ZoomMode(DisplayMode::FitHeight),
+    ZoomMode(DisplayMode::FitPage),
+];
 
 struct PasswordPrompt {
     input: String,
@@ -177,6 +242,7 @@ enum Message {
     LoadFonts,
     FontIgnore,
     ToggleSidebar(SidebarTab),
+    CloseSidebar,
     SearchChanged(String),
     SearchSubmit,
     Scroll(mouse::ScrollDelta),
@@ -230,7 +296,7 @@ impl App {
             outline: Vec::new(),
             attachments: Vec::new(),
             thumbnails: HashMap::new(),
-            sidebar: None,
+            sidebar: Some(SidebarTab::Thumbnails),
             search_query: String::new(),
             search_hits: Vec::new(),
             search_overlays: Vec::new(),
@@ -336,8 +402,8 @@ impl App {
             0.0
         };
         (
-            f64::from((self.window_size.0 - sidebar).max(120.0)),
-            f64::from((self.window_size.1 - TOOLBAR_HEIGHT - STATUS_HEIGHT).max(120.0)),
+            f64::from((self.window_size.0 - RAIL_WIDTH - sidebar).max(120.0)),
+            f64::from((self.window_size.1 - CHROME_HEIGHT).max(120.0)),
         )
     }
 
@@ -798,6 +864,10 @@ impl App {
                 }
                 self.refresh_plan();
             }
+            Message::CloseSidebar => {
+                self.sidebar = None;
+                self.refresh_plan();
+            }
             Message::SearchChanged(query) => self.search_query = query,
             Message::SearchSubmit => {
                 if !self.search_query.trim().is_empty() {
@@ -913,7 +983,7 @@ impl App {
     }
 
     fn theme(&self) -> Theme {
-        if self.dark { Theme::Dark } else { Theme::Light }
+        ui::theme(self.dark)
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -931,116 +1001,446 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let toolbar = self.toolbar();
-        let body: Element<'_, Message> = if self.sidebar.is_some() {
-            row![self.sidebar(), self.page_area()]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into()
-        } else {
-            self.page_area()
-        };
-        let status = self.status_bar();
-        let base = column![toolbar, body, status]
+        let skin = Skin::new(self.dark);
+
+        let mut body = row![self.rail(skin)]
             .width(Length::Fill)
             .height(Length::Fill);
+        if self.sidebar.is_some() {
+            body = body.push(self.panel(skin));
+        }
+        body = body.push(self.stage(skin));
+
+        let base = column![
+            self.command_bar(skin),
+            hairline(skin),
+            body,
+            hairline(skin),
+            self.status_bar(skin),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
 
         let mut content: Element<'_, Message> = base.into();
         if self.selected_text.is_some() {
-            content = stack![content, self.selection_card()].into();
+            content = stack![content, self.selection_card(skin)].into();
         }
         if self.password.is_some() {
-            content = stack![content, self.password_overlay()].into();
+            content = stack![content, self.password_overlay(skin)].into();
         } else if self.settings_open {
-            content = stack![content, self.settings_overlay()].into();
+            content = stack![content, self.settings_overlay(skin)].into();
         } else if self.missing_fonts {
-            content = stack![content, self.font_overlay()].into();
+            content = stack![content, self.font_overlay(skin)].into();
         }
         content
     }
 
-    fn toolbar(&self) -> Element<'_, Message> {
-        let count = self.page_sizes.len();
-        let page_label = if count == 0 {
+    /// Primary command bar: document identity and actions on the left, page/zoom in the
+    /// middle, view toggles on the right.
+    fn command_bar(&self, skin: Skin) -> Element<'_, Message> {
+        let total = self.page_sizes.len();
+        let page_label = if total == 0 {
             "0 / 0".to_owned()
         } else {
-            format!("{} / {}", self.current + 1, count)
+            format!("{} / {}", self.current + 1, total)
         };
+        let zoom_label = format!("{:.0}%", self.effective_zoom() * 100.0);
 
-        let mut modes = row![].spacing(4);
-        for (mode, label) in [
-            (DisplayMode::ActualSize, "1:1"),
-            (DisplayMode::FitWidth, "适宽"),
-            (DisplayMode::FitHeight, "适高"),
-            (DisplayMode::FitPage, "整页"),
-        ] {
-            let active = self.mode == mode;
-            modes = modes.push(
-                button(text(label))
-                    .padding([4, 8])
-                    .style(if active {
-                        button::primary
-                    } else {
-                        button::secondary
-                    })
-                    .on_press(Message::SetMode(mode)),
-            );
-        }
+        let open = button(vcenter(
+            row![
+                Icon::new(Glyph::Folder, skin.on_accent).view(14.0),
+                label("打开".to_owned(), 12.0, skin.on_accent),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ))
+        .padding([0, 13])
+        .height(Length::Fixed(32.0))
+        .style(ui::primary_button(skin))
+        .on_press(Message::OpenFile);
 
-        let mut side = row![].spacing(2);
-        for tab in [
-            SidebarTab::Thumbnails,
-            SidebarTab::Outline,
-            SidebarTab::Attachments,
-            SidebarTab::Search,
-            SidebarTab::Recent,
-        ] {
+        let left = row![
+            open,
+            icon_button(
+                Glyph::Clock,
+                skin.text_muted,
+                16.0,
+                32.0,
+                ui::ghost_button(skin),
+                Message::ToggleSidebar(SidebarTab::Recent),
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        let page_nav = container(
+            row![
+                segment(skin, Glyph::ChevronLeft, 16.0, Message::PrevPage),
+                container(label(page_label, 12.0, skin.text))
+                    .width(Length::Fixed(76.0))
+                    .height(Length::Fixed(28.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                segment(skin, Glyph::ChevronRight, 16.0, Message::NextPage),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+        )
+        .padding([0, 3])
+        .height(Length::Fixed(32.0))
+        .align_y(Alignment::Center)
+        .style(ui::group(skin));
+
+        let mode = pick_list(
+            &ZOOM_MODES[..],
+            Some(ZoomMode(self.mode)),
+            |mode| Message::SetMode(mode.0),
+        )
+        .width(Length::Fixed(84.0))
+        .padding([0, 8])
+        .text_size(12.0)
+        .style(move |_theme, _status| pick_list::Style {
+            text_color: skin.text,
+            placeholder_color: skin.text_faint,
+            handle_color: skin.text_faint,
+            background: skin.surface.into(),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 6.0.into(),
+            },
+        });
+
+        let zoom = container(
+            row![
+                mode,
+                segment(skin, Glyph::Minus, 16.0, Message::ZoomOut),
+                container(label(zoom_label, 12.0, skin.text))
+                    .width(Length::Fixed(50.0))
+                    .height(Length::Fixed(28.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                segment(skin, Glyph::Plus, 16.0, Message::ZoomIn),
+                segment(
+                    skin,
+                    Glyph::Expand,
+                    15.0,
+                    Message::SetMode(DisplayMode::FitPage),
+                ),
+            ]
+            .spacing(2)
+            .align_y(Alignment::Center),
+        )
+        .padding([0, 3])
+        .height(Length::Fixed(32.0))
+        .align_y(Alignment::Center)
+        .style(ui::group(skin));
+
+        let center = row![page_nav, zoom].spacing(10).align_y(Alignment::Center);
+
+        let continuous = row![
+            label("连续".to_owned(), 11.0, skin.text_muted),
+            container(toggler(self.continuous).on_toggle(Message::ToggleContinuous))
+                .height(Length::Fixed(20.0))
+                .align_y(Alignment::Center),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+
+        let backend = button(vcenter(
+            row![
+                dot(skin, skin.success, 6.0),
+                label(self.render_mode.label().to_owned(), 10.0, skin.text_muted),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        ))
+        .padding([0, 10])
+        .height(Length::Fixed(24.0))
+        .style(ui::chip_button(skin))
+        .on_press(Message::ToggleRenderMode);
+
+        let right = row![
+            continuous,
+            divider(skin, 20.0),
+            icon_button(
+                Glyph::Search,
+                skin.text_muted,
+                16.0,
+                32.0,
+                ui::ghost_button(skin),
+                Message::ToggleSidebar(SidebarTab::Search),
+            ),
+            backend,
+            icon_button(
+                Glyph::Sliders,
+                skin.text_muted,
+                16.0,
+                32.0,
+                ui::ghost_button(skin),
+                Message::ToggleSettings,
+            ),
+            icon_button(
+                Glyph::Theme,
+                skin.text_muted,
+                16.0,
+                32.0,
+                ui::ghost_button(skin),
+                Message::ToggleTheme,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        container(
+            row![
+                container(left).width(Length::Fill).align_x(Alignment::Start),
+                center,
+                container(right).width(Length::Fill).align_x(Alignment::End),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(COMMAND_BAR_HEIGHT))
+        .padding([0, 14])
+        .align_y(Alignment::Center)
+        .style(ui::chrome(skin))
+        .into()
+    }
+
+    /// Narrow tool rail: one entry per side panel.
+    fn rail(&self, skin: Skin) -> Element<'_, Message> {
+        let mut items = column![].spacing(4).align_x(Alignment::Center);
+        for tab in SidebarTab::ALL {
             let active = self.sidebar == Some(tab);
-            side = side.push(
-                button(text(tab.label()))
-                    .padding([4, 6])
-                    .style(if active {
-                        button::primary
-                    } else {
-                        button::secondary
-                    })
+            let color = if active { skin.accent } else { skin.text_faint };
+            items = items.push(
+                button(centered(Icon::new(tab.icon(), color).view(18.0)))
+                    .width(Length::Fixed(36.0))
+                    .height(Length::Fixed(36.0))
+                    .padding(0)
+                    .style(ui::rail_button(skin, active))
                     .on_press(Message::ToggleSidebar(tab)),
             );
         }
 
         container(
-            row![
-                button("打开").on_press(Message::OpenFile),
-                button("上一页").on_press(Message::PrevPage),
-                text(page_label).width(Length::Fixed(64.0)),
-                button("下一页").on_press(Message::NextPage),
-                Space::new().width(Length::Fixed(6.0)),
-                modes,
-                Space::new().width(Length::Fixed(6.0)),
-                button("−").on_press(Message::ZoomOut),
-                text(format!("{:.0}%", self.effective_zoom() * 100.0)).width(Length::Fixed(52.0)),
-                button("+").on_press(Message::ZoomIn),
-                Space::new().width(Length::Fixed(6.0)),
-                toggler(self.continuous).on_toggle(Message::ToggleContinuous),
-                Space::new().width(Length::Fixed(6.0)),
-                side,
-                Space::new().width(Length::Fill),
-                button(text(format!("{} 渲染", self.render_mode.label())))
-                    .padding([4, 6])
-                    .on_press(Message::ToggleRenderMode),
-                button("设置")
-                    .padding([4, 6])
-                    .on_press(Message::ToggleSettings),
-                toggler(self.dark).on_toggle(|_| Message::ToggleTheme),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .padding([6, 8]),
+            column![items, Space::new().height(Length::Fill)]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .padding([10, 0]),
         )
-        .width(Length::Fill)
-        .height(Length::Fixed(TOOLBAR_HEIGHT))
-        .style(container::bordered_box)
+        .width(Length::Fixed(RAIL_WIDTH))
+        .height(Length::Fill)
+        .style(ui::surface(skin, skin.rail))
         .into()
+    }
+
+    /// Side panel: title row plus the tab content.
+    fn panel(&self, skin: Skin) -> Element<'_, Message> {
+        let tab = self.sidebar.unwrap_or(SidebarTab::Thumbnails);
+        let content: Element<'_, Message> = match tab {
+            SidebarTab::Thumbnails => self.thumbnails_panel(skin),
+            SidebarTab::Outline => self.outline_panel(),
+            SidebarTab::Attachments => self.attachments_panel(),
+            SidebarTab::Search => self.search_panel(),
+            SidebarTab::Recent => self.recent_panel(),
+        };
+        let hint = match tab {
+            SidebarTab::Thumbnails => format!("{} 页", self.page_sizes.len()),
+            SidebarTab::Outline => format!("{} 项", self.outline.len()),
+            SidebarTab::Attachments => format!("{} 个", self.attachments.len()),
+            SidebarTab::Search => format!("{} 处", self.search_hits.len()),
+            SidebarTab::Recent => format!("{} 项", self.recent.len()),
+        };
+
+        let header = row![
+            label(tab.label().to_owned(), 13.0, skin.text),
+            label(hint, 11.0, skin.text_faint),
+            Space::new().width(Length::Fill),
+            icon_button(
+                Glyph::Close,
+                skin.text_faint,
+                14.0,
+                26.0,
+                ui::ghost_button(skin),
+                Message::CloseSidebar,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        container(
+            column![
+                container(header)
+                    .width(Length::Fill)
+                    .height(Length::Fixed(46.0))
+                    .padding([0, 14])
+                    .align_y(Alignment::Center),
+                hairline(skin),
+                container(content)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .padding([10, 12]),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
+        )
+        .width(Length::Fixed(SIDEBAR_WIDTH))
+        .height(Length::Fill)
+        .style(ui::surface(skin, skin.surface))
+        .into()
+    }
+
+    /// Canvas column: the rendered pages plus either the welcome card or the floating pager.
+    fn stage(&self, skin: Skin) -> Element<'_, Message> {
+        let canvas_area = container(self.page_area())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(ui::surface(skin, skin.canvas));
+
+        if self.page_sizes.is_empty() {
+            return stack![
+                canvas_area,
+                container(self.welcome(skin))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center(Length::Fill),
+            ]
+            .into();
+        }
+
+        if self.placements.is_empty() && self.previews.is_empty() {
+            return stack![
+                canvas_area,
+                container(text("正在渲染…").size(12).color(skin.text_faint))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center(Length::Fill),
+            ]
+            .into();
+        }
+
+        stack![
+            canvas_area,
+            container(self.page_pill(skin))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::End)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 18.0,
+                    left: 0.0,
+                }),
+        ]
+        .into()
+    }
+
+    /// Empty state: drop-in card with the primary action and the recent documents.
+    fn welcome(&self, skin: Skin) -> Element<'_, Message> {
+        let mark = container(Icon::new(Glyph::File, skin.on_accent).view(22.0))
+            .center(Length::Fixed(44.0))
+            .style(move |_| container::Style {
+                background: Some(skin.accent.into()),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 12.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let mut card = column![
+            mark,
+            text("打开一个文档开始").size(17).color(skin.text),
+            text("支持 OFD 版式文档、PDF、DOCX 与 Markdown")
+                .size(11)
+                .color(skin.text_faint),
+            button(vcenter(text("打开文档").size(12).color(skin.on_accent)))
+                .padding([0, 18])
+                .height(Length::Fixed(34.0))
+                .style(ui::primary_button(skin))
+                .on_press(Message::OpenFile),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center);
+
+        if !self.recent.is_empty() {
+            card = card.push(
+                container(Space::new())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(ui::hairline(skin)),
+            );
+            card = card.push(text("最近打开").size(11).color(skin.text_faint));
+            for path in self.recent.iter().take(4) {
+                card = card.push(
+                    button(vcenter(
+                        row![
+                            Icon::new(Glyph::File, skin.text_faint).view(14.0),
+                            label(file_name(path), 12.0, skin.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ))
+                    .padding([0, 8])
+                    .width(Length::Fixed(300.0))
+                    .height(Length::Fixed(30.0))
+                    .style(ui::ghost_button(skin))
+                    .on_press(Message::OpenFileFrom(path.clone())),
+                );
+            }
+        }
+
+        container(card)
+            .width(Length::Fixed(380.0))
+            .padding([26, 28])
+            .style(ui::floating(skin, 16.0))
+            .into()
+    }
+
+    /// Floating pager drawn over the bottom of the canvas.
+    fn page_pill(&self, skin: Skin) -> Element<'_, Message> {
+        let page = format!("第 {} 页", self.current + 1);
+        let zoom = format!("{:.0}%", self.effective_zoom() * 100.0);
+
+        let bar = row![
+            segment(skin, Glyph::ChevronLeft, 15.0, Message::PrevPage),
+            container(label(page, 11.0, skin.text))
+                .width(Length::Fixed(62.0))
+                .height(Length::Fixed(28.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            segment(skin, Glyph::ChevronRight, 15.0, Message::NextPage),
+            divider(skin, 18.0),
+            segment(skin, Glyph::Minus, 14.0, Message::ZoomOut),
+            container(label(zoom, 11.0, skin.text))
+                .width(Length::Fixed(44.0))
+                .height(Length::Fixed(28.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            segment(skin, Glyph::Plus, 14.0, Message::ZoomIn),
+            divider(skin, 18.0),
+            segment(
+                skin,
+                Glyph::Expand,
+                13.0,
+                Message::SetMode(DisplayMode::FitPage),
+            ),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+
+        container(bar)
+            .padding([0, 8])
+            .height(Length::Fixed(42.0))
+            .align_y(Alignment::Center)
+            .style(ui::floating(skin, 21.0))
+            .into()
     }
 
     fn page_area(&self) -> Element<'_, Message> {
@@ -1051,21 +1451,10 @@ impl App {
             self.placements.clone()
         };
         if placements.is_empty() && preview.is_none() {
-            let placeholder = container(
-                text(if self.page_sizes.is_empty() {
-                    "打开一个文档开始"
-                } else {
-                    "正在渲染…"
-                })
-                .size(18),
-            )
-            .center(Length::Fill)
-            .width(Length::Fill)
-            .height(Length::Fill);
             // Render a tiny shader even before any page exists: creating the primitive publishes
             // the shared wgpu context (iced's device) for the preview pipeline and warms up the
-            // shader modules.
-            let warmup = shader(PageScene {
+            // shader modules. The welcome card is layered on top by `stage`.
+            return shader(PageScene {
                 placements: Vec::new(),
                 viewport_px: self.viewport_px,
                 pages: HashMap::new(),
@@ -1078,8 +1467,8 @@ impl App {
                 render_mode: self.render_mode,
             })
             .width(Length::Fixed(1.0))
-            .height(Length::Fixed(1.0));
-            return stack![placeholder, warmup].into();
+            .height(Length::Fixed(1.0))
+            .into();
         }
 
         shader(PageScene {
@@ -1106,53 +1495,97 @@ impl App {
         .into()
     }
 
-    fn sidebar(&self) -> Element<'_, Message> {
-        let tab = self.sidebar.unwrap_or(SidebarTab::Thumbnails);
-        let content: Element<'_, Message> = match tab {
-            SidebarTab::Thumbnails => self.thumbnails_panel(),
-            SidebarTab::Outline => self.outline_panel(),
-            SidebarTab::Attachments => self.attachments_panel(),
-            SidebarTab::Search => self.search_panel(),
-            SidebarTab::Recent => self.recent_panel(),
-        };
-        container(
-            column![text(tab.label()).size(15), content]
-                .spacing(8)
-                .padding(8),
-        )
-        .width(Length::Fixed(SIDEBAR_WIDTH))
-        .height(Length::Fill)
-        .style(container::bordered_box)
-        .into()
-    }
+    fn thumbnails_panel(&self, skin: Skin) -> Element<'_, Message> {
+        if self.page_sizes.is_empty() {
+            return text("打开文档后显示页面")
+                .size(11)
+                .color(skin.text_faint)
+                .into();
+        }
 
-    fn thumbnails_panel(&self) -> Element<'_, Message> {
-        let mut list = column![].spacing(8);
-        for page in 0..self.page_sizes.len().min(64) {
-            let label = text(format!("第 {} 页", page + 1)).size(12);
-            let preview: Element<'_, Message> = match self.thumbnails.get(&page) {
-                Some(handle) => image(handle.clone())
-                    .width(Length::Fixed(120.0))
-                    .content_fit(ContentFit::Contain)
-                    .into(),
-                None => text("…").size(12).into(),
-            };
-            let mut entry = button(
-                column![preview, label]
-                    .spacing(4)
-                    .align_x(Alignment::Center),
-            )
-            .padding(4)
-            .width(Length::Fill);
-            if page != self.current {
-                entry = entry.style(button::secondary);
+        // Two cards per row: 128px each plus the 8px gutter fills the 264px panel body.
+        let count = self.page_sizes.len().min(64);
+        let mut grid = column![].spacing(12);
+        let mut page = 0;
+        while page < count {
+            let mut line = row![]
+                .spacing(8)
+                .width(Length::Fill)
+                .align_y(Alignment::Start);
+            for slot in 0..2 {
+                let index = page + slot;
+                if index >= count {
+                    break;
+                }
+                line = line.push(self.thumbnail_cell(skin, index));
             }
-            list = list.push(entry.on_press(Message::GoToPage(page)));
+            grid = grid.push(line);
+            page += 2;
         }
         if self.thumbnails.len() < self.page_sizes.len() {
-            list = list.push(text("正在生成缩略图…").size(11));
+            grid = grid.push(
+                text("正在生成缩略图…")
+                    .size(11)
+                    .color(skin.text_faint),
+            );
         }
-        scrollable(list).height(Length::Fill).into()
+        scrollable(grid).height(Length::Fill).into()
+    }
+
+    /// One page thumbnail: white paper card with the page number underneath.
+    fn thumbnail_cell(&self, skin: Skin, page: usize) -> Element<'_, Message> {
+        let active = page == self.current;
+        let preview: Element<'_, Message> = match self.thumbnails.get(&page) {
+            Some(handle) => image(handle.clone())
+                .width(Length::Fixed(108.0))
+                .height(Length::Fixed(150.0))
+                .content_fit(ContentFit::Contain)
+                .into(),
+            None => container(text("…").size(11).color(skin.text_faint))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center(Length::Fill)
+                .into(),
+        };
+
+        let card = container(preview)
+            .width(Length::Fixed(120.0))
+            .height(Length::Fixed(158.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(ui::thumbnail_card(skin, active));
+
+        let cell = column![
+            card,
+            label(
+                format!("第 {} 页", page + 1),
+                10.0,
+                if active { skin.accent } else { skin.text_faint },
+            ),
+        ]
+        .spacing(6)
+        .width(Length::Fixed(120.0))
+        .align_x(Alignment::Center);
+
+        button(cell)
+            .padding(4)
+            .width(Length::Fixed(128.0))
+            .style(move |_theme, status| button::Style {
+                background: match status {
+                    button::Status::Hovered | button::Status::Pressed => Some(skin.hover.into()),
+                    _ => None,
+                },
+                text_color: skin.text,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 8.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            })
+            .on_press(Message::GoToPage(page))
+            .into()
     }
 
     fn outline_panel(&self) -> Element<'_, Message> {
@@ -1161,11 +1594,11 @@ impl App {
         }
         let mut flattened = Vec::new();
         flatten_outline(&self.outline, 0, &mut flattened);
-        let mut list = column![].spacing(2);
+        let mut list = column![].spacing(1);
         for (depth, title, page) in flattened {
             list = list.push(
-                button(text(format!("{}{}", "    ".repeat(depth), title)).size(13))
-                    .padding([2, 6])
+                button(text(format!("{}{}", "    ".repeat(depth), title)).size(12))
+                    .padding([4, 8])
                     .width(Length::Fill)
                     .style(button::text)
                     .on_press(Message::GoToPage(page)),
@@ -1178,18 +1611,21 @@ impl App {
         if self.attachments.is_empty() {
             return text("无附件").size(12).into();
         }
-        let mut list = column![].spacing(6);
+        let mut list = column![].spacing(4);
         for attachment in &self.attachments {
             list = list.push(
                 row![
                     text(attachment.name.clone()).size(12).width(Length::Fill),
-                    button("打开")
-                        .padding([2, 6])
+                    button(text("打开").size(11))
+                        .padding([3, 8])
+                        .style(button::text)
                         .on_press(Message::OpenAttachment(attachment.id)),
-                    button("保存")
-                        .padding([2, 6])
+                    button(text("保存").size(11))
+                        .padding([3, 8])
+                        .style(button::text)
                         .on_press(Message::SaveAttachment(attachment.id)),
                 ]
+                .spacing(4)
                 .align_y(Alignment::Center),
             );
         }
@@ -1200,19 +1636,20 @@ impl App {
         if self.recent.is_empty() {
             return text("还没有打开过文档").size(12).into();
         }
-        let mut list = column![].spacing(2);
+        let mut list = column![].spacing(1);
         for path in &self.recent {
             list = list.push(
                 button(text(file_name(path)).size(12))
-                    .padding([2, 6])
+                    .padding([4, 8])
                     .width(Length::Fill)
                     .style(button::text)
                     .on_press(Message::OpenFileFrom(path.clone())),
             );
         }
         list = list.push(
-            button("清空最近")
-                .padding([2, 6])
+            button(text("清空最近").size(11))
+                .padding([4, 8])
+                .style(button::text)
                 .on_press(Message::ClearRecent),
         );
         scrollable(list).height(Length::Fill).into()
@@ -1221,7 +1658,9 @@ impl App {
     fn search_panel(&self) -> Element<'_, Message> {
         let input = text_input("关键字…", &self.search_query)
             .on_input(Message::SearchChanged)
-            .on_submit(Message::SearchSubmit);
+            .on_submit(Message::SearchSubmit)
+            .padding([6, 8])
+            .size(12);
         if self.search_hits.is_empty() {
             return column![
                 input,
@@ -1230,16 +1669,16 @@ impl App {
                 } else {
                     "无结果"
                 })
-                .size(12),
+                .size(11),
             ]
             .spacing(6)
             .into();
         }
-        let mut list = column![input].spacing(6);
+        let mut list = column![input].spacing(2);
         for hit in &self.search_hits {
             list = list.push(
-                button(text(format!("第 {} 页", hit.page + 1)).size(13))
-                    .padding([2, 6])
+                button(text(format!("第 {} 页", hit.page + 1)).size(12))
+                    .padding([4, 8])
                     .width(Length::Fill)
                     .style(button::text)
                     .on_press(Message::GoToPage(hit.page)),
@@ -1248,36 +1687,83 @@ impl App {
         scrollable(list).height(Length::Fill).into()
     }
 
-    fn status_bar(&self) -> Element<'_, Message> {
-        let mut parts = vec![self.doc_name.clone()];
-        if !self.page_sizes.is_empty() {
-            parts.push(format!(
-                "第 {} / {} 页",
-                self.current + 1,
-                self.page_sizes.len()
-            ));
-        }
-        parts.push(format!("{:.0}%", self.effective_zoom() * 100.0));
-        parts.push(self.mode.label().to_owned());
-        if let Some((width, height)) = self.page_mm {
-            parts.push(format!("{width:.0}\u{00d7}{height:.0} mm"));
-        }
-        parts.push(format!("{} DPI", self.dpi));
-        parts.push(format!("{} 渲染", self.render_mode.label()));
-        parts.push(format!("压缩 {}", compact_label(self.compact_level)));
+    fn status_bar(&self, skin: Skin) -> Element<'_, Message> {
+        let mut left = row![].spacing(8).align_y(Alignment::Center);
+        left = left.push(label(short_title(&self.doc_name), 11.0, skin.text_muted));
+        left = left
+            .push(dot(skin, skin.border, 3.0))
+            .push(label(self.status.clone(), 11.0, skin.text_faint));
         if let Some(ms) = self.last_parse_ms {
-            parts.push(format!("解析 {ms} ms"));
+            left = left
+                .push(dot(skin, skin.border, 3.0))
+                .push(label(format!("解析 {ms} ms"), 11.0, skin.text_faint));
         }
-        if let Some(text) = self.selected_text.as_ref() {
-            parts.push(format!("已选 {} 字", text.chars().count()));
+
+        let mut middle = row![].spacing(8).align_y(Alignment::Center);
+        if let Some((width, height)) = self.page_mm {
+            middle = middle.push(label(
+                format!("{width:.0} × {height:.0} mm"),
+                11.0,
+                skin.text_faint,
+            ));
+            middle = middle.push(dot(skin, skin.border, 3.0));
         }
-        parts.push(self.status.clone());
-        container(text(parts.join("  ·  ")).size(12))
-            .width(Length::Fill)
-            .height(Length::Fixed(STATUS_HEIGHT))
-            .padding([4, 8])
-            .style(container::bordered_box)
-            .into()
+        middle = middle
+            .push(label(format!("{} DPI", self.dpi), 11.0, skin.text_faint))
+            .push(dot(skin, skin.border, 3.0))
+            .push(label(
+                format!("{} 渲染", self.render_mode.label()),
+                11.0,
+                skin.text_faint,
+            ))
+            .push(dot(skin, skin.border, 3.0))
+            .push(label(
+                format!("压缩 {}", compact_label(self.compact_level)),
+                11.0,
+                skin.text_faint,
+            ));
+
+        let mut right = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(selected) = self.selected_text.as_ref() {
+            right = right
+                .push(label(
+                    format!("已选 {} 字", selected.chars().count()),
+                    11.0,
+                    skin.accent,
+                ))
+                .push(dot(skin, skin.border, 3.0));
+        }
+        if !self.page_sizes.is_empty() {
+            right = right
+                .push(label(
+                    format!("第 {} / {} 页", self.current + 1, self.page_sizes.len()),
+                    11.0,
+                    skin.text_muted,
+                ))
+                .push(dot(skin, skin.border, 3.0));
+        }
+        right = right.push(label(
+            format!("{:.0}%", self.effective_zoom() * 100.0),
+            11.0,
+            skin.text_faint,
+        ));
+
+        container(
+            row![
+                left,
+                Space::new().width(Length::Fill),
+                middle,
+                Space::new().width(Length::Fill),
+                right,
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(STATUS_HEIGHT))
+        .padding([0, 14])
+        .align_y(Alignment::Center)
+        .style(ui::chrome(skin))
+        .into()
     }
 
     fn request_preview_for(
@@ -1439,36 +1925,45 @@ impl App {
         });
     }
 
-    fn selection_card(&self) -> Element<'_, Message> {
+    fn selection_card(&self, skin: Skin) -> Element<'_, Message> {
         let Some(selected) = self.selected_text.as_ref() else {
             return Space::new().into();
         };
         let preview: String = selected.chars().take(160).collect();
         let card = container(
             column![
-                text(format!("已选择 {} 个字符", selected.chars().count())).size(12),
-                text(preview).size(11),
+                text(format!("已选择 {} 个字符", selected.chars().count()))
+                    .size(12)
+                    .color(skin.text),
+                text(preview).size(11).color(skin.text_muted),
                 row![
-                    button("复制").on_press(Message::CopySelection),
-                    button("关闭").on_press(Message::CloseSelection),
+                    button(vcenter(text("复制").size(12).color(skin.on_accent)))
+                        .padding([0, 14])
+                        .height(Length::Fixed(30.0))
+                        .style(ui::primary_button(skin))
+                        .on_press(Message::CopySelection),
+                    button(vcenter(text("关闭").size(12).color(skin.text_muted)))
+                        .padding([0, 14])
+                        .height(Length::Fixed(30.0))
+                        .style(ui::outline_button(skin))
+                        .on_press(Message::CloseSelection),
                 ]
-                .spacing(6),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(6)
-            .width(Length::Fixed(320.0)),
+            .spacing(10)
+            .width(Length::Fixed(340.0)),
         )
-        .padding(12)
-        .style(container::bordered_box);
+        .padding(16)
+        .style(ui::floating(skin, 12.0));
 
-        column![
-            Space::new().height(Length::Fill),
-            row![Space::new().width(Length::Fill), card]
-                .width(Length::Fill)
-                .padding(16),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::End)
+            .padding(20)
+            .into()
     }
 
     fn overlay_quads(&self) -> Vec<OverlayQuad> {
@@ -1516,7 +2011,7 @@ impl App {
         quads
     }
 
-    fn settings_overlay(&self) -> Element<'_, Message> {
+    fn settings_overlay(&self, skin: Skin) -> Element<'_, Message> {
         let levels = [
             (CompactLevel::Off, "关闭压缩", "兼容性最好，绘制最慢"),
             (
@@ -1527,97 +2022,261 @@ impl App {
             (CompactLevel::Balanced, "均衡", "额外合并裁剪层，速度更快"),
             (CompactLevel::Aggressive, "激进", "合并相邻文本，速度最快"),
         ];
-        let mut list = column![text("渲染设置").size(18)].spacing(8);
+
+        let mut list = column![
+            text("渲染设置").size(16).color(skin.text),
+            text("更改后将重新渲染当前页面")
+                .size(11)
+                .color(skin.text_faint),
+        ]
+        .spacing(6)
+        .width(Length::Fill);
+
         for (level, title, description) in levels {
             let active = self.compact_level == level;
             list = list.push(
                 button(
-                    column![text(title).size(14), text(description).size(11)]
-                        .spacing(2)
-                        .align_x(Alignment::Start),
+                    column![
+                        text(title)
+                            .size(12)
+                            .color(if active { skin.accent } else { skin.text }),
+                        text(description).size(10).color(skin.text_faint),
+                    ]
+                    .spacing(2)
+                    .align_x(Alignment::Start),
                 )
-                .padding([6, 10])
+                .padding([8, 12])
                 .width(Length::Fill)
-                .style(if active {
-                    button::primary
-                } else {
-                    button::secondary
+                .style(move |_theme, status| {
+                    let background = if active {
+                        Some(skin.accent_soft.into())
+                    } else {
+                        match status {
+                            button::Status::Hovered | button::Status::Pressed => {
+                                Some(skin.hover.into())
+                            }
+                            _ => None,
+                        }
+                    };
+                    button::Style {
+                        background,
+                        text_color: skin.text,
+                        border: Border {
+                            color: if active { skin.accent } else { skin.border_soft },
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        shadow: Shadow::default(),
+                        snap: true,
+                    }
                 })
                 .on_press(Message::SetCompactLevel(level)),
             );
         }
-        list = list.push(button("关闭").on_press(Message::ToggleSettings));
-        container(
-            container(list.width(Length::Fixed(380.0)))
-                .padding(20)
-                .style(container::bordered_box),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center(Length::Fill)
-        .style(container::dark)
-        .into()
+
+        list = list.push(
+            row![
+                Space::new().width(Length::Fill),
+                button(vcenter(text("关闭").size(12).color(skin.text_muted)))
+                    .padding([0, 16])
+                    .height(Length::Fixed(32.0))
+                    .style(ui::outline_button(skin))
+                    .on_press(Message::ToggleSettings),
+            ]
+            .width(Length::Fill)
+            .align_y(Alignment::Center),
+        );
+
+        let card = container(list)
+            .width(Length::Fixed(420.0))
+            .padding([18, 20])
+            .style(ui::dialog(skin));
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center(Length::Fill)
+            .style(ui::scrim(skin))
+            .into()
     }
 
-    fn font_overlay(&self) -> Element<'_, Message> {
+    fn font_overlay(&self, skin: Skin) -> Element<'_, Message> {
         let status = self
             .font_status
             .clone()
             .unwrap_or_else(|| "文档缺少字体，可加载本地字体文件后重新渲染。".to_owned());
         let card = container(
             column![
-                text("缺少字体").size(18),
-                text(status).size(12),
+                text("缺少字体").size(16).color(skin.text),
+                text(status).size(11).color(skin.text_muted),
                 row![
-                    button("选择字体文件").on_press(Message::LoadFonts),
-                    button("忽略").on_press(Message::FontIgnore),
+                    button(vcenter(text("选择字体文件").size(12).color(skin.on_accent)))
+                        .padding([0, 14])
+                        .height(Length::Fixed(32.0))
+                        .style(ui::primary_button(skin))
+                        .on_press(Message::LoadFonts),
+                    button(vcenter(text("忽略").size(12).color(skin.text_muted)))
+                        .padding([0, 14])
+                        .height(Length::Fixed(32.0))
+                        .style(ui::outline_button(skin))
+                        .on_press(Message::FontIgnore),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10)
-            .width(Length::Fixed(360.0)),
+            .spacing(12)
+            .width(Length::Fixed(380.0)),
         )
         .padding(20)
-        .style(container::bordered_box);
+        .style(ui::dialog(skin));
         container(card)
             .width(Length::Fill)
             .height(Length::Fill)
             .center(Length::Fill)
-            .style(container::dark)
+            .style(ui::scrim(skin))
             .into()
     }
 
-    fn password_overlay(&self) -> Element<'_, Message> {
+    fn password_overlay(&self, skin: Skin) -> Element<'_, Message> {
         let Some(prompt) = self.password.as_ref() else {
             return Space::new().into();
         };
         let card = container(
             column![
-                text("加密文档").size(18),
-                text(prompt.message.clone()).size(13),
+                text("加密文档").size(16).color(skin.text),
+                text(prompt.message.clone()).size(11).color(skin.text_muted),
                 text_input("密码", &prompt.input)
                     .secure(true)
+                    .padding([6, 8])
+                    .size(12)
                     .on_input(Message::PasswordInput)
                     .on_submit(Message::PasswordSubmit),
                 row![
-                    button("打开").on_press(Message::PasswordSubmit),
-                    button("取消").on_press(Message::PasswordCancel),
+                    Space::new().width(Length::Fill),
+                    button(vcenter(text("取消").size(12).color(skin.text_muted)))
+                        .padding([0, 14])
+                        .height(Length::Fixed(32.0))
+                        .style(ui::outline_button(skin))
+                        .on_press(Message::PasswordCancel),
+                    button(vcenter(text("打开").size(12).color(skin.on_accent)))
+                        .padding([0, 14])
+                        .height(Length::Fixed(32.0))
+                        .style(ui::primary_button(skin))
+                        .on_press(Message::PasswordSubmit),
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10)
-            .width(Length::Fixed(320.0)),
+            .spacing(12)
+            .width(Length::Fixed(340.0)),
         )
         .padding(20)
-        .style(container::bordered_box);
+        .style(ui::dialog(skin));
 
         container(card)
             .width(Length::Fill)
             .height(Length::Fill)
             .center(Length::Fill)
-            .style(container::dark)
+            .style(ui::scrim(skin))
             .into()
     }
+}
+
+/// Icon-only button with a fixed hit box.
+fn icon_button<'a>(
+    glyph: Glyph,
+    color: Color,
+    icon_size: f32,
+    box_size: f32,
+    style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+    message: Message,
+) -> Element<'a, Message> {
+    button(centered(Icon::new(glyph, color).view(icon_size)))
+        .width(Length::Fixed(box_size))
+        .height(Length::Fixed(box_size))
+        .padding(0)
+        .style(style)
+        .on_press(message)
+        .into()
+}
+
+/// Compact segment inside a bordered control group.
+fn segment<'a>(skin: Skin, glyph: Glyph, size: f32, message: Message) -> Element<'a, Message> {
+    button(centered(Icon::new(glyph, skin.text_muted).view(size)))
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(ui::segment_button(skin, false))
+        .on_press(message)
+        .into()
+}
+
+/// Fill the parent and center the content on both axes (fixed-size buttons).
+///
+/// iced lays a button's content out from the top-left corner of its padded box, so any fixed
+/// size button needs this wrapper before its label or icon is actually centered.
+fn centered<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center(Length::Fill)
+        .into()
+}
+
+/// Center a button's content vertically **without** stretching it horizontally.
+///
+/// `centered` is wrong for buttons sized by their own content: a full-width child makes the
+/// button grow to the whole bar. This variant only claims the padded height.
+fn vcenter<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .height(Length::Fill)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// Text label with a fixed line box.
+///
+/// Mixing a bare `text` with a fixed-size icon in a row centers the *layout boxes*, and a text
+/// box carries the font's full ascent and descent, which makes the label look a pixel or two
+/// high. Giving the label an explicit box and centering the glyphs inside it keeps icons and
+/// text optically aligned.
+fn label<'a>(content: String, size: f32, color: Color) -> Element<'a, Message> {
+    text(content)
+        .size(size)
+        .color(color)
+        .height(Length::Fixed(size * 1.5))
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// Small round dot used as a separator or a status light.
+fn dot<'a>(_skin: Skin, color: Color, size: f32) -> Element<'a, Message> {
+    container(Space::new())
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: (size / 2.0).into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Vertical hairline used inside horizontal rows.
+fn divider<'a>(skin: Skin, height: f32) -> Element<'a, Message> {
+    ui::divider(skin, height)
+}
+
+/// One-pixel separator between the chrome rows.
+fn hairline<'a>(skin: Skin) -> Element<'a, Message> {
+    container(Space::new())
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(ui::hairline(skin))
+        .into()
 }
 
 /// Join per-glyph text items into readable text.
@@ -1692,6 +2351,22 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Elide a long document title from the middle so the extension stays readable.
+fn short_title(name: &str) -> String {
+    if name.is_empty() {
+        return "未打开文档".to_owned();
+    }
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= TITLE_CHARS {
+        return name.to_owned();
+    }
+    let extension_start = chars.iter().rposition(|c| *c == '.').unwrap_or(chars.len());
+    let extension: String = chars[extension_start..].iter().collect();
+    let keep = TITLE_CHARS.saturating_sub(extension.chars().count() + 1);
+    let head: String = chars[..keep.min(chars.len())].iter().collect();
+    format!("{head}…{extension}")
 }
 
 fn flatten_outline(items: &[OutlineItem], depth: usize, out: &mut Vec<(usize, String, usize)>) {

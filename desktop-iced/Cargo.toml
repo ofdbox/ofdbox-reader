@@ -13,7 +13,7 @@ name = "ofdbox-reader-desktop-iced"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", features = ["image"] }
+iced = { version = "0.14", features = ["image", "canvas"] }
 bytemuck = { version = "1.20", features = ["derive"] }
 log = "0.4"
 rfd = { workspace = true }
