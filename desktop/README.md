@@ -114,7 +114,7 @@ document's pages after switching files.
 ```text
 UI thread (iced)                                  document thread
   App::update / App::view                              (owns ViewCore; not Send)
-    ├─ plan.rs      layout + tile placements           ├─ open (with password)
+    ├─ DisplayState  view params + frame plan          ├─ open (with password)
     ├─ page_view.rs iced shader primitive              ├─ page parsing  -> Arc<Scene>
     │    ├─ folio WgpuBackend::render_region           ├─ outline / attachments
     │    ├─ overlay pipeline (search/selection)        ├─ thumbnails (CPU raster)
@@ -123,9 +123,10 @@ UI thread (iced)                                  document thread
                    ◀──────────────────── WorkerEvent   └─ fonts / compaction / open attachment
 ```
 
-- The UI thread keeps a plain-data mirror of the view parameters (page sizes, zoom, mode,
-  continuous, scroll, viewport, DPR) and computes layout/placements locally, so scrolling and
-  zooming never wait on the document thread.
+- The UI thread owns `DisplayState` (`ofdbox-reader-view`), the single source of truth for page
+  sizes, zoom, mode, continuous flag, scroll, viewport and DPR; its `plan()` returns the tile keys
+  and placements for the frame. Scrolling and zooming never wait on the document thread, and the
+  layout math lives in one place instead of being mirrored by each frontend.
 - Tiles are keyed by `TileKey(page, dpi, col, row)`: scrolling reuses every tile that is still
   visible and only renders new areas; the log line `tiles: rendered N, visible M, cached K`
   shows this (e.g. after scrolling: `rendered 4, visible 16, cached 16`).

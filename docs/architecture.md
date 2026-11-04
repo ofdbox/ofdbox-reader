@@ -12,9 +12,9 @@ Default members (what a root `cargo build`/`cargo test` touches): `ofdbox-reader
 | Crate | Lines | Responsibility | Depends on |
 | --- | ---: | --- | --- |
 | `ofdbox-reader-core` | 1358 | Document session: open bytes (password, local/fallback fonts, font policy), page count/sizes, outline, attachments, text, hit test, selection, search, thumbnails, `page_plan`, whole-page render to `RenderedPage` (`data_url()`). `ReaderDocument` = full API, `ReaderSession` = current page + DPI + render caches. | `ofdbox-folio`, `base64`, `png` |
-| `ofdbox-reader-view` | 4262 | Display core, UI-framework agnostic: `ViewCore` (view params -> `FramePlan`, overlays, scroll/hit positions), `layout::DocumentLayout` (continuous page slots), `tiles` (`TileKey`, `TILE_PX`, ranges), `raster` (`CpuRasterizer` over folio, optional `wgpu` 30/27 backend), `present` (`TileSource` rasterize + cache + PNG service, URL builders, wasm `canvas2d`), `pipeline` + `plan_scheduler` (native async render service), `cache`, `compose` (frame composition + PNG encode). | `ofdbox-folio`, `ofdbox-reader-core`, `png`, optional `wgpu`/`wgpu27` |
+| `ofdbox-reader-view` | 4300 | Display core, UI-framework agnostic: `DisplayState` (plain `Send` view state - viewport, DPR, zoom, mode, scroll, overlays - and `plan() -> FramePlan`), `ViewCore` (document session + compaction/plan caches + `DisplayState`), `layout::DocumentLayout` (continuous page slots), `tiles` (`TileKey`, `TILE_PX`, ranges), `raster` (`CpuRasterizer` over folio, optional `wgpu` 30/27 backend), `present` (`TileSource` rasterize + cache + PNG service, URL builders, wasm `canvas2d`), `pipeline` + `plan_scheduler` (native async render service), `cache`, `compose` (frame composition + PNG encode). | `ofdbox-folio`, `ofdbox-reader-core`, `png`, optional `wgpu`/`wgpu27` |
 | `ofdbox-reader-cli` | 826 | `ofdbox` batch conversion CLI (documents to PNG) built directly on the folio facade. | `ofdbox-folio`, `clap`, `png` |
-| `desktop` | 5105 | The desktop application: iced 0.14 + wgpu 27, shares iced's device with folio's wgpu backend (`page_view` shader primitive, zero-copy `WgpuTarget::from_texture`), overlay WGSL for search/selection, `worker` on a document thread, `ui` design tokens, `plan` for layout/placements. | `iced`, `ofdbox-folio` (`gpu27`), `ofdbox-reader-core`, `ofdbox-reader-view` (`wgpu27`, `render-service`) |
+| `desktop` | 5000 | The desktop application: iced 0.14 + wgpu 27. The UI thread owns `DisplayState` and draws `FramePlan` placements; tiles are rendered by folio's wgpu backend into textures shared with iced's device (`page_view` shader primitive, zero-copy `WgpuTarget::from_texture`), overlay WGSL for search/selection. `worker` keeps `ViewCore` on a document thread (parsing, plans, outline, search, selection), `ui` holds the design tokens. | `iced`, `ofdbox-folio` (`gpu27`), `ofdbox-reader-core`, `ofdbox-reader-view` (`wgpu27`, `render-service`) |
 
 ## Engine crates (sibling repo `ofdbox-folio`)
 
@@ -67,16 +67,15 @@ registry `ofdbox-algo`/`ofdbox-crypto` breaks trait identity with E0053).
 
 ## Layering notes (what is clean, what still leaks)
 
-1. **Clean**: `reader-view` is genuinely framework-free - `ViewCore`, `FramePlan`, `TileKey`,
-   `Rasterizer` and `TileSource` do not mention any UI toolkit. A new UI (Tauri HTML, Slint,
-   Compose, winit) can consume it directly.
+1. **Clean**: `reader-view` is genuinely framework-free - `DisplayState`, `ViewCore`, `FramePlan`,
+   `TileKey`, `Rasterizer` and `TileSource` do not mention any UI toolkit. A new UI (Tauri HTML,
+   Slint, Compose, winit) can consume it directly.
 2. **Clean**: rasterization is abstracted by `Rasterizer`, with `CpuRasterizer`, `WgpuRasterizer`
    and `tiny-skia` behind features; the CPU fallback is per-scene (`scene_supported_with`).
-3. **Remaining duplication**: the desktop app keeps its own mirror of the view state
-   (`current`, `zoom`, `mode`, `continuous`, `scroll`, `layout`, `placements`) and computes
-   layout/placements in `plan.rs` instead of using `ViewCore`'s setters and
-   `ViewCore::plan() -> FramePlan`. Unifying the two is the next step: it removes one copy of the
-   layout math and one copy of the state machine.
+3. **Clean**: `DisplayState` is `Send` and owns every view parameter, the layout cache and the
+   frame plan. The iced app holds it on the UI thread (its former `plan.rs` mirror is gone) while
+   `ViewCore` keeps only the document session and its caches on the worker thread; `ViewCore`
+   still combines both for single-threaded hosts and tests.
 4. **Transport is still a `TileKey` -> image concern**: the desktop resolves tiles through its
    shared wgpu context; a future frontend needs the same job behind a small presenter trait, so
    that each platform only maps keys to its own image resources.
@@ -97,3 +96,7 @@ registry `ofdbox-algo`/`ofdbox-crypto` breaks trait identity with E0053).
   `ofdbox-reader-ui` crate were removed. The iced prototype, formerly `desktop-iced`, was promoted
   to the `desktop` crate and is now the only shipped frontend. Web and mobile are to be
   reimplemented later; see `docs/ui-platform-options.md` for the evaluated options.
+- 2026-11: `ViewCore` was split into `DisplayState` (plain `Send` view state + frame planning) and
+  the document/session half. The desktop app now owns `DisplayState` on the UI thread and its
+  local `plan.rs` mirror (state fields, layout and placements) was deleted, so the layout math and
+  the state machine exist once.

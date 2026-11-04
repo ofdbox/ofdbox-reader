@@ -168,6 +168,22 @@ pub struct FramePlan {
 }
 
 impl FramePlan {
+    /// Empty plan, used before the first layout (no document open yet).
+    pub fn empty() -> Self {
+        Self {
+            viewport_px: (1, 1),
+            dpr: 1.0,
+            zoom: 1.0,
+            dpi: 96.0,
+            layout: DocumentLayout::single(&[], 0, 1.0, (1.0, 1.0)),
+            tiles: Vec::new(),
+            placements: Vec::new(),
+            overlays: Vec::new(),
+            dirty: Vec::new(),
+            generation: 0,
+        }
+    }
+
     /// Placement of one tile.
     pub fn placement(&self, key: TileKey) -> Option<&TilePlacement> {
         self.placements

@@ -17,6 +17,7 @@
 pub mod cache;
 pub mod compose;
 pub mod core;
+pub mod display;
 pub mod frame;
 pub mod geometry;
 pub mod layout;
@@ -37,7 +38,8 @@ pub use ofdbox_folio::ir::CompactLevel;
 
 pub use cache::{DEFAULT_TILE_BUDGET_BYTES, TileCache};
 pub use compose::{FrameImage, PAPER, compose_frame, compose_png, encode_png};
-pub use core::{ViewCore, ViewError, ViewParams, overlay_from_rects, search_hit_positions};
+pub use core::{ViewCore, ViewError, search_hit_positions};
+pub use display::{DisplayState, ViewParams, overlay_from_rects};
 pub use frame::{DirtyRect, FramePlan, OverlayKind, OverlayRect, PageOverlay, merge_dirty};
 pub use geometry::{
     DisplayMode, PX_PER_MM, actual_size, clamp_zoom, dpi_bucket, dpi_for_zoom, page_device_size,

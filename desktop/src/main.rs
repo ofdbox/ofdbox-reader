@@ -1,11 +1,10 @@
 //! OFDBox Reader desktop app on iced + wgpu 27.
 //!
-//! The document lives on a background thread (`worker`); the UI thread keeps only plain data
-//! (page sizes, view parameters) and computes layout/tile placements locally (`plan`).
+//! The document lives on a background thread (`worker`); the UI thread owns the display state
+//! (`DisplayState`, plain `Send` data) and gets layout/tile placements from its frame plan.
 //! Tiles are rendered by folio's wgpu backend into textures shared with iced (`page_view`).
 
 mod page_view;
-mod plan;
 mod ui;
 mod worker;
 
@@ -33,12 +32,11 @@ use ui::{Glyph, Icon, Skin};
 use ofdbox_folio::ir::{CompactLevel, Scene};
 use ofdbox_reader_core::{AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition};
 use ofdbox_reader_view::{
-    DisplayMode, OverlayKind, PageOverlay, PreviewFitRequest, PreviewPriority, TILE_PX, TileKey,
-    TileRequest, clamp_zoom, zoom_for_mode,
+    DisplayMode, DisplayState, FramePlan, OverlayKind, PageOverlay, PreviewFitRequest,
+    PreviewPriority, TILE_PX, TileKey, TileRequest, clamp_zoom, dpi_bucket,
 };
 
 use page_view::{OverlayQuad, PageEvent, PagePoint, PageScene, PreviewImage, RenderMode};
-use plan::{ViewParams, current_page, plan};
 use worker::{SharedTarget, WorkerCommand, WorkerEvent};
 
 /// Window chrome measurements, in logical pixels.
@@ -155,17 +153,10 @@ struct App {
     path: Option<PathBuf>,
     doc_name: String,
     session: u64,
-    page_sizes: Vec<(f64, f64)>,
-    current: usize,
-    zoom: f64,
-    mode: DisplayMode,
-    continuous: bool,
-    scroll: (f64, f64),
-
-    layout: Option<ofdbox_reader_view::DocumentLayout>,
-    placements: Vec<ofdbox_reader_view::TilePlacement>,
-    viewport_px: (u32, u32),
-    dpi: u32,
+    /// View parameters, layout and frame planning: the single source of truth for the UI thread.
+    display: DisplayState,
+    /// Last frame plan computed from `display`.
+    frame: FramePlan,
     pages: HashMap<u32, Arc<Scene>>,
     render_mode: RenderMode,
 
@@ -281,16 +272,8 @@ impl App {
             path: None,
             doc_name: String::new(),
             session: 0,
-            page_sizes: Vec::new(),
-            current: 0,
-            zoom: 1.0,
-            mode: DisplayMode::FitWidth,
-            continuous: false,
-            scroll: (0.0, 0.0),
-            layout: None,
-            placements: Vec::new(),
-            viewport_px: (1, 1),
-            dpi: 96,
+            display: DisplayState::new(),
+            frame: FramePlan::empty(),
             pages: HashMap::new(),
             render_mode: RenderMode::Gpu,
             outline: Vec::new(),
@@ -407,70 +390,62 @@ impl App {
         )
     }
 
-    fn params(&self) -> ViewParams {
-        ViewParams {
-            page_sizes: self.page_sizes.clone(),
-            current: self.current,
-            zoom: self.zoom,
-            mode: self.mode,
-            continuous: self.continuous,
-            scroll: self.scroll,
-            viewport_css: self.viewport_css(),
-            dpr: self.dpr,
-        }
+    /// Read-only view accessors: `DisplayState` is the single owner of these parameters.
+    fn current(&self) -> usize {
+        self.display.current_page()
     }
 
-    fn effective_zoom(&self) -> f64 {
-        if self.mode.is_fit() {
-            clamp_zoom(zoom_for_mode(
-                self.mode,
-                self.viewport_css(),
-                &self.page_sizes,
-                self.current,
-                self.zoom,
-            ))
-        } else {
-            clamp_zoom(self.zoom)
-        }
+    fn mode(&self) -> DisplayMode {
+        self.display.mode()
+    }
+
+    fn continuous(&self) -> bool {
+        self.display.continuous()
+    }
+
+    fn scroll(&self) -> (f64, f64) {
+        self.display.scroll()
+    }
+
+    fn page_sizes(&self) -> &[(f64, f64)] {
+        self.display.page_sizes()
+    }
+
+    fn viewport_px(&self) -> (u32, u32) {
+        self.display.viewport_px()
+    }
+
+    fn dpi(&self) -> u32 {
+        dpi_bucket(self.display.dpi())
     }
 
     fn refresh_plan(&mut self) {
-        if self.page_sizes.is_empty() {
-            self.placements.clear();
-            self.layout = None;
+        // Fit modes resolve their zoom inside `DisplayState`, so no local zoom math is needed.
+        self.display.set_viewport(self.viewport_css(), self.dpr);
+        self.frame = self.display.plan();
+        if self.display.page_sizes().is_empty() {
             return;
         }
-        let params = self.params();
-        if self.mode.is_fit() {
-            self.zoom = params.effective_zoom();
+        if self.display.continuous() {
+            let page = self.display.visible_page_at_center();
+            self.display.note_visible_page(page);
         }
-        let Some(computed) = plan(&params) else {
-            self.placements.clear();
-            return;
-        };
-        self.scroll = computed
-            .layout
-            .clamp_scroll(self.scroll, params.viewport_css);
-        self.viewport_px = computed.viewport_px;
-        self.dpi = computed.dpi;
-        self.placements = computed.placements;
-        if self.continuous {
-            self.current = current_page(&computed.layout, self.scroll, self.viewport_css());
-        }
-        self.layout = Some(computed.layout);
-        self.page_mm = self.page_sizes.get(self.current).copied();
+        self.page_mm = self
+            .display
+            .page_sizes()
+            .get(self.display.current_page())
+            .copied();
 
         self.request_pipeline_tiles();
 
-        if !self.previews.contains_key(&self.current)
-            && self.preview_requested != Some(self.current)
-        {
-            self.preview_requested = Some(self.current);
-            self.request_preview_for(self.current, PreviewPriority::High, true);
+        let current = self.display.current_page();
+        if !self.previews.contains_key(&current) && self.preview_requested != Some(current) {
+            self.preview_requested = Some(current);
+            self.request_preview_for(current, PreviewPriority::High, true);
         }
 
         let mut requested = std::collections::HashSet::new();
-        for placement in &self.placements {
+        for placement in &self.frame.placements {
             let page = placement.key.page;
             if !self.pages.contains_key(&page) && requested.insert(page) {
                 let _ = self.worker.send(WorkerCommand::LoadPage(page as usize));
@@ -479,79 +454,70 @@ impl App {
     }
 
     fn apply_zoom(&mut self, requested: f64) {
-        let old = self.effective_zoom();
+        let old = self.display.zoom();
         let new = clamp_zoom(requested);
         let (width, height) = self.viewport_css();
-        let center = (self.scroll.0 + width * 0.5, self.scroll.1 + height * 0.5);
+        let scroll = self.display.scroll();
+        let center = (scroll.0 + width * 0.5, scroll.1 + height * 0.5);
         let ratio = new / old.max(0.01);
-        self.mode = DisplayMode::Custom;
-        self.zoom = new;
-        self.scroll = (
+        self.display.set_zoom(new);
+        self.display.set_scroll((
             (center.0 * ratio - width * 0.5).max(0.0),
             (center.1 * ratio - height * 0.5).max(0.0),
-        );
+        ));
         self.refresh_plan();
     }
 
     fn set_mode(&mut self, mode: DisplayMode) {
-        self.mode = mode;
-        if mode.is_fit() {
-            self.zoom = zoom_for_mode(
-                mode,
-                self.viewport_css(),
-                &self.page_sizes,
-                self.current,
-                self.zoom,
-            );
-        }
-        self.scroll = (0.0, 0.0);
+        self.display.set_mode(mode);
+        self.display.set_scroll((0.0, 0.0));
         self.refresh_plan();
     }
 
     fn step(&mut self, delta: i32) {
-        if self.page_sizes.is_empty() {
+        if self.display.page_count() == 0 {
             return;
         }
-        if self.continuous {
+        if self.display.continuous() {
             let dy = f64::from(delta) * self.viewport_css().1 * 0.9;
-            self.scroll.1 = (self.scroll.1 + dy).max(0.0);
+            let scroll = self.display.scroll();
+            self.display
+                .set_scroll((scroll.0, (scroll.1 + dy).max(0.0)));
             self.refresh_plan();
         } else {
-            let last = self.page_sizes.len().saturating_sub(1);
+            let last = self.display.page_count().saturating_sub(1);
+            let current = self.display.current_page();
             let next = if delta < 0 {
-                self.current.saturating_sub(delta.unsigned_abs() as usize)
+                current.saturating_sub(delta.unsigned_abs() as usize)
             } else {
-                self.current.saturating_add(delta as usize).min(last)
+                current.saturating_add(delta as usize).min(last)
             };
             self.go_to_page(next);
         }
     }
 
     fn go_to_page(&mut self, page: usize) {
-        if self.page_sizes.is_empty() {
+        let count = self.display.page_count();
+        if count == 0 {
             return;
         }
-        self.current = page.min(self.page_sizes.len() - 1);
-        if self.continuous {
-            self.refresh_plan();
-            if let Some(layout) = self.layout.as_ref()
-                && let Some(slot) = layout.slots.iter().find(|slot| slot.page == self.current)
-            {
-                self.scroll.1 = slot.top_px;
-            }
+        self.display.set_current_page(page.min(count - 1));
+        if self.display.continuous() {
+            let current = self.display.current_page();
+            self.display.scroll_to_page(current);
         } else {
-            self.scroll = (0.0, 0.0);
+            self.display.set_scroll((0.0, 0.0));
         }
         self.refresh_plan();
     }
 
     fn scroll_by(&mut self, dy: f64) {
-        self.scroll.1 += dy;
+        self.display.scroll_by(0.0, dy);
         self.refresh_plan();
     }
 
     fn request_thumbnails(&mut self) {
-        let limit = self.page_sizes.len().min(64);
+        let limit = self.page_sizes().len().min(64);
         for page in 0..limit {
             if !self.thumbnails.contains_key(&page) {
                 let _ = self.worker.send(WorkerCommand::LoadThumbnail {
@@ -574,13 +540,13 @@ impl App {
 
     fn when_opened(&mut self, count: usize, page_sizes: Vec<(f64, f64)>, missing_fonts: bool) {
         self.session += 1;
-        self.page_sizes = if page_sizes.is_empty() {
+        let sizes = if page_sizes.is_empty() {
             vec![(210.0, 297.0); count]
         } else {
             page_sizes
         };
-        self.current = 0;
-        self.scroll = (0.0, 0.0);
+        self.display.reset_for_document(sizes);
+        self.display.set_viewport(self.viewport_css(), self.dpr);
         self.pages.clear();
         self.thumbnails.clear();
         self.previews.clear();
@@ -599,7 +565,7 @@ impl App {
         self.missing_fonts = missing_fonts || self.pending_fonts;
         self.pending_fonts = false;
         self.font_status = None;
-        self.mode = DisplayMode::FitWidth;
+        self.display.set_mode(DisplayMode::FitWidth);
         if let Some(path) = self.path.clone() {
             note_recent(&mut self.recent, path);
         }
@@ -804,11 +770,11 @@ impl App {
             Message::NextPage => self.step(1),
             Message::GoToPage(page) => self.go_to_page(page),
             Message::SetMode(mode) => self.set_mode(mode),
-            Message::ZoomIn => self.apply_zoom(self.effective_zoom() * 1.25),
-            Message::ZoomOut => self.apply_zoom(self.effective_zoom() / 1.25),
+            Message::ZoomIn => self.apply_zoom(self.display.zoom() * 1.25),
+            Message::ZoomOut => self.apply_zoom(self.display.zoom() / 1.25),
             Message::ToggleContinuous(continuous) => {
-                self.continuous = continuous;
-                self.scroll = (0.0, 0.0);
+                self.display.set_continuous(continuous);
+                self.display.set_scroll((0.0, 0.0));
                 self.refresh_plan();
             }
             Message::ToggleTheme => self.dark = !self.dark,
@@ -1038,13 +1004,13 @@ impl App {
     /// Primary command bar: document identity and actions on the left, page/zoom in the
     /// middle, view toggles on the right.
     fn command_bar(&self, skin: Skin) -> Element<'_, Message> {
-        let total = self.page_sizes.len();
+        let total = self.page_sizes().len();
         let page_label = if total == 0 {
             "0 / 0".to_owned()
         } else {
-            format!("{} / {}", self.current + 1, total)
+            format!("{} / {}", self.current() + 1, total)
         };
-        let zoom_label = format!("{:.0}%", self.effective_zoom() * 100.0);
+        let zoom_label = format!("{:.0}%", self.display.zoom() * 100.0);
 
         let open = button(vcenter(
             row![
@@ -1091,7 +1057,7 @@ impl App {
         .align_y(Alignment::Center)
         .style(ui::group(skin));
 
-        let mode = pick_list(&ZOOM_MODES[..], Some(ZoomMode(self.mode)), |mode| {
+        let mode = pick_list(&ZOOM_MODES[..], Some(ZoomMode(self.mode())), |mode| {
             Message::SetMode(mode.0)
         })
         .width(Length::Fixed(84.0))
@@ -1138,7 +1104,7 @@ impl App {
 
         let continuous = row![
             label("连续".to_owned(), 11.0, skin.text_muted),
-            container(toggler(self.continuous).on_toggle(Message::ToggleContinuous))
+            container(toggler(self.continuous()).on_toggle(Message::ToggleContinuous))
                 .height(Length::Fixed(20.0))
                 .align_y(Alignment::Center),
         ]
@@ -1249,7 +1215,7 @@ impl App {
             SidebarTab::Recent => self.recent_panel(),
         };
         let hint = match tab {
-            SidebarTab::Thumbnails => format!("{} 页", self.page_sizes.len()),
+            SidebarTab::Thumbnails => format!("{} 页", self.page_sizes().len()),
             SidebarTab::Outline => format!("{} 项", self.outline.len()),
             SidebarTab::Attachments => format!("{} 个", self.attachments.len()),
             SidebarTab::Search => format!("{} 处", self.search_hits.len()),
@@ -1301,7 +1267,7 @@ impl App {
             .height(Length::Fill)
             .style(ui::surface(skin, skin.canvas));
 
-        if self.page_sizes.is_empty() {
+        if self.page_sizes().is_empty() {
             return stack![
                 canvas_area,
                 container(self.welcome(skin))
@@ -1312,7 +1278,7 @@ impl App {
             .into();
         }
 
-        if self.placements.is_empty() && self.previews.is_empty() {
+        if self.frame.placements.is_empty() && self.previews.is_empty() {
             return stack![
                 canvas_area,
                 container(text("正在渲染…").size(12).color(skin.text_faint))
@@ -1405,8 +1371,8 @@ impl App {
 
     /// Floating pager drawn over the bottom of the canvas.
     fn page_pill(&self, skin: Skin) -> Element<'_, Message> {
-        let page = format!("第 {} 页", self.current + 1);
-        let zoom = format!("{:.0}%", self.effective_zoom() * 100.0);
+        let page = format!("第 {} 页", self.current() + 1);
+        let zoom = format!("{:.0}%", self.display.zoom() * 100.0);
 
         let bar = row![
             segment(skin, Glyph::ChevronLeft, 15.0, Message::PrevPage),
@@ -1448,7 +1414,7 @@ impl App {
         let placements = if self.preview_only {
             Vec::new()
         } else {
-            self.placements.clone()
+            self.frame.placements.clone()
         };
         if placements.is_empty() && preview.is_none() {
             // Render a tiny shader even before any page exists: creating the primitive publishes
@@ -1456,7 +1422,7 @@ impl App {
             // shader modules. The welcome card is layered on top by `stage`.
             return shader(PageScene {
                 placements: Vec::new(),
-                viewport_px: self.viewport_px,
+                viewport_px: self.viewport_px(),
                 pages: HashMap::new(),
                 tile_targets: HashMap::new(),
                 pipeline_tiles: false,
@@ -1473,7 +1439,7 @@ impl App {
 
         shader(PageScene {
             placements,
-            viewport_px: self.viewport_px,
+            viewport_px: self.viewport_px(),
             pages: self.pages.clone(),
             tile_targets: if self.pipeline_tiles {
                 self.tile_targets
@@ -1496,7 +1462,7 @@ impl App {
     }
 
     fn thumbnails_panel(&self, skin: Skin) -> Element<'_, Message> {
-        if self.page_sizes.is_empty() {
+        if self.page_sizes().is_empty() {
             return text("打开文档后显示页面")
                 .size(11)
                 .color(skin.text_faint)
@@ -1504,7 +1470,7 @@ impl App {
         }
 
         // Two cards per row: 128px each plus the 8px gutter fills the 264px panel body.
-        let count = self.page_sizes.len().min(64);
+        let count = self.page_sizes().len().min(64);
         let mut grid = column![].spacing(12);
         let mut page = 0;
         while page < count {
@@ -1522,7 +1488,7 @@ impl App {
             grid = grid.push(line);
             page += 2;
         }
-        if self.thumbnails.len() < self.page_sizes.len() {
+        if self.thumbnails.len() < self.page_sizes().len() {
             grid = grid.push(text("正在生成缩略图…").size(11).color(skin.text_faint));
         }
         scrollable(grid).height(Length::Fill).into()
@@ -1530,7 +1496,7 @@ impl App {
 
     /// One page thumbnail: white paper card with the page number underneath.
     fn thumbnail_cell(&self, skin: Skin, page: usize) -> Element<'_, Message> {
-        let active = page == self.current;
+        let active = page == self.current();
         let preview: Element<'_, Message> = match self.thumbnails.get(&page) {
             Some(handle) => image(handle.clone())
                 .width(Length::Fixed(108.0))
@@ -1709,7 +1675,7 @@ impl App {
             middle = middle.push(dot(skin, skin.border, 3.0));
         }
         middle = middle
-            .push(label(format!("{} DPI", self.dpi), 11.0, skin.text_faint))
+            .push(label(format!("{} DPI", self.dpi()), 11.0, skin.text_faint))
             .push(dot(skin, skin.border, 3.0))
             .push(label(
                 format!("{} 渲染", self.render_mode.label()),
@@ -1733,17 +1699,17 @@ impl App {
                 ))
                 .push(dot(skin, skin.border, 3.0));
         }
-        if !self.page_sizes.is_empty() {
+        if !self.page_sizes().is_empty() {
             right = right
                 .push(label(
-                    format!("第 {} / {} 页", self.current + 1, self.page_sizes.len()),
+                    format!("第 {} / {} 页", self.current() + 1, self.page_sizes().len()),
                     11.0,
                     skin.text_muted,
                 ))
                 .push(dot(skin, skin.border, 3.0));
         }
         right = right.push(label(
-            format!("{:.0}%", self.effective_zoom() * 100.0),
+            format!("{:.0}%", self.display.zoom() * 100.0),
             11.0,
             skin.text_faint,
         ));
@@ -1772,10 +1738,10 @@ impl App {
         priority: PreviewPriority,
         bump_generation: bool,
     ) {
-        if self.page_sizes.is_empty() {
+        if self.page_sizes().is_empty() {
             return;
         }
-        let Some(&(width_mm, height_mm)) = self.page_sizes.get(page) else {
+        let Some(&(width_mm, height_mm)) = self.page_sizes().get(page) else {
             return;
         };
         if bump_generation {
@@ -1786,7 +1752,7 @@ impl App {
         }
         // Half the viewport resolution is enough for a placeholder; the pipeline fits the page
         // into this target and centers it (the frame reports the inner page rect).
-        let viewport_width = self.viewport_px.0.max(1) as f64;
+        let viewport_width = self.viewport_px().0.max(1) as f64;
         let target_width = (viewport_width * 0.5).clamp(320.0, 1280.0);
         let target_height = (target_width * height_mm.max(1.0) / width_mm.max(1.0))
             .round()
@@ -1803,29 +1769,30 @@ impl App {
     }
 
     fn request_pipeline_tiles(&mut self) {
-        if !self.pipeline_tiles || self.placements.is_empty() {
+        if !self.pipeline_tiles || self.frame.placements.is_empty() {
             return;
         }
-        if self.tile_dpi != Some(self.dpi) {
-            self.tile_dpi = Some(self.dpi);
+        if self.tile_dpi != Some(self.dpi()) {
+            self.tile_dpi = Some(self.dpi());
             self.tile_generation = self.tile_generation.wrapping_add(1);
             self.tile_targets.clear();
             self.tile_inflight.clear();
         }
         if self.tile_targets.len() > 256 {
             let visible: std::collections::HashSet<TileKey> = self
+                .frame
                 .placements
                 .iter()
                 .map(|placement| placement.key)
                 .collect();
             self.tile_targets.retain(|key, _| visible.contains(key));
         }
-        for placement in &self.placements {
+        for placement in &self.frame.placements {
             let key = placement.key;
             if self.tile_targets.contains_key(&key) || !self.tile_inflight.insert(key) {
                 continue;
             }
-            let priority = if key.page as usize == self.current {
+            let priority = if key.page as usize == self.current() {
                 PreviewPriority::High
             } else {
                 PreviewPriority::Normal
@@ -1848,20 +1815,20 @@ impl App {
     fn store_preview(&mut self, page: usize, data: PreviewData) {
         self.previews.insert(page, data);
         let next = page + 1;
-        if next < self.page_sizes.len() && !self.previews.contains_key(&next) {
+        if next < self.page_sizes().len() && !self.previews.contains_key(&next) {
             self.request_preview_for(next, PreviewPriority::Low, false);
         }
     }
 
     fn preview_image(&self) -> Option<PreviewImage> {
-        let data = self.previews.get(&self.current)?;
-        let layout = self.layout.as_ref()?;
+        let data = self.previews.get(&self.current())?;
+        let layout = &self.frame.layout;
         let slot = layout.slots.iter().find(|slot| slot.page == data.page)?;
         let dpr = f64::from(self.dpr.max(0.5));
-        let viewport_width = self.viewport_px.0.max(1) as f64;
-        let viewport_height = self.viewport_px.1.max(1) as f64;
-        let x0 = (slot.left_px - self.scroll.0) * dpr;
-        let y0 = (slot.top_px - self.scroll.1) * dpr;
+        let viewport_width = self.viewport_px().0.max(1) as f64;
+        let viewport_height = self.viewport_px().1.max(1) as f64;
+        let x0 = (slot.left_px - self.scroll().0) * dpr;
+        let y0 = (slot.top_px - self.scroll().1) * dpr;
         let x1 = x0 + slot.size_px.0 * dpr;
         let y1 = y0 + slot.size_px.1 * dpr;
         let rect = [
@@ -1872,7 +1839,7 @@ impl App {
         ];
         if let Some(target) = data.target.as_ref() {
             let (width_mm, height_mm) = self
-                .page_sizes
+                .page_sizes()
                 .get(data.page)
                 .copied()
                 .unwrap_or((210.0, 297.0));
@@ -1967,8 +1934,8 @@ impl App {
     }
 
     fn overlay_quads(&self) -> Vec<OverlayQuad> {
-        let viewport_width = self.viewport_px.0.max(1) as f32;
-        let viewport_height = self.viewport_px.1.max(1) as f32;
+        let viewport_width = self.viewport_px().0.max(1) as f32;
+        let viewport_height = self.viewport_px().1.max(1) as f32;
         let mut quads = Vec::new();
         let overlays = self
             .search_overlays
@@ -1976,6 +1943,7 @@ impl App {
             .chain(self.selection_overlays.iter());
         for overlay in overlays {
             let Some(placement) = self
+                .frame
                 .placements
                 .iter()
                 .find(|placement| placement.key.page as usize == overlay.page)
@@ -2389,7 +2357,7 @@ fn key_message(key: keyboard::Key<&str>, app: &App) -> Option<Message> {
             Some(Message::NextPage)
         }
         Key::Named(Named::Home) => Some(Message::GoToPage(0)),
-        Key::Named(Named::End) => Some(Message::GoToPage(app.page_sizes.len().saturating_sub(1))),
+        Key::Named(Named::End) => Some(Message::GoToPage(app.page_sizes().len().saturating_sub(1))),
         Key::Named(Named::Escape) => Some(Message::PasswordCancel),
         Key::Character(character) => match character {
             "+" | "=" => Some(Message::ZoomIn),
@@ -2397,7 +2365,7 @@ fn key_message(key: keyboard::Key<&str>, app: &App) -> Option<Message> {
             "0" => Some(Message::SetMode(DisplayMode::ActualSize)),
             "f" | "F" => Some(Message::SetMode(DisplayMode::FitWidth)),
             "p" | "P" => Some(Message::SetMode(DisplayMode::FitPage)),
-            "c" | "C" => Some(Message::ToggleContinuous(!app.continuous)),
+            "c" | "C" => Some(Message::ToggleContinuous(!app.continuous())),
             "o" | "O" => Some(Message::OpenFile),
             _ => None,
         },
