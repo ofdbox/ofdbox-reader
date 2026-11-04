@@ -149,6 +149,8 @@ struct App {
     window_id: Option<window::Id>,
     window_size: (f32, f32),
     dpr: f32,
+    /// A window drag is in progress: keep the previous frame anchored until it settles.
+    resize_pending: bool,
 
     path: Option<PathBuf>,
     doc_name: String,
@@ -201,6 +203,27 @@ struct App {
 
 static WORKER_RECEIVER: OnceLock<Mutex<Option<UnboundedReceiver<WorkerEvent>>>> = OnceLock::new();
 
+/// Debounced resize requests posted by the UI on every window resize event.
+static RESIZE_REQUEST: OnceLock<std::sync::mpsc::Sender<()>> = OnceLock::new();
+/// Debounced resize ticks delivered back into the app message loop.
+static RESIZE_RECEIVER: OnceLock<Mutex<Option<UnboundedReceiver<Message>>>> = OnceLock::new();
+
+fn resize_event_stream() -> impl Stream<Item = Message> {
+    iced::stream::channel(8, |mut output: Sender<Message>| async move {
+        let receiver = RESIZE_RECEIVER
+            .get()
+            .and_then(|slot| slot.lock().ok().and_then(|mut slot| slot.take()));
+        let Some(mut receiver) = receiver else {
+            return;
+        };
+        while let Some(message) = receiver.next().await {
+            if output.send(message).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
 fn worker_event_stream() -> impl Stream<Item = Message> {
     iced::stream::channel(8, |mut output: Sender<Message>| async move {
         let receiver = WORKER_RECEIVER
@@ -241,6 +264,8 @@ enum Message {
     SearchSubmit,
     Scroll(mouse::ScrollDelta),
     Resize(Size),
+    /// The window size has been stable for the debounce delay; rebuild the frame plan.
+    ResizeTick,
     WindowFound(Option<window::Id>),
     ScaleFactor(f32),
     PasswordInput(String),
@@ -267,11 +292,34 @@ impl App {
         let worker = worker::spawn(sender);
         let _ = WORKER_RECEIVER.set(Mutex::new(Some(receiver)));
 
+        // Debounced window resizes: a helper thread waits for 120 ms of quiescence after the last
+        // request (coalescing the ones that arrived meanwhile) and posts a single tick back into
+        // the message loop, so dragging never rebuilds the frame plan per frame.
+        let (resize_request, resize_requests) = std::sync::mpsc::channel::<()>();
+        let (resize_messages, resize_receiver) =
+            iced::futures::channel::mpsc::unbounded::<Message>();
+        let _ = RESIZE_REQUEST.set(resize_request);
+        let _ = RESIZE_RECEIVER.set(Mutex::new(Some(resize_receiver)));
+        std::thread::Builder::new()
+            .name("ofdbox-resize".to_owned())
+            .spawn(move || {
+                let requests = resize_requests;
+                while requests.recv().is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    while requests.try_recv().is_ok() {}
+                    if resize_messages.unbounded_send(Message::ResizeTick).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+
         let mut app = Self {
             worker,
             window_id: None,
             window_size: (1200.0, 860.0),
             dpr: 1.0,
+            resize_pending: false,
             path: None,
             doc_name: String::new(),
             session: 0,
@@ -425,6 +473,23 @@ impl App {
 
     fn dpi(&self) -> u32 {
         dpi_bucket(self.display.dpi())
+    }
+
+    /// Viewport in device pixels for the live window.
+    ///
+    /// While a resize is pending the frame plan still describes the old viewport; using the live
+    /// size for the NDC mapping keeps the previous frame at its original pixel positions instead
+    /// of stretching it across the larger target.
+    fn live_viewport_px(&self) -> (u32, u32) {
+        if !self.resize_pending {
+            return self.viewport_px();
+        }
+        let (width, height) = self.viewport_css();
+        let dpr = f64::from(self.dpr.max(0.25));
+        (
+            (width * dpr).round().max(1.0) as u32,
+            (height * dpr).round().max(1.0) as u32,
+        )
     }
 
     fn refresh_plan(&mut self) {
@@ -860,8 +925,19 @@ impl App {
                 self.scroll_by(-f64::from(dy) * SCROLL_STEP);
             }
             Message::Resize(size) => {
+                // Dragging fires this per frame. Keep the previous frame (the live viewport keeps
+                // it anchored instead of stretched) and rebuild once the drag settles.
                 self.window_size = (size.width, size.height);
-                self.refresh_plan();
+                self.resize_pending = true;
+                if let Some(sender) = RESIZE_REQUEST.get() {
+                    let _ = sender.send(());
+                }
+            }
+            Message::ResizeTick => {
+                if self.resize_pending {
+                    self.resize_pending = false;
+                    self.refresh_plan();
+                }
             }
             Message::WindowFound(id) => {
                 self.window_id = id;
@@ -963,6 +1039,7 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(worker_event_stream),
+            Subscription::run(resize_event_stream),
             keyboard::listen().map(Message::Key),
             iced::event::listen_with(|event, _status, _window| match event {
                 iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
@@ -1440,7 +1517,7 @@ impl App {
             // shader modules. The welcome card is layered on top by `stage`.
             return shader(PageScene {
                 placements: Vec::new(),
-                viewport_px: self.viewport_px(),
+                viewport_px: self.live_viewport_px(),
                 pages: HashMap::new(),
                 tile_targets: HashMap::new(),
                 pipeline_tiles: false,
@@ -1457,7 +1534,7 @@ impl App {
 
         shader(PageScene {
             placements,
-            viewport_px: self.viewport_px(),
+            viewport_px: self.live_viewport_px(),
             pages: self.pages.clone(),
             tile_targets: if self.pipeline_tiles {
                 self.tile_targets
