@@ -24,7 +24,7 @@ use iced::widget::{
 use iced::window;
 use iced::{
     Alignment, Border, Color, ContentFit, Element, Length, Padding, Shadow, Size, Subscription,
-    Task, Theme,
+    Task, Theme, Vector,
 };
 
 use ui::{Glyph, Icon, Skin};
@@ -1446,9 +1446,9 @@ impl App {
         let mode = pick_list(&ZOOM_MODES[..], Some(ZoomMode(self.mode())), |mode| {
             Message::SetMode(mode.0)
         })
-        .width(Length::Fixed(84.0))
-        .padding([0, 8])
-        .text_size(12.0)
+        .width(Length::Fixed(76.0))
+        .padding([6, 9])
+        .text_size(11.5)
         .style(move |_theme, _status| pick_list::Style {
             text_color: skin.text,
             placeholder_color: skin.text_faint,
@@ -1458,6 +1458,22 @@ impl App {
                 color: Color::TRANSPARENT,
                 width: 0.0,
                 radius: 6.0.into(),
+            },
+        })
+        .menu_style(move |_theme| iced::overlay::menu::Style {
+            background: skin.surface.into(),
+            border: Border {
+                color: skin.border,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            text_color: skin.text,
+            selected_text_color: skin.accent,
+            selected_background: skin.accent_soft.into(),
+            shadow: Shadow {
+                color: Color::from_rgba(0.02, 0.04, 0.09, 0.18),
+                offset: Vector::new(0.0, 8.0),
+                blur_radius: 24.0,
             },
         });
 

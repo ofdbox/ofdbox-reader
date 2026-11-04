@@ -603,7 +603,19 @@ impl Pen {
                 ],
                 Vec::new(),
             ),
-            Glyph::Expand => (vec![self.round_rect(4.5, 4.5, 15.0, 15.0, 2.5)], Vec::new()),
+            // Four corner brackets: the "fit to page" affordance from the design.
+            Glyph::Expand => (
+                vec![
+                    self.polyline(&[(3.0, 8.0), (3.0, 5.0), (5.0, 3.0), (8.0, 3.0)], false),
+                    self.polyline(&[(16.0, 3.0), (19.0, 3.0), (21.0, 5.0), (21.0, 8.0)], false),
+                    self.polyline(
+                        &[(21.0, 16.0), (21.0, 19.0), (19.0, 21.0), (16.0, 21.0)],
+                        false,
+                    ),
+                    self.polyline(&[(8.0, 21.0), (5.0, 21.0), (3.0, 19.0), (3.0, 16.0)], false),
+                ],
+                Vec::new(),
+            ),
             Glyph::Grid => (
                 vec![
                     self.round_rect(4.0, 4.0, 7.0, 7.0, 1.6),
