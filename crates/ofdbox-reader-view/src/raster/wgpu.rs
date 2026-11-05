@@ -179,6 +179,12 @@ fn group_supported(group: &Group, capabilities: &WgpuCapabilities) -> bool {
                     // The backend flattens radial gradients to a solid color (degraded): use CPU
                     return false;
                 }
+                if matches!(path.fill, Some(Paint::LinearGradient(_))) {
+                    // The compute backend approximates linear gradient fills with two stops and
+                    // renders transformed/clipped fills incorrectly (a red banner disappeared
+                    // entirely on the newspaper sample), so keep those pages on the CPU.
+                    return false;
+                }
                 if let Some(stroke) = &path.stroke
                     && !matches!(stroke.paint, Paint::Color(_))
                 {
@@ -224,6 +230,29 @@ mod tests {
     #[test]
     fn plain_path_scene_is_supported() {
         assert!(scene_supported(&rect_scene()));
+    }
+
+    #[test]
+    fn linear_gradient_path_is_unsupported() {
+        let mut scene = rect_scene();
+        if let Element::Path(path) = &mut scene.root.children[0] {
+            path.fill = Some(Paint::LinearGradient(LinearGradient {
+                start: Point::new(0.0, 0.0),
+                end: Point::new(10.0, 0.0),
+                stops: vec![
+                    GradientStop {
+                        offset: 0.0,
+                        color: Rgba::from_rgb(239, 77, 75),
+                    },
+                    GradientStop {
+                        offset: 1.0,
+                        color: Rgba::from_rgb(255, 255, 255),
+                    },
+                ],
+                extend: Default::default(),
+            }));
+        }
+        assert!(!scene_supported(&scene));
     }
 
     #[test]

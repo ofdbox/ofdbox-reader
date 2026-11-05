@@ -19,8 +19,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let page: usize = args[3].parse().unwrap_or(0);
     let zoom = args.get(4).and_then(|value| value.parse::<f64>().ok());
     let backend = args.get(5).map(String::as_str).unwrap_or("cpu");
-    let compact: u8 = args.get(6).and_then(|value| value.parse().ok()).unwrap_or(1);
-    let dpr: f32 = args.get(7).and_then(|value| value.parse().ok()).unwrap_or(1.0);
+    let compact: u8 = args
+        .get(6)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1);
+    let dpr: f32 = args
+        .get(7)
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1.0);
 
     let bytes = std::fs::read(input)?;
     let mut source = match backend {

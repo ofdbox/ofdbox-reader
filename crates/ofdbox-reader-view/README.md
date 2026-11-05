@@ -131,6 +131,9 @@ and runtime choices drive the frame cost:
    feature remains available for a future shell that creates its own device and window.
 2. **The wgpu backend needs compute**: the render pipeline is compute-based, so it requires
    Vulkan/Metal/DX12 (or WebGPU in a browser). There is no WebGL2 path; the `vello_cpu` backend
-   remains the fallback, chosen per scene through `scene_supported_with`.
+   remains the fallback, chosen per scene through `scene_supported_with`. Some scene features stay
+   CPU-only: radial gradients, non-solid text fills/strokes and linear-gradient path fills (the
+   compute shader approximates them with two stops and can drop a transformed/clipped fill
+   entirely, which hid a newspaper banner), so those pages fall back to the CPU as a whole.
 3. **The wasm presenters are unused**: `present::canvas2d` and the `canvas` feature still compile
    on wasm32, but no frontend consumes them since the Dioxus web build was removed (2026-11).
