@@ -15,8 +15,9 @@ use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
 };
 use ofdbox_reader_view::{
-    CpuRasterizer, PageOverlay, PagePreviewService, PreviewError, PreviewEvent, PreviewFitRequest,
-    PreviewPriority, PreviewRequest, TileKey, TileRequest, ViewCore, shared_image_budget,
+    CpuRasterizer, OpenHints, PageOverlay, PagePreviewService, PreviewError, PreviewEvent,
+    PreviewFitRequest, PreviewPriority, PreviewRequest, SourceFormat, TileKey, TileRequest,
+    ViewCore, shared_image_budget,
 };
 
 /// A preview texture rendered on iced's device and handed to the UI thread.
@@ -266,12 +267,12 @@ pub fn spawn(
                                 }
                             };
                             let mut candidate = ViewCore::new();
-                            let opened = match password.as_deref() {
-                                Some(password) => {
-                                    candidate.open_bytes_with_password(bytes, Some(password))
-                                }
-                                None => candidate.open_bytes(bytes),
-                            };
+                            let hints = open_hints(&path);
+                            let opened = candidate.open_bytes_with_hints(
+                                bytes,
+                                password.as_deref(),
+                                hints,
+                            );
                             match opened {
                                 Ok(count) => {
                                     let page_sizes = candidate.page_sizes().to_vec();
@@ -323,6 +324,11 @@ pub fn spawn(
                                         WorkerEvent::PasswordRequired
                                     } else if error.is_password_incorrect() {
                                         WorkerEvent::PasswordIncorrect
+                                    } else if error
+                                        .to_string()
+                                        .contains("unsupported document format")
+                                    {
+                                        WorkerEvent::Error("不支持的文件格式".to_owned())
                                     } else {
                                         WorkerEvent::Error(error.to_string())
                                     };
@@ -937,4 +943,41 @@ fn next_prefetch_target(core: &ViewCore, focus: usize, include_focus: bool) -> O
         }
     }
     None
+}
+
+/// Format hints derived from the file name.
+///
+/// Markdown has no content signature, so the extension selects the adapter and the file's
+/// directory becomes the base for relative image paths.
+fn open_hints(path: &std::path::Path) -> OpenHints {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if extension == "md" || extension == "markdown" {
+        OpenHints {
+            format: Some(SourceFormat::Markdown),
+            base_dir: path.parent().map(std::path::Path::to_path_buf),
+        }
+    } else {
+        OpenHints::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_hints;
+    use ofdbox_reader_view::SourceFormat;
+
+    #[test]
+    fn markdown_files_get_a_format_hint() {
+        let hints = open_hints(std::path::Path::new("notes/readme.md"));
+        assert_eq!(hints.format, Some(SourceFormat::Markdown));
+        assert_eq!(
+            hints.base_dir.as_deref(),
+            Some(std::path::Path::new("notes"))
+        );
+        assert!(open_hints(std::path::Path::new("a.pdf")).format.is_none());
+    }
 }
