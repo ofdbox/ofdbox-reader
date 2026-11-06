@@ -1082,7 +1082,10 @@ impl PagePipeline {
         target: &wgpu::TextureView,
         clip_bounds: &Rectangle<u32>,
     ) {
-        if !self.draw_list.is_empty() || self.preview.is_some() {
+        // Paper is drawn inside the tile pass, so the pass must also start while a page flip has
+        // neither tiles nor a preview yet; otherwise the dark app background shows through for a
+        // few hundred milliseconds.
+        if !self.draw_list.is_empty() || self.preview.is_some() || self.paper_vertices > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("page.tiles"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
