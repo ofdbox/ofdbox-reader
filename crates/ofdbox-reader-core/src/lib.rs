@@ -3,6 +3,7 @@
 //! The crate is UI-framework agnostic: desktop, mobile and web all share it.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -22,10 +23,24 @@ pub use ofdbox_folio::ir::{Rect, TextPosition};
 
 /// Document outline entry; reuses the Fixed IR definition so the UI can render the tree.
 pub use ofdbox_folio::ir::OutlineItem;
+/// Source format of an opened document.
+pub use ofdbox_folio::ir::SourceFormat;
 /// Attachment identifier and metadata.
 pub use ofdbox_folio::ir::{AttachmentId, AttachmentInfo};
+
+/// Hints for opening a document from bytes.
+///
+/// Markdown has no content signature, so it can only be opened when the format is
+/// provided explicitly; `base_dir` resolves relative image paths.
+#[derive(Clone, Debug, Default)]
+pub struct OpenHints {
+    /// Explicit source format.
+    pub format: Option<SourceFormat>,
+    /// Base directory for relative resources (Markdown images).
+    pub base_dir: Option<PathBuf>,
+}
 use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderPlan};
-use ofdbox_folio::{Document as TextDocument, OpenOptions, SearchQuery};
+use ofdbox_folio::{Document as TextDocument, OpenOptions, ReaderOptions, SearchQuery};
 use thiserror::Error;
 
 /// Injected font bytes and optional fallback.
@@ -397,24 +412,60 @@ impl ReaderDocument {
         Self::open_with_fonts(bytes, password, Some((fonts, fallback)))
     }
 
+    /// Open a document with format hints.
+    ///
+    /// Markdown cannot be detected from its content, so callers that know the file type pass
+    /// [`OpenHints::format`]; `base_dir` is used to resolve relative image paths.
+    pub fn open_bytes_with_hints(
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+    ) -> Result<Self, ReaderError> {
+        Self::open_with_fonts_and_hints(bytes, password, None, hints)
+    }
+
     fn open_with_fonts(
         bytes: Vec<u8>,
         password: Option<&str>,
         fonts: Option<InjectedFonts>,
+    ) -> Result<Self, ReaderError> {
+        Self::open_with_fonts_and_hints(bytes, password, fonts, OpenHints::default())
+    }
+
+    fn open_with_fonts_and_hints(
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        fonts: Option<InjectedFonts>,
+        hints: OpenHints,
     ) -> Result<Self, ReaderError> {
         let provider = SharedFontProvider::new();
         if let Some((fonts, fallback)) = fonts {
             provider.set_fonts(font_map(fonts));
             provider.set_fallback(fallback);
         }
-        let text = TextDocument::open_bytes(
-            bytes,
-            OpenOptions {
-                font_provider: Some(Box::new(provider.clone())),
-                password: password.map(str::to_owned),
-                ..OpenOptions::default()
-            },
-        )?;
+        let text = if hints.format == Some(SourceFormat::Markdown) {
+            let mut markdown = ofdbox_folio::markdown::MarkdownOptions::default();
+            markdown.base_dir = hints.base_dir;
+            // The layout pass resolves fonts through the same shared provider so later font
+            // injection and the rendered glyphs stay in sync.
+            let mut layout_provider = provider.clone();
+            TextDocument::from_markdown(
+                &bytes,
+                &mut layout_provider,
+                &markdown,
+                ReaderOptions::default(),
+            )?
+        } else {
+            TextDocument::open_bytes(
+                bytes,
+                OpenOptions {
+                    font_provider: Some(Box::new(provider.clone())),
+                    password: password.map(str::to_owned),
+                    format: hints.format,
+                    ..OpenOptions::default()
+                },
+            )?
+        };
         if text.page_count() == 0 {
             return Err(ReaderError::EmptyDocument);
         }
@@ -869,6 +920,22 @@ impl ReaderSession {
         fallback: Option<Arc<[u8]>>,
     ) -> Result<usize, ReaderError> {
         let mut document = ReaderDocument::open_bytes_with_fonts(bytes, password, fonts, fallback)?;
+        let count = document.page_count();
+        document.set_font_policy(self.font_policy.clone());
+        document.set_compact_level(self.compact_level);
+        self.document = Some(document);
+        self.current = 0;
+        Ok(count)
+    }
+
+    /// Open a document with format hints and return the page count.
+    pub fn open_bytes_with_hints(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+    ) -> Result<usize, ReaderError> {
+        let mut document = ReaderDocument::open_bytes_with_hints(bytes, password, hints)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
         document.set_compact_level(self.compact_level);

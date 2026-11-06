@@ -115,6 +115,18 @@ impl TileSource {
         Ok(count)
     }
 
+    /// Open a document with format hints (Markdown needs an explicit format).
+    pub fn open_bytes_with_hints(
+        &mut self,
+        bytes: Vec<u8>,
+        hints: ofdbox_reader_core::OpenHints,
+    ) -> Result<usize, TileSourceError> {
+        let count = self.core.open_bytes_with_hints(bytes, None, hints)?;
+        self.cache.clear();
+        self.recent_pages.clear();
+        Ok(count)
+    }
+
     /// Open a document with fonts already injected (DOCX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,

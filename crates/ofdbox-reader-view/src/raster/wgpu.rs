@@ -201,7 +201,8 @@ fn group_supported(group: &Group, capabilities: &WgpuCapabilities) -> bool {
 mod tests {
     use super::*;
     use ofdbox_folio::ir::{
-        FillRule, GlyphRun, Group, Matrix, Path, PathElement, Point, Rgba, Scene, Size, TextElement,
+        FillRule, GlyphRun, GradientStop, Group, LinearGradient, Matrix, Path, PathElement, Point,
+        Rgba, Scene, Size, TextElement,
     };
 
     fn rect_scene() -> Scene {

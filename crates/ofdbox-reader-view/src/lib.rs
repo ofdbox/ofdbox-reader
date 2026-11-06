@@ -35,6 +35,10 @@ pub mod tiles;
 
 /// Scene compaction preset used for render-only scene copies.
 pub use ofdbox_folio::ir::CompactLevel;
+/// Source format of an opened document.
+pub use ofdbox_folio::ir::SourceFormat;
+/// Format hints used when opening a document (Markdown needs an explicit format).
+pub use ofdbox_reader_core::OpenHints;
 
 pub use cache::{DEFAULT_TILE_BUDGET_BYTES, TileCache};
 pub use compose::{FrameImage, PAPER, compose_frame, compose_png, encode_png};

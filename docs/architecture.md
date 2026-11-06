@@ -52,10 +52,16 @@ registry `ofdbox-algo`/`ofdbox-crypto` breaks trait identity with E0053).
 
 | Feature | Where | Effect |
 | --- | --- | --- |
-| `ofd`, `pdf`, `docx`, `layout`, `cpu` | reader workspace pins `ofdbox-folio` with these | all format adapters + layout + CPU renderer are always available to the reader crates |
+| `ofd`, `pdf`, `docx`, `markdown`, `layout`, `cpu` | reader workspace pins `ofdbox-folio` with these | all format adapters + layout + CPU renderer are always available to the reader crates |
 | `wgpu30` / `wgpu27` | `ofdbox-reader-view` | forwards to folio `gpu30` / `gpu27`, adds the matching `wgpu` dependency; enable only one (folio raises `compile_error!` when both are on). The desktop app uses `wgpu27` because iced 0.14 pins that major version and the device is shared |
 | `render-service` | `ofdbox-reader-view` | forwards to folio `threaded-render`; enables `pipeline` + `plan_scheduler` (native async render service); `compile_error!` on wasm32 |
 | `canvas` | `ofdbox-reader-view` | wasm-only `Canvas2dPresenter` (`putImageData` path); currently unused (no wasm frontend) |
+
+Markdown has no content signature, so it cannot be auto-detected: `reader-core` opens it only
+when the caller passes `OpenHints { format: Some(SourceFormat::Markdown), base_dir: .. }`, and
+the desktop derives both from the file name (extension `md` / `markdown`, file's directory as the
+base for relative images). Everything after opening goes through the same Flow IR layout, page
+planning and rendering as DOCX.
 
 ## Platform matrix
 

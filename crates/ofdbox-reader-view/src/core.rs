@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use ofdbox_folio::ir::{CompactLevel, CompactOptions, Page, Scene, TextPosition};
 use ofdbox_folio::render::RenderPlan;
-use ofdbox_reader_core::{ReaderError, ReaderSession, SearchHitInfo};
+use ofdbox_reader_core::{OpenHints, ReaderError, ReaderSession, SearchHitInfo};
 
 use crate::display::{DisplayState, ViewParams};
 use crate::frame::{FramePlan, OverlayKind, PageOverlay};
@@ -96,6 +96,17 @@ impl ViewCore {
         password: Option<&str>,
     ) -> Result<usize, ViewError> {
         let count = self.session.open_bytes_with_password(bytes, password)?;
+        self.finish_open(count)
+    }
+
+    /// Open a document with format hints and return the page count.
+    pub fn open_bytes_with_hints(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+    ) -> Result<usize, ViewError> {
+        let count = self.session.open_bytes_with_hints(bytes, password, hints)?;
         self.finish_open(count)
     }
 
@@ -491,6 +502,24 @@ mod tests {
         core.set_viewport((800.0, 600.0), 1.0);
         let plan = core.plan();
         assert!(plan.tiles.is_empty());
+    }
+
+    #[test]
+    fn opens_markdown_with_hints() {
+        let mut core = ViewCore::new();
+        let count = core
+            .open_bytes_with_hints(
+                "# 标题\n\n正文\n".as_bytes().to_vec(),
+                None,
+                OpenHints {
+                    format: Some(crate::SourceFormat::Markdown),
+                    ..OpenHints::default()
+                },
+            )
+            .expect("open markdown");
+        assert_eq!(count, 1);
+        assert_eq!(core.page_sizes().len(), 1);
+        assert!(core.page_sizes()[0].0 > 0.0);
     }
 
     #[test]

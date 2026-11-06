@@ -6,7 +6,7 @@
 //! ```
 
 use ofdbox_folio::ir::CompactLevel;
-use ofdbox_reader_view::{DisplayMode, TileSource, compose_png};
+use ofdbox_reader_view::{DisplayMode, OpenHints, SourceFormat, TileSource, compose_png};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -43,7 +43,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => TileSource::new(256 * 1024 * 1024),
     };
-    source.open_bytes(bytes)?;
+    let extension = std::path::Path::new(input)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let hints = if extension == "md" || extension == "markdown" {
+        OpenHints {
+            format: Some(SourceFormat::Markdown),
+            base_dir: std::path::Path::new(input)
+                .parent()
+                .map(std::path::Path::to_path_buf),
+        }
+    } else {
+        OpenHints::default()
+    };
+    source.open_bytes_with_hints(bytes, hints)?;
     let core = source.core_mut();
     core.set_compact_level(match compact {
         0 => CompactLevel::Off,
