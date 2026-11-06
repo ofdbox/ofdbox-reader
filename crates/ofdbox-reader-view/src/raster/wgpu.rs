@@ -169,8 +169,22 @@ fn group_supported(group: &Group, capabilities: &WgpuCapabilities) -> bool {
                 }
             }
             Element::Text(text) => {
+                // Invisible text (for example the OCR layer of a scanned PDF) has neither fill
+                // nor stroke and does not affect the output: keep the page on the GPU.
+                if text.fill.is_none() && text.stroke.is_none() {
+                    continue;
+                }
                 // Non-solid text fills (gradients) are not supported by the backend: use CPU
-                if !matches!(text.fill, Some(Paint::Color(_))) {
+                if text
+                    .fill
+                    .as_ref()
+                    .is_some_and(|paint| !matches!(paint, Paint::Color(_)))
+                {
+                    return false;
+                }
+                if let Some(stroke) = &text.stroke
+                    && !matches!(stroke.paint, Paint::Color(_))
+                {
                     return false;
                 }
             }
