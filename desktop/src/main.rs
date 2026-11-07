@@ -9,6 +9,7 @@ mod ui;
 mod worker;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -147,8 +148,19 @@ struct PreviewData {
 }
 
 /// How many thumbnail requests to keep in flight at once; the next batch is pumped
-/// whenever one of them completes, so large documents load without flooding the worker.
-const THUMBNAIL_BATCH: usize = 12;
+/// whenever one of them completes. Keeping this small bounds both memory and the delay
+/// that thumbnail rendering adds to page loads on the shared worker thread.
+const THUMBNAIL_BATCH: usize = 4;
+/// Height of one thumbnail row: card, page label and button padding.
+const THUMB_ROW_HEIGHT: f32 = 190.0;
+/// Vertical gap between two thumbnail rows.
+const THUMB_ROW_GAP: f32 = 12.0;
+/// Distance between the top edges of two consecutive thumbnail rows.
+const THUMB_ROW_PITCH: f32 = THUMB_ROW_HEIGHT + THUMB_ROW_GAP;
+/// Rows rendered above and below the viewport so scrolling stays smooth.
+const THUMB_RENDER_BUFFER_ROWS: usize = 2;
+/// Rows kept decoded around the viewport; older thumbnails are evicted.
+const THUMB_CACHE_BUFFER_ROWS: usize = 8;
 
 struct App {
     worker: std::sync::mpsc::Sender<WorkerCommand>,
@@ -177,6 +189,10 @@ struct App {
     thumbnails_inflight: HashSet<usize>,
     /// Pages whose thumbnail failed; they are shown as placeholders and not retried.
     thumbnails_failed: HashSet<usize>,
+    /// Vertical scroll offset of the thumbnails panel in CSS pixels.
+    thumbnail_scroll: f32,
+    /// Height of the thumbnails scrollable viewport in CSS pixels (0 until reported).
+    thumbnail_viewport_height: f32,
     sidebar: Option<SidebarTab>,
     search_query: String,
     search_hits: Vec<SearchHitInfo>,
@@ -290,6 +306,11 @@ enum Message {
     FontIgnore,
     ToggleSidebar(SidebarTab),
     CloseSidebar,
+    /// The thumbnails sidebar scrolled (absolute offset and viewport height in CSS pixels).
+    ThumbnailsScrolled {
+        offset_y: f32,
+        viewport_height: f32,
+    },
     SetTool(Tool),
     SearchChanged(String),
     SearchSubmit,
@@ -372,6 +393,8 @@ impl App {
             thumbnails: HashMap::new(),
             thumbnails_inflight: HashSet::new(),
             thumbnails_failed: HashSet::new(),
+            thumbnail_scroll: 0.0,
+            thumbnail_viewport_height: 0.0,
             sidebar: Some(SidebarTab::Thumbnails),
             search_query: String::new(),
             search_hits: Vec::new(),
@@ -806,17 +829,85 @@ impl App {
         self.refresh_plan();
     }
 
+    fn thumbnail_rows(&self) -> usize {
+        self.page_sizes().len().div_ceil(2)
+    }
+
+    /// Viewport height of the thumbnails panel; estimated from the window before the
+    /// scrollable reports its real bounds.
+    fn thumbnail_viewport_height(&self) -> f32 {
+        if self.thumbnail_viewport_height > 1.0 {
+            self.thumbnail_viewport_height
+        } else {
+            (self.window_size.1 - CHROME_HEIGHT - 64.0).max(240.0)
+        }
+    }
+
+    fn thumbnail_visible_rows(&self) -> Range<usize> {
+        thumbnail_visible_rows(
+            self.thumbnail_scroll,
+            self.thumbnail_viewport_height(),
+            self.thumbnail_rows(),
+        )
+    }
+
+    fn thumbnail_visible_pages(&self) -> Range<usize> {
+        let rows = self.thumbnail_visible_rows();
+        let count = self.page_sizes().len();
+        (rows.start * 2).min(count)..(rows.end * 2).min(count)
+    }
+
+    /// Pages kept cached and requested around the viewport.
+    fn thumbnail_window(&self) -> Range<usize> {
+        thumbnail_page_window(
+            self.thumbnail_visible_rows(),
+            THUMB_CACHE_BUFFER_ROWS,
+            self.thumbnail_rows(),
+            self.page_sizes().len(),
+        )
+    }
+
+    /// Drops thumbnails that scrolled out of the retained window.
+    fn evict_thumbnails(&mut self) {
+        let window = self.thumbnail_window();
+        self.thumbnails.retain(|page, _| window.contains(page));
+        self.thumbnails_failed.retain(|page| window.contains(page));
+    }
+
+    /// Requests missing thumbnails near the viewport, visible pages first.
     fn request_thumbnails(&mut self) {
         if self.sidebar != Some(SidebarTab::Thumbnails) {
             return;
         }
         let count = self.page_sizes().len();
-        let batch = next_thumbnail_batch(count, THUMBNAIL_BATCH, |page| {
-            self.thumbnails.contains_key(&page)
-                || self.thumbnails_failed.contains(&page)
-                || self.thumbnails_inflight.contains(&page)
-        });
-        for page in batch {
+        if count == 0 {
+            return;
+        }
+        let visible = self.thumbnail_visible_pages();
+        let window = self.thumbnail_window();
+        let missing = |page: usize| {
+            !self.thumbnails.contains_key(&page)
+                && !self.thumbnails_failed.contains(&page)
+                && !self.thumbnails_inflight.contains(&page)
+        };
+        let mut candidates = Vec::with_capacity(THUMBNAIL_BATCH);
+        for page in visible.clone() {
+            if candidates.len() >= THUMBNAIL_BATCH {
+                break;
+            }
+            if missing(page) {
+                candidates.push(page);
+            }
+        }
+        for page in window {
+            if candidates.len() >= THUMBNAIL_BATCH {
+                break;
+            }
+            if !visible.contains(&page) && missing(page) {
+                candidates.push(page);
+            }
+        }
+        for page in candidates {
             if self
                 .worker
                 .send(WorkerCommand::LoadThumbnail {
@@ -853,6 +944,8 @@ impl App {
         self.thumbnails.clear();
         self.thumbnails_inflight.clear();
         self.thumbnails_failed.clear();
+        self.thumbnail_scroll = 0.0;
+        self.thumbnail_viewport_height = 0.0;
         self.previews.clear();
         self.preview_requested = None;
         self.tile_targets.clear();
@@ -934,13 +1027,18 @@ impl App {
                     rgba,
                 } => {
                     self.thumbnails_inflight.remove(&page);
-                    self.thumbnails
-                        .insert(page, image::Handle::from_rgba(width, height, rgba));
+                    let window = self.thumbnail_window();
+                    if window.contains(&page) {
+                        self.thumbnails
+                            .insert(page, image::Handle::from_rgba(width, height, rgba));
+                    }
                     self.request_thumbnails();
                 }
                 WorkerEvent::ThumbnailFailed { page } => {
                     self.thumbnails_inflight.remove(&page);
-                    self.thumbnails_failed.insert(page);
+                    if self.thumbnail_window().contains(&page) {
+                        self.thumbnails_failed.insert(page);
+                    }
                     self.request_thumbnails();
                 }
                 WorkerEvent::Search { hits, highlights } => {
@@ -1148,6 +1246,23 @@ impl App {
                 self.sidebar = None;
                 self.refresh_plan();
             }
+            Message::ThumbnailsScrolled {
+                offset_y,
+                viewport_height,
+            } => {
+                if self.sidebar == Some(SidebarTab::Thumbnails) {
+                    let offset = offset_y.max(0.0);
+                    let height = viewport_height.max(1.0);
+                    if (self.thumbnail_scroll - offset).abs() > 0.5
+                        || (self.thumbnail_viewport_height - height).abs() > 0.5
+                    {
+                        self.thumbnail_scroll = offset;
+                        self.thumbnail_viewport_height = height;
+                        self.evict_thumbnails();
+                        self.request_thumbnails();
+                    }
+                }
+            }
             Message::SetTool(tool) => {
                 self.tool = tool;
             }
@@ -1180,6 +1295,9 @@ impl App {
                 // Dragging fires this per frame. Keep the previous frame (the live viewport keeps
                 // it anchored instead of stretched) and rebuild once the drag settles.
                 self.window_size = (size.width, size.height);
+                self.thumbnail_viewport_height = 0.0;
+                self.evict_thumbnails();
+                self.request_thumbnails();
                 self.resize_pending = true;
                 self.resize_generation = self.resize_generation.wrapping_add(1);
                 if let Some(sender) = RESIZE_REQUEST.get() {
@@ -1919,28 +2037,57 @@ impl App {
 
         // Two cards per row: 128px each plus the 8px gutter fills the 264px panel body.
         let count = self.page_sizes().len();
-        let mut grid = column![].spacing(12);
-        let mut page = 0;
-        while page < count {
+        let total_rows = self.thumbnail_rows();
+        let visible = self.thumbnail_visible_rows();
+        let first = visible.start.saturating_sub(THUMB_RENDER_BUFFER_ROWS);
+        let last = (visible.end + THUMB_RENDER_BUFFER_ROWS).min(total_rows);
+
+        // Only the rows around the scroll viewport are built; fixed-height spacers keep the
+        // scrollbar proportional to the whole document without laying out every page.
+        let mut grid = column![].spacing(0);
+        if first > 0 {
+            grid = grid.push(Space::new().height(Length::Fixed(first as f32 * THUMB_ROW_PITCH)));
+        }
+        for row_index in first..last {
             let mut line = row![]
                 .spacing(8)
                 .width(Length::Fill)
                 .align_y(Alignment::Start);
             for slot in 0..2 {
-                let index = page + slot;
+                let index = row_index * 2 + slot;
                 if index >= count {
                     break;
                 }
                 line = line.push(self.thumbnail_cell(skin, index));
             }
             grid = grid.push(line);
-            page += 2;
+            grid = grid.push(Space::new().height(Length::Fixed(THUMB_ROW_GAP)));
         }
+        if last < total_rows {
+            grid = grid.push(
+                Space::new().height(Length::Fixed((total_rows - last) as f32 * THUMB_ROW_PITCH)),
+            );
+        }
+
         let finished = self.thumbnails.len() + self.thumbnails_failed.len();
-        if finished < self.page_sizes().len() || !self.thumbnails_inflight.is_empty() {
-            grid = grid.push(text("正在生成缩略图…").size(11).color(skin.text_faint));
+        let generating = finished < count || !self.thumbnails_inflight.is_empty();
+        let content = scrollable(grid).height(Length::Fill).on_scroll(|viewport| {
+            Message::ThumbnailsScrolled {
+                offset_y: viewport.absolute_offset().y,
+                viewport_height: viewport.bounds().height,
+            }
+        });
+        if generating {
+            column![
+                text("正在生成缩略图…").size(11).color(skin.text_faint),
+                content,
+            ]
+            .spacing(4)
+            .height(Length::Fill)
+            .into()
+        } else {
+            content.into()
         }
-        scrollable(grid).height(Length::Fill).into()
     }
 
     /// One page thumbnail: white paper card with the page number underneath.
@@ -1981,6 +2128,7 @@ impl App {
         button(cell)
             .padding(4)
             .width(Length::Fixed(128.0))
+            .height(Length::Fixed(THUMB_ROW_HEIGHT))
             .style(move |_theme, status| button::Style {
                 background: match status {
                     button::Status::Hovered | button::Status::Pressed => Some(skin.hover.into()),
@@ -2877,25 +3025,30 @@ fn install_logger() {
     });
 }
 
-/// Collects up to `limit` page indices that still need a thumbnail request.
-///
-/// Keeps the worker queue shallow for long documents; callers pump the next batch whenever a
-/// thumbnail completes.
-fn next_thumbnail_batch(
-    count: usize,
-    limit: usize,
-    mut is_done: impl FnMut(usize) -> bool,
-) -> Vec<usize> {
-    let mut batch = Vec::with_capacity(limit.min(count));
-    for page in 0..count {
-        if batch.len() >= limit {
-            break;
-        }
-        if !is_done(page) {
-            batch.push(page);
-        }
+/// Rows intersecting the scroll viewport, plus one row of slack.
+fn thumbnail_visible_rows(scroll: f32, viewport_height: f32, total_rows: usize) -> Range<usize> {
+    if total_rows == 0 {
+        return 0..0;
     }
-    batch
+    let pitch = f64::from(THUMB_ROW_PITCH);
+    let scroll = f64::from(scroll.max(0.0));
+    let top = (scroll / pitch).floor() as usize;
+    let bottom = ((scroll + f64::from(viewport_height.max(1.0))) / pitch).ceil() as usize;
+    let start = top.min(total_rows - 1);
+    let end = (bottom + 1).min(total_rows).max(start + 1);
+    start..end
+}
+
+/// Pages that should stay cached/requested around the visible rows.
+fn thumbnail_page_window(
+    visible: Range<usize>,
+    buffer_rows: usize,
+    total_rows: usize,
+    total_pages: usize,
+) -> Range<usize> {
+    let start_row = visible.start.saturating_sub(buffer_rows);
+    let end_row = (visible.end + buffer_rows).min(total_rows);
+    (start_row * 2).min(total_pages)..(end_row * 2).min(total_pages)
 }
 
 fn main() -> iced::Result {
@@ -2910,31 +3063,59 @@ fn main() -> iced::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::next_thumbnail_batch;
-    use std::collections::HashSet;
+    use super::{THUMB_ROW_PITCH, thumbnail_page_window, thumbnail_visible_rows};
 
     #[test]
-    fn thumbnail_batches_cover_pages_beyond_the_old_sixty_four_page_limit() {
-        let loaded: HashSet<usize> = (0..64).collect();
-        let batch = next_thumbnail_batch(100, 12, |page| loaded.contains(&page));
-        assert_eq!(batch, (64..76).collect::<Vec<_>>());
+    fn visible_rows_follow_the_scroll_offset() {
+        let rows = thumbnail_visible_rows(0.0, 600.0, 500);
+        assert_eq!(rows.start, 0);
+        assert!(rows.end >= 4 && rows.end <= 6);
+
+        let pitch = THUMB_ROW_PITCH;
+        let rows = thumbnail_visible_rows(pitch * 100.0, 600.0, 500);
+        assert_eq!(rows.start, 100);
+        assert!(rows.end > 100);
+
+        // The last page keeps at least one row even when scrolling past the content.
+        let rows = thumbnail_visible_rows(pitch * 10_000.0, 600.0, 500);
+        assert_eq!(rows, 499..500);
     }
 
     #[test]
-    fn thumbnail_batches_skip_loaded_failed_and_inflight_pages() {
-        let loaded: HashSet<usize> = [0, 1, 2].into_iter().collect();
-        let failed: HashSet<usize> = [3, 4].into_iter().collect();
-        let inflight: HashSet<usize> = [5, 6].into_iter().collect();
-        let batch = next_thumbnail_batch(20, 4, |page| {
-            loaded.contains(&page) || failed.contains(&page) || inflight.contains(&page)
-        });
-        assert_eq!(batch, vec![7, 8, 9, 10]);
+    fn page_window_keeps_a_bounded_buffer_around_the_viewport() {
+        let window = thumbnail_page_window(0..4, 8, 500, 1000);
+        assert_eq!(window, 0..24);
+
+        let window = thumbnail_page_window(100..104, 8, 500, 1000);
+        assert_eq!(window, 184..224);
+
+        // Late pages are clamped to the page count.
+        let window = thumbnail_page_window(496..500, 8, 500, 1000);
+        assert_eq!(window, 976..1000);
     }
 
     #[test]
-    fn thumbnail_batches_stop_when_only_few_pages_remain() {
-        let loaded: HashSet<usize> = (0..10).collect();
-        let batch = next_thumbnail_batch(12, 12, |page| loaded.contains(&page));
-        assert_eq!(batch, vec![10, 11]);
+    fn page_window_covers_pages_beyond_the_old_sixty_four_page_limit() {
+        // Page 64 lives in row 32; a viewport around it must include row 32 and beyond.
+        let window = thumbnail_page_window(30..36, 8, 500, 1000);
+        assert!(window.start <= 48);
+        assert!(window.end >= 88);
+    }
+
+    #[test]
+    fn empty_document_has_no_visible_rows() {
+        assert_eq!(thumbnail_visible_rows(0.0, 600.0, 0), 0..0);
+        assert_eq!(thumbnail_page_window(0..0, 8, 0, 0), 0..0);
+    }
+
+    #[test]
+    fn long_document_windows_stay_small_and_cover_the_viewport() {
+        let total_rows = 500;
+        let total_pages = 1000;
+        let visible = thumbnail_visible_rows(THUMB_ROW_PITCH * 440.0, 700.0, total_rows);
+        let window = thumbnail_page_window(visible.clone(), 8, total_rows, total_pages);
+        assert!(window.contains(&900));
+        assert!(window.len() <= (visible.len() + 16) * 2);
+        assert!(window.len() < 60);
     }
 }
