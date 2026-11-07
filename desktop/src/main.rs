@@ -2202,6 +2202,7 @@ impl App {
                 session: self.session,
                 render_mode: self.render_mode,
                 tile_budget_bytes: self.memory.tile_cache_bytes(),
+                image_cache_bytes: self.memory.image_cache_bytes() as usize,
             })
             .width(Length::Fixed(1.0))
             .height(Length::Fixed(1.0))
@@ -2228,6 +2229,7 @@ impl App {
             session: self.session,
             render_mode: self.render_mode,
             tile_budget_bytes: self.memory.tile_cache_bytes(),
+            image_cache_bytes: self.memory.image_cache_bytes() as usize,
         })
         .width(Length::Fill)
         .height(Length::Fill)
@@ -2623,7 +2625,8 @@ impl App {
         // previews for the whole document and retain hundreds of megabytes.
         let current = self.current();
         let next = current + 1;
-        if page == current
+        if self.memory.preview_pages > 0
+            && page == current
             && next < self.page_sizes().len()
             && !self.previews.contains_key(&next)
             && self.preview_requested != Some(next)

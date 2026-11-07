@@ -65,7 +65,7 @@ Approximate starting points (measured with the release build, 1400×900 viewport
 
 | Profile | `page_cache_mb` | `image_cache_mb` | `tile_cache_mb` | Behaviour |
 |---|---|---|---|---|
-| Low memory | 32 | 128 | 24 | lower resident memory, more re-parsing/re-decoding when scrolling back |
+| Low memory | 16 | 64 | 16 | lower resident memory, more re-parsing/re-decoding when scrolling back |
 | Balanced (default) | 64 | 256 | 48 | current defaults |
 | Fast paging | 128 | 512 | 96 | fewer re-parses, higher memory use |
 

@@ -198,6 +198,8 @@ pub struct PageScene {
     pub render_mode: RenderMode,
     /// Budget for cached tile textures in bytes (configurable; 48 MB by default).
     pub tile_budget_bytes: usize,
+    /// Budget for decoded image textures in the wgpu backend, in bytes.
+    pub image_cache_bytes: usize,
 }
 
 impl<Message> shader::Program<Message> for PageScene
@@ -260,6 +262,7 @@ where
             session: self.session,
             render_mode: self.render_mode,
             tile_budget_bytes: self.tile_budget_bytes,
+            image_cache_bytes: self.image_cache_bytes,
         }
     }
 }
@@ -277,6 +280,7 @@ pub struct PagePrimitive {
     session: u64,
     render_mode: RenderMode,
     tile_budget_bytes: usize,
+    image_cache_bytes: usize,
 }
 
 impl shader::Primitive for PagePrimitive {
@@ -304,6 +308,7 @@ impl shader::Primitive for PagePrimitive {
             self.session,
             self.render_mode,
             self.tile_budget_bytes,
+            self.image_cache_bytes,
         );
     }
 
@@ -400,6 +405,7 @@ pub struct PagePipeline {
     tiles: HashMap<TileKey, TileEntry>,
     bytes: usize,
     tile_budget: usize,
+    image_cache_bytes: usize,
     frame: u64,
     draw_list: Vec<TileKey>,
     identity: Option<(u64, u8)>,
@@ -572,6 +578,7 @@ impl shader::Pipeline for PagePipeline {
             tiles: HashMap::new(),
             bytes: 0,
             tile_budget: DEFAULT_TILE_BUDGET_BYTES,
+            image_cache_bytes: 64 * 1024 * 1024,
             frame: 0,
             draw_list: Vec::new(),
             identity: None,
@@ -584,7 +591,16 @@ impl PagePipeline {
         if self.backend.is_none()
             && let Some(context) = self.context.as_ref()
         {
-            self.backend = WgpuBackend::from_shared(Arc::clone(context)).ok();
+            let options = ofdbox_folio::render::WgpuOptions {
+                max_image_cache_bytes: self.image_cache_bytes,
+                ..ofdbox_folio::render::WgpuOptions::default()
+            };
+            self.backend = WgpuBackend::from_shared_with_options_and_budget(
+                Arc::clone(context),
+                options,
+                Some(shared_image_budget()),
+            )
+            .ok();
         }
         self.backend.is_some()
     }
@@ -605,6 +621,7 @@ impl PagePipeline {
         session: u64,
         render_mode: RenderMode,
         tile_budget_bytes: usize,
+        image_cache_bytes: usize,
     ) {
         let mode_byte = match render_mode {
             RenderMode::Gpu => 0,
@@ -627,6 +644,11 @@ impl PagePipeline {
         }
 
         self.tile_budget = tile_budget_bytes;
+        if self.image_cache_bytes != image_cache_bytes {
+            // Recreate the backend so its decoded-image cache adopts the new limit.
+            self.backend = None;
+            self.image_cache_bytes = image_cache_bytes;
+        }
         self.frame += 1;
         let started = Instant::now();
         let mut draw_list = Vec::with_capacity(placements.len());

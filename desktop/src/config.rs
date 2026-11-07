@@ -63,12 +63,12 @@ impl MemoryProfile {
     pub fn config(self) -> MemoryConfig {
         match self {
             Self::Low => MemoryConfig {
-                page_cache_mb: 32,
-                image_cache_mb: 128,
-                tile_cache_mb: 24,
+                page_cache_mb: 16,
+                image_cache_mb: 64,
+                tile_cache_mb: 16,
                 preview_pages: 0,
                 scene_pages: 0,
-                thumbnail_buffer_rows: 4,
+                thumbnail_buffer_rows: 2,
             },
             Self::Balanced => MemoryConfig::default(),
             Self::High => MemoryConfig {
@@ -376,7 +376,7 @@ mod tests {
     fn profiles_map_to_expected_values() {
         use super::MemoryProfile;
 
-        assert_eq!(MemoryProfile::Low.config().page_cache_mb, 32);
+        assert_eq!(MemoryProfile::Low.config().page_cache_mb, 16);
         assert_eq!(
             MemoryProfile::Balanced.config(),
             super::MemoryConfig::default()
