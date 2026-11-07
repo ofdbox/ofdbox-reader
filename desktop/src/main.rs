@@ -161,6 +161,61 @@ const THUMB_ROW_PITCH: f32 = THUMB_ROW_HEIGHT + THUMB_ROW_GAP;
 /// Rows rendered above and below the viewport so scrolling stays smooth.
 const THUMB_RENDER_BUFFER_ROWS: usize = 2;
 
+/// Editable copy of the settings shown in the preferences dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettingsDraft {
+    compact_level: CompactLevel,
+    render_mode: RenderMode,
+    dark: bool,
+    memory: config::MemoryConfig,
+    custom_open: bool,
+}
+
+impl SettingsDraft {
+    fn defaults() -> Self {
+        Self {
+            compact_level: CompactLevel::Safe,
+            render_mode: RenderMode::Gpu,
+            dark: true,
+            memory: config::MemoryConfig::default(),
+            custom_open: false,
+        }
+    }
+
+    fn from_current(
+        compact_level: CompactLevel,
+        render_mode: RenderMode,
+        dark: bool,
+        memory: config::MemoryConfig,
+    ) -> Self {
+        Self {
+            compact_level,
+            render_mode,
+            dark,
+            memory,
+            custom_open: memory.profile().is_none(),
+        }
+    }
+
+    fn memory_label(&self) -> String {
+        match self.memory.profile() {
+            Some(config::MemoryProfile::Balanced) => "均衡（默认）".to_owned(),
+            Some(profile) => profile.label().to_owned(),
+            None => "自定义".to_owned(),
+        }
+    }
+
+    fn memory_helper(&self) -> String {
+        match self.memory.profile() {
+            Some(profile) => format!("{}{}", profile.label(), profile.summary()),
+            None => format!(
+                "自定义：页面 {}MB · 图片 {}MB · 瓦片 {}MB（重启生效）",
+                self.memory.page_cache_mb, self.memory.image_cache_mb, self.memory.tile_cache_mb
+            ),
+        }
+    }
+}
+
 struct App {
     worker: std::sync::mpsc::Sender<WorkerCommand>,
     window_id: Option<window::Id>,
@@ -200,6 +255,7 @@ struct App {
     search_overlays: Vec<PageOverlay>,
     selection_overlays: Vec<PageOverlay>,
     settings_open: bool,
+    settings_draft: SettingsDraft,
     compact_level: CompactLevel,
     /// Buffers and retention limits loaded from the user configuration.
     memory: config::MemoryConfig,
@@ -304,7 +360,15 @@ enum Message {
     ToggleTheme,
     ToggleRenderMode,
     ToggleSettings,
-    SetCompactLevel(CompactLevel),
+    SetDraftCompact(CompactLevel),
+    SetDraftRenderMode(RenderMode),
+    SetDraftTheme(bool),
+    SetDraftMemoryProfile(config::MemoryProfile),
+    ToggleCustomMemory,
+    AdjustDraftMemory(config::MemoryField, i32),
+    ResetSettingsDraft,
+    CancelSettings,
+    SaveSettings,
     LoadFonts,
     FontIgnore,
     ToggleSidebar(SidebarTab),
@@ -408,6 +472,7 @@ impl App {
             search_overlays: Vec::new(),
             selection_overlays: Vec::new(),
             settings_open: false,
+            settings_draft: SettingsDraft::defaults(),
             compact_level: CompactLevel::Safe,
             memory,
             missing_fonts: false,
@@ -1271,14 +1336,75 @@ impl App {
                 };
                 self.status = format!("{} 渲染", self.render_mode.label());
             }
-            Message::ToggleSettings => self.settings_open = !self.settings_open,
-            Message::SetCompactLevel(level) => {
-                self.compact_level = level;
+            Message::ToggleSettings => {
+                if self.settings_open {
+                    self.settings_open = false;
+                } else {
+                    self.settings_draft = SettingsDraft::from_current(
+                        self.compact_level,
+                        self.render_mode,
+                        self.dark,
+                        self.memory,
+                    );
+                    self.settings_open = true;
+                }
+            }
+            Message::SetDraftCompact(level) => self.settings_draft.compact_level = level,
+            Message::SetDraftRenderMode(mode) => self.settings_draft.render_mode = mode,
+            Message::SetDraftTheme(dark) => self.settings_draft.dark = dark,
+            Message::SetDraftMemoryProfile(profile) => {
+                self.settings_draft.memory = profile.config();
+            }
+            Message::ToggleCustomMemory => {
+                self.settings_draft.custom_open = !self.settings_draft.custom_open;
+            }
+            Message::AdjustDraftMemory(field, step) => {
+                field.adjust(&mut self.settings_draft.memory, step);
+                if self.settings_draft.memory.profile().is_none() {
+                    self.settings_draft.custom_open = true;
+                }
+            }
+            Message::ResetSettingsDraft => self.settings_draft = SettingsDraft::defaults(),
+            Message::CancelSettings => self.settings_open = false,
+            Message::SaveSettings => {
+                let draft = self.settings_draft;
                 self.settings_open = false;
-                self.pages.clear();
-                self.session += 1;
-                let _ = self.worker.send(WorkerCommand::SetCompactLevel(level));
-                self.status = format!("压缩级别：{}", compact_label(level));
+                self.dark = draft.dark;
+                self.render_mode = draft.render_mode;
+                let compact_changed = self.compact_level != draft.compact_level;
+                if compact_changed {
+                    self.compact_level = draft.compact_level;
+                    self.pages.clear();
+                    self.session += 1;
+                    let _ = self
+                        .worker
+                        .send(WorkerCommand::SetCompactLevel(draft.compact_level));
+                }
+                let memory_changed = self.memory != draft.memory;
+                self.memory = draft.memory;
+                if memory_changed {
+                    match self.memory.save() {
+                        Ok(path) => {
+                            self.status = format!(
+                                "内存策略已保存到 {}（页面/图片缓存重启后生效）",
+                                path.display()
+                            );
+                        }
+                        Err(error) => {
+                            self.status = format!("内存策略保存失败：{error}");
+                        }
+                    }
+                }
+                self.refresh_plan();
+                if memory_changed {
+                    self.evict_thumbnails();
+                    self.evict_scenes();
+                    self.request_thumbnails();
+                } else if compact_changed {
+                    self.status = format!("压缩级别：{}", compact_label(self.compact_level));
+                } else {
+                    self.status = "设置已应用".to_owned();
+                }
             }
             Message::LoadFonts => {
                 if let Some(paths) = rfd::FileDialog::new()
@@ -2666,89 +2792,196 @@ impl App {
     }
 
     fn settings_overlay(&self, skin: Skin) -> Element<'_, Message> {
-        let levels = [
-            (CompactLevel::Off, "关闭压缩", "兼容性最好，绘制最慢"),
+        let draft = self.settings_draft;
+        let compact_value = if draft.compact_level == CompactLevel::Safe {
+            "安全 · 默认".to_owned()
+        } else {
+            compact_label(draft.compact_level).to_owned()
+        };
+        let compact_helper = match draft.compact_level {
+            CompactLevel::Off => "关闭压缩：兼容性最好，绘制最慢。",
+            CompactLevel::Safe => "安全（默认）：合并相交图形，像素一致，兼容性最好。",
+            CompactLevel::Balanced => "均衡：额外合并裁剪层，绘制更快。",
+            CompactLevel::Aggressive => "激进：合并相邻文本，绘制最快。",
+        };
+        let compact_options = vec![
             (
-                CompactLevel::Safe,
-                "安全（默认）",
-                "合并不相交图形，像素一致",
+                "关闭",
+                Message::SetDraftCompact(CompactLevel::Off),
+                draft.compact_level == CompactLevel::Off,
             ),
-            (CompactLevel::Balanced, "均衡", "额外合并裁剪层，速度更快"),
-            (CompactLevel::Aggressive, "激进", "合并相邻文本，速度最快"),
+            (
+                "安全",
+                Message::SetDraftCompact(CompactLevel::Safe),
+                draft.compact_level == CompactLevel::Safe,
+            ),
+            (
+                "均衡",
+                Message::SetDraftCompact(CompactLevel::Balanced),
+                draft.compact_level == CompactLevel::Balanced,
+            ),
+            (
+                "激进",
+                Message::SetDraftCompact(CompactLevel::Aggressive),
+                draft.compact_level == CompactLevel::Aggressive,
+            ),
+        ];
+        let render_value = match draft.render_mode {
+            RenderMode::Gpu => "GPU · 硬件加速",
+            RenderMode::Cpu => "CPU · 软件渲染",
+        };
+        let render_options = vec![
+            (
+                "GPU 硬件渲染",
+                Message::SetDraftRenderMode(RenderMode::Gpu),
+                draft.render_mode == RenderMode::Gpu,
+            ),
+            (
+                "CPU 软件渲染",
+                Message::SetDraftRenderMode(RenderMode::Cpu),
+                draft.render_mode == RenderMode::Cpu,
+            ),
+        ];
+        let current_profile = draft.memory.profile();
+        let memory_options = config::MemoryProfile::ALL
+            .iter()
+            .map(|profile| {
+                (
+                    profile.label(),
+                    Message::SetDraftMemoryProfile(*profile),
+                    current_profile == Some(*profile),
+                )
+            })
+            .collect();
+        let theme_options = vec![
+            ("浅色", Message::SetDraftTheme(false), !draft.dark),
+            ("深色", Message::SetDraftTheme(true), draft.dark),
         ];
 
-        let mut list = column![
-            text("渲染设置").size(16).color(skin.text),
-            text("更改后将重新渲染当前页面")
-                .size(11)
+        let mut memory_section = column![
+            settings_label_row(
+                skin,
+                "内存策略",
+                draft.memory_label(),
+                Some(("自定义…", Message::ToggleCustomMemory)),
+            ),
+            settings_segments(skin, memory_options),
+            text(draft.memory_helper())
+                .size(10.5)
                 .color(skin.text_faint),
         ]
-        .spacing(6)
+        .spacing(7)
         .width(Length::Fill);
-
-        for (level, title, description) in levels {
-            let active = self.compact_level == level;
-            list = list.push(
-                button(
-                    column![
-                        text(title)
-                            .size(12)
-                            .color(if active { skin.accent } else { skin.text }),
-                        text(description).size(10).color(skin.text_faint),
-                    ]
-                    .spacing(2)
-                    .align_x(Alignment::Start),
-                )
-                .padding([8, 12])
-                .width(Length::Fill)
-                .style(move |_theme, status| {
-                    let background = if active {
-                        Some(skin.accent_soft.into())
-                    } else {
-                        match status {
-                            button::Status::Hovered | button::Status::Pressed => {
-                                Some(skin.hover.into())
-                            }
-                            _ => None,
-                        }
-                    };
-                    button::Style {
-                        background,
-                        text_color: skin.text,
-                        border: Border {
-                            color: if active {
-                                skin.accent
-                            } else {
-                                skin.border_soft
-                            },
-                            width: 1.0,
-                            radius: 9.0.into(),
-                        },
-                        shadow: Shadow::default(),
-                        snap: true,
-                    }
-                })
-                .on_press(Message::SetCompactLevel(level)),
-            );
+        if draft.custom_open {
+            memory_section = memory_section.push(settings_custom_panel(skin, draft.memory));
         }
 
-        list = list.push(
-            row![
-                Space::new().width(Length::Fill),
-                button(vcenter(text("关闭").size(12).color(skin.text_muted)))
-                    .padding([0, 16])
-                    .height(Length::Fixed(32.0))
-                    .style(ui::outline_button(skin))
-                    .on_press(Message::ToggleSettings),
-            ]
-            .width(Length::Fill)
-            .align_y(Alignment::Center),
-        );
+        let body = column![
+            settings_section(
+                skin,
+                "压缩级别",
+                compact_value,
+                settings_segments(skin, compact_options),
+                Some(compact_helper.to_owned()),
+            ),
+            hairline(skin),
+            settings_section(
+                skin,
+                "渲染模式",
+                render_value.to_owned(),
+                settings_segments(skin, render_options),
+                None,
+            ),
+            hairline(skin),
+            memory_section,
+            hairline(skin),
+            settings_section(
+                skin,
+                "主题",
+                if draft.dark { "深色" } else { "浅色" }.to_owned(),
+                settings_segments(skin, theme_options),
+                None,
+            ),
+        ]
+        .spacing(14)
+        .width(Length::Fill);
 
-        let card = container(list)
-            .width(Length::Fixed(420.0))
-            .padding([18, 20])
-            .style(ui::dialog(skin));
+        let header = container(
+            row![
+                column![
+                    text("偏好设置").size(15).color(skin.text),
+                    text("渲染、内存与界面偏好").size(11).color(skin.text_faint),
+                ]
+                .spacing(3),
+                Space::new().width(Length::Fill),
+                icon_button(
+                    Glyph::Close,
+                    skin.text_muted,
+                    16.0,
+                    28.0,
+                    ui::ghost_button(skin),
+                    Message::ToggleSettings,
+                ),
+            ]
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding([0, 20])
+        .height(Length::Fixed(64.0))
+        .width(Length::Fill)
+        .align_y(Alignment::Center);
+
+        let footer = container(
+            row![
+                button(centered(label(
+                    "恢复默认".to_owned(),
+                    11.5,
+                    skin.text_muted
+                )))
+                .padding([0, 10])
+                .height(Length::Fixed(32.0))
+                .style(ui::ghost_button(skin))
+                .on_press(Message::ResetSettingsDraft),
+                Space::new().width(Length::Fill),
+                button(centered(label("取消".to_owned(), 11.5, skin.text_muted)))
+                    .padding([0, 16])
+                    .height(Length::Fixed(34.0))
+                    .style(ui::outline_button(skin))
+                    .on_press(Message::CancelSettings),
+                button(centered(label(
+                    "保存并应用".to_owned(),
+                    11.5,
+                    skin.on_accent
+                )))
+                .padding([0, 16])
+                .height(Length::Fixed(34.0))
+                .style(ui::primary_button(skin))
+                .on_press(Message::SaveSettings),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding([0, 20])
+        .height(Length::Fixed(64.0))
+        .width(Length::Fill)
+        .align_y(Alignment::Center);
+
+        let card = container(column![
+            header,
+            hairline(skin),
+            container(body).padding(Padding {
+                top: 18.0,
+                right: 20.0,
+                bottom: 10.0,
+                left: 20.0,
+            }),
+            hairline(skin),
+            footer,
+        ])
+        .width(Length::Fixed(472.0))
+        .style(ui::dialog(skin));
+
         container(card)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2972,6 +3205,187 @@ fn normalize_selection(text: &str) -> String {
     } else {
         lines.join("\n")
     }
+}
+
+fn settings_group_style(skin: Skin) -> impl Fn(&Theme) -> iced::widget::container::Style + 'static {
+    move |_| iced::widget::container::Style {
+        text_color: Some(skin.text),
+        background: Some(skin.surface_alt.into()),
+        border: Border {
+            color: skin.border_soft,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..iced::widget::container::Style::default()
+    }
+}
+
+fn settings_segment_style(
+    skin: Skin,
+    active: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style + 'static {
+    move |_theme, status| button::Style {
+        background: if active {
+            Some(skin.surface.into())
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => Some(skin.hover.into()),
+                _ => None,
+            }
+        },
+        text_color: if active { skin.text } else { skin.text_muted },
+        border: Border {
+            color: if active {
+                skin.border_soft
+            } else {
+                Color::TRANSPARENT
+            },
+            width: if active { 1.0 } else { 0.0 },
+            radius: 6.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn settings_custom_panel_style(
+    skin: Skin,
+) -> impl Fn(&Theme) -> iced::widget::container::Style + 'static {
+    move |_| iced::widget::container::Style {
+        text_color: Some(skin.text),
+        background: Some(skin.surface_alt.into()),
+        border: Border {
+            color: skin.border_soft,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..iced::widget::container::Style::default()
+    }
+}
+
+fn settings_segments<'a>(
+    skin: Skin,
+    options: Vec<(&'a str, Message, bool)>,
+) -> Element<'a, Message> {
+    let mut segments = row![].spacing(4).align_y(Alignment::Center);
+    for (caption, message, active) in options {
+        segments = segments.push(
+            button(centered(label(
+                caption.to_owned(),
+                11.5,
+                if active { skin.text } else { skin.text_muted },
+            )))
+            .padding([0, 8])
+            .height(Length::Fixed(28.0))
+            .width(Length::Fill)
+            .style(settings_segment_style(skin, active))
+            .on_press(message),
+        );
+    }
+    container(segments)
+        .padding(4)
+        .width(Length::Fill)
+        .height(Length::Fixed(36.0))
+        .style(settings_group_style(skin))
+        .into()
+}
+
+fn settings_label_row<'a>(
+    skin: Skin,
+    caption: &'a str,
+    value: String,
+    link: Option<(&'a str, Message)>,
+) -> Element<'a, Message> {
+    let mut trailing = row![].spacing(10).align_y(Alignment::Center);
+    trailing = trailing.push(text(value).size(11).color(skin.text_faint));
+    if let Some((link_caption, message)) = link {
+        trailing = trailing.push(
+            button(text(link_caption).size(11).color(skin.accent))
+                .padding(0)
+                .style(ui::ghost_button(skin))
+                .on_press(message),
+        );
+    }
+    row![
+        text(caption).size(11).color(skin.text_faint),
+        Space::new().width(Length::Fill),
+        trailing,
+    ]
+    .height(Length::Fixed(18.0))
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+fn settings_section<'a>(
+    skin: Skin,
+    caption: &'a str,
+    value: String,
+    control: Element<'a, Message>,
+    helper: Option<String>,
+) -> Element<'a, Message> {
+    let mut content = column![settings_label_row(skin, caption, value, None), control]
+        .spacing(7)
+        .width(Length::Fill);
+    if let Some(helper) = helper {
+        content = content.push(text(helper).size(10.5).color(skin.text_faint));
+    }
+    content.into()
+}
+
+fn settings_stepper_button<'a>(
+    skin: Skin,
+    caption: &'a str,
+    message: Message,
+) -> Element<'a, Message> {
+    button(centered(label(caption.to_owned(), 13.0, skin.text_muted)))
+        .padding(0)
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(22.0))
+        .style(ui::segment_button(skin, false))
+        .on_press(message)
+        .into()
+}
+
+fn settings_stepper_row(
+    skin: Skin,
+    field: config::MemoryField,
+    memory: config::MemoryConfig,
+) -> Element<'static, Message> {
+    row![
+        text(field.label()).size(11.5).color(skin.text_muted),
+        Space::new().width(Length::Fill),
+        settings_stepper_button(skin, "−", Message::AdjustDraftMemory(field, -1)),
+        container(text(field.display(&memory)).size(11.5).color(skin.text))
+            .width(Length::Fixed(70.0))
+            .align_x(Alignment::Center),
+        settings_stepper_button(skin, "+", Message::AdjustDraftMemory(field, 1)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+fn settings_custom_panel(skin: Skin, memory: config::MemoryConfig) -> Element<'static, Message> {
+    let mut rows = column![].spacing(6);
+    for field in config::MemoryField::ALL {
+        rows = rows.push(settings_stepper_row(skin, field, memory));
+    }
+    container(
+        column![
+            rows,
+            text("自定义值写入 config.ini；页面/图片缓存重启后生效")
+                .size(10.0)
+                .color(skin.text_faint),
+        ]
+        .spacing(8)
+        .width(Length::Fill),
+    )
+    .padding([10, 12])
+    .width(Length::Fill)
+    .style(settings_custom_panel_style(skin))
+    .into()
 }
 
 fn compact_label(level: CompactLevel) -> &'static str {

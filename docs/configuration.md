@@ -42,6 +42,23 @@ to 0–3).
 | `OFDBOX_SCENE_PAGES` | `scene_pages` |
 | `OFDBOX_THUMBNAIL_ROWS` | `thumbnail_buffer_rows` |
 
+## Preferences dialog
+
+The app's `偏好设置` dialog edits the same values:
+
+- `压缩级别`: segmented control (关闭 / 安全 / 均衡 / 激进); the description below the
+  control explains the selected level.
+- `渲染模式`: GPU or CPU rasterizer.
+- `内存策略`: presets (低内存 / 均衡 / 高性能). `自定义…` expands per-value steppers for
+  page cache, image budget, tile cache, preview/scene radius and thumbnail rows.
+- `主题`: light or dark.
+
+`保存并应用` writes the memory values to the configuration file. The tile texture budget
+and the preview/scene/thumbnail retention windows apply immediately; the page and
+decoded-image caches are fixed while a document is open and take effect after restarting
+the reader (or reopening the document after a restart). The other options apply to the
+current session.
+
 ## Memory profiles
 
 Approximate starting points (measured with the release build, 1400×900 viewport):
