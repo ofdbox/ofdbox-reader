@@ -988,7 +988,9 @@ impl App {
         self.missing_fonts = missing_fonts || self.pending_fonts;
         self.pending_fonts = false;
         self.font_status = None;
-        self.display.set_mode(DisplayMode::FitWidth);
+        // Default view: 1:1 (actual size) with continuous scrolling.
+        self.display.set_continuous(true);
+        self.display.set_mode(DisplayMode::ActualSize);
         if let Some(path) = self.path.clone() {
             note_recent(&mut self.recent, path);
         }
