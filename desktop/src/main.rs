@@ -189,6 +189,8 @@ struct App {
     thumbnails_inflight: HashSet<usize>,
     /// Pages whose thumbnail failed; they are shown as placeholders and not retried.
     thumbnails_failed: HashSet<usize>,
+    /// Pages the worker should keep rendering thumbnails for (shared with the worker thread).
+    thumbnail_focus: worker::ThumbnailFocus,
     /// Vertical scroll offset of the thumbnails panel in CSS pixels.
     thumbnail_scroll: f32,
     /// Height of the thumbnails scrollable viewport in CSS pixels (0 until reported).
@@ -342,7 +344,8 @@ impl From<PageEvent> for Message {
 impl App {
     fn new() -> (Self, Task<Message>) {
         let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
-        let worker = worker::spawn(sender);
+        let thumbnail_focus = Arc::new(Mutex::new(HashSet::new()));
+        let worker = worker::spawn(sender, Arc::clone(&thumbnail_focus));
         let _ = WORKER_RECEIVER.set(Mutex::new(Some(receiver)));
 
         // Debounced window resizes: a helper thread waits for 120 ms of quiescence after the last
@@ -393,6 +396,7 @@ impl App {
             thumbnails: HashMap::new(),
             thumbnails_inflight: HashSet::new(),
             thumbnails_failed: HashSet::new(),
+            thumbnail_focus,
             thumbnail_scroll: 0.0,
             thumbnail_viewport_height: 0.0,
             sidebar: Some(SidebarTab::Thumbnails),
@@ -874,17 +878,39 @@ impl App {
         self.thumbnails_failed.retain(|page| window.contains(page));
     }
 
+    /// Updates the shared thumbnail focus so the worker drops queued work that scrolled away.
+    fn set_thumbnail_focus(&self, pages: &Range<usize>) {
+        let mut focus = self
+            .thumbnail_focus
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        focus.clear();
+        focus.extend(pages.clone());
+    }
+
+    fn clear_thumbnail_focus(&self) {
+        self.thumbnail_focus
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
     /// Requests missing thumbnails near the viewport, visible pages first.
     fn request_thumbnails(&mut self) {
         if self.sidebar != Some(SidebarTab::Thumbnails) {
+            self.clear_thumbnail_focus();
             return;
         }
         let count = self.page_sizes().len();
         if count == 0 {
+            self.clear_thumbnail_focus();
             return;
         }
         let visible = self.thumbnail_visible_pages();
         let window = self.thumbnail_window();
+        // Publish the focus before sending new requests: queued requests for pages outside the
+        // window are then skipped by the worker instead of being decoded.
+        self.set_thumbnail_focus(&window);
         let missing = |page: usize| {
             !self.thumbnails.contains_key(&page)
                 && !self.thumbnails_failed.contains(&page)
@@ -1032,6 +1058,10 @@ impl App {
                         self.thumbnails
                             .insert(page, image::Handle::from_rgba(width, height, rgba));
                     }
+                    self.request_thumbnails();
+                }
+                WorkerEvent::ThumbnailSkipped { page } => {
+                    self.thumbnails_inflight.remove(&page);
                     self.request_thumbnails();
                 }
                 WorkerEvent::ThumbnailFailed { page } => {
@@ -1239,11 +1269,14 @@ impl App {
                 };
                 if self.sidebar == Some(SidebarTab::Thumbnails) {
                     self.request_thumbnails();
+                } else {
+                    self.clear_thumbnail_focus();
                 }
                 self.refresh_plan();
             }
             Message::CloseSidebar => {
                 self.sidebar = None;
+                self.clear_thumbnail_focus();
                 self.refresh_plan();
             }
             Message::ThumbnailsScrolled {

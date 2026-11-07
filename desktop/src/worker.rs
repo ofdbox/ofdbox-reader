@@ -4,9 +4,9 @@
 //! This thread owns the `ViewCore`; the UI thread sends commands and receives plain,
 //! `Send` results (`Arc<Scene>`, RGBA thumbnails, outline/attachment/search lists).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ofdbox_folio::ir::{CompactLevel, Group, Scene, Size};
@@ -19,6 +19,14 @@ use ofdbox_reader_view::{
     PreviewFitRequest, PreviewPriority, PreviewRequest, SourceFormat, TileKey, TileRequest,
     ViewCore, shared_image_budget,
 };
+
+/// Whether the thumbnails sidebar still wants `page` rendered.
+pub fn thumbnail_is_needed(focus: &ThumbnailFocus, page: usize) -> bool {
+    focus
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&page)
+}
 
 /// A preview texture rendered on iced's device and handed to the UI thread.
 #[derive(Clone)]
@@ -87,6 +95,10 @@ pub enum WorkerEvent {
         width: u32,
         height: u32,
         rgba: Vec<u8>,
+    },
+    /// A thumbnail request was dropped because the page is no longer near the viewport.
+    ThumbnailSkipped {
+        page: usize,
     },
     /// A thumbnail could not be rendered (pages that fail here are not retried).
     ThumbnailFailed {
@@ -228,8 +240,13 @@ fn warm_up_preview(service: &mut PagePreviewService, context: &WgpuContext) -> O
         .ok()
 }
 
+/// Pages the thumbnails sidebar currently wants. The UI updates this before sending requests so
+/// the worker can drop queued thumbnail work that scrolled out of view before rendering it.
+pub type ThumbnailFocus = Arc<Mutex<HashSet<usize>>>;
+
 pub fn spawn(
     events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
+    thumbnail_focus: ThumbnailFocus,
 ) -> std::sync::mpsc::Sender<WorkerCommand> {
     let (commands, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -383,6 +400,18 @@ pub fn spawn(
                             page,
                             max_dimension,
                         } => {
+                            // Fast scrolling queues more requests than the worker can render.
+                            // Drop the ones that already scrolled out of the sidebar before
+                            // doing any decoding work.
+                            if !thumbnail_is_needed(&thumbnail_focus, page) {
+                                if events
+                                    .unbounded_send(WorkerEvent::ThumbnailSkipped { page })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                                continue;
+                            }
                             let Some(core) = core.as_mut() else {
                                 continue;
                             };
@@ -994,5 +1023,53 @@ mod tests {
             Some(std::path::Path::new("notes"))
         );
         assert!(open_hints(std::path::Path::new("a.pdf")).format.is_none());
+    }
+
+    #[test]
+    fn worker_skips_thumbnails_outside_the_focus() {
+        use super::{ThumbnailFocus, WorkerCommand, WorkerEvent, spawn};
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded();
+        let focus: ThumbnailFocus = Arc::new(Mutex::new(HashSet::new()));
+        let worker = spawn(sender, Arc::clone(&focus));
+        worker
+            .send(WorkerCommand::LoadThumbnail {
+                page: 7,
+                max_dimension: 200,
+            })
+            .expect("command");
+
+        // Without a document and without focus, the request must be dropped before any work.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Ok(event) = receiver.try_recv() {
+                match event {
+                    WorkerEvent::ThumbnailSkipped { page } => {
+                        assert_eq!(page, 7);
+                        return;
+                    }
+                    other => panic!("unexpected event: {other:?}"),
+                }
+            }
+            assert!(Instant::now() < deadline, "no skip event received");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn thumbnail_focus_filters_stale_pages() {
+        use super::{ThumbnailFocus, thumbnail_is_needed};
+        use std::collections::HashSet;
+        use std::sync::{Arc, Mutex};
+
+        let focus: ThumbnailFocus = Arc::new(Mutex::new(HashSet::from([10, 11, 12])));
+        assert!(thumbnail_is_needed(&focus, 11));
+        assert!(!thumbnail_is_needed(&focus, 400));
+
+        let empty: ThumbnailFocus = Arc::new(Mutex::new(HashSet::new()));
+        assert!(!thumbnail_is_needed(&empty, 0));
     }
 }
