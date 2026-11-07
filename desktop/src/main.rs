@@ -8,7 +8,7 @@ mod page_view;
 mod ui;
 mod worker;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -146,6 +146,10 @@ struct PreviewData {
     dpi: f64,
 }
 
+/// How many thumbnail requests to keep in flight at once; the next batch is pumped
+/// whenever one of them completes, so large documents load without flooding the worker.
+const THUMBNAIL_BATCH: usize = 12;
+
 struct App {
     worker: std::sync::mpsc::Sender<WorkerCommand>,
     window_id: Option<window::Id>,
@@ -169,6 +173,10 @@ struct App {
     outline: Vec<OutlineItem>,
     attachments: Vec<AttachmentInfo>,
     thumbnails: HashMap<usize, image::Handle>,
+    /// Thumbnails requested from the worker but not received yet.
+    thumbnails_inflight: HashSet<usize>,
+    /// Pages whose thumbnail failed; they are shown as placeholders and not retried.
+    thumbnails_failed: HashSet<usize>,
     sidebar: Option<SidebarTab>,
     search_query: String,
     search_hits: Vec<SearchHitInfo>,
@@ -362,6 +370,8 @@ impl App {
             outline: Vec::new(),
             attachments: Vec::new(),
             thumbnails: HashMap::new(),
+            thumbnails_inflight: HashSet::new(),
+            thumbnails_failed: HashSet::new(),
             sidebar: Some(SidebarTab::Thumbnails),
             search_query: String::new(),
             search_hits: Vec::new(),
@@ -797,13 +807,25 @@ impl App {
     }
 
     fn request_thumbnails(&mut self) {
-        let limit = self.page_sizes().len().min(64);
-        for page in 0..limit {
-            if !self.thumbnails.contains_key(&page) {
-                let _ = self.worker.send(WorkerCommand::LoadThumbnail {
+        if self.sidebar != Some(SidebarTab::Thumbnails) {
+            return;
+        }
+        let count = self.page_sizes().len();
+        let batch = next_thumbnail_batch(count, THUMBNAIL_BATCH, |page| {
+            self.thumbnails.contains_key(&page)
+                || self.thumbnails_failed.contains(&page)
+                || self.thumbnails_inflight.contains(&page)
+        });
+        for page in batch {
+            if self
+                .worker
+                .send(WorkerCommand::LoadThumbnail {
                     page,
                     max_dimension: 200,
-                });
+                })
+                .is_ok()
+            {
+                self.thumbnails_inflight.insert(page);
             }
         }
     }
@@ -829,6 +851,8 @@ impl App {
         self.display.set_viewport(self.viewport_css(), self.dpr);
         self.pages.clear();
         self.thumbnails.clear();
+        self.thumbnails_inflight.clear();
+        self.thumbnails_failed.clear();
         self.previews.clear();
         self.preview_requested = None;
         self.tile_targets.clear();
@@ -909,8 +933,15 @@ impl App {
                     height,
                     rgba,
                 } => {
+                    self.thumbnails_inflight.remove(&page);
                     self.thumbnails
                         .insert(page, image::Handle::from_rgba(width, height, rgba));
+                    self.request_thumbnails();
+                }
+                WorkerEvent::ThumbnailFailed { page } => {
+                    self.thumbnails_inflight.remove(&page);
+                    self.thumbnails_failed.insert(page);
+                    self.request_thumbnails();
                 }
                 WorkerEvent::Search { hits, highlights } => {
                     self.search_hits = hits;
@@ -1019,11 +1050,14 @@ impl App {
                 WorkerEvent::Invalidated => {
                     self.pages.clear();
                     self.thumbnails.clear();
+                    self.thumbnails_inflight.clear();
+                    self.thumbnails_failed.clear();
                     self.session += 1;
                     self.missing_fonts = false;
                     self.font_status = None;
                     self.status = "已重新加载".to_owned();
                     self.refresh_plan();
+                    self.request_thumbnails();
                 }
                 WorkerEvent::PasswordRequired => {
                     self.password = Some(PasswordPrompt {
@@ -1884,7 +1918,7 @@ impl App {
         }
 
         // Two cards per row: 128px each plus the 8px gutter fills the 264px panel body.
-        let count = self.page_sizes().len().min(64);
+        let count = self.page_sizes().len();
         let mut grid = column![].spacing(12);
         let mut page = 0;
         while page < count {
@@ -1902,7 +1936,8 @@ impl App {
             grid = grid.push(line);
             page += 2;
         }
-        if self.thumbnails.len() < self.page_sizes().len() {
+        let finished = self.thumbnails.len() + self.thumbnails_failed.len();
+        if finished < self.page_sizes().len() || !self.thumbnails_inflight.is_empty() {
             grid = grid.push(text("正在生成缩略图…").size(11).color(skin.text_faint));
         }
         scrollable(grid).height(Length::Fill).into()
@@ -2842,6 +2877,27 @@ fn install_logger() {
     });
 }
 
+/// Collects up to `limit` page indices that still need a thumbnail request.
+///
+/// Keeps the worker queue shallow for long documents; callers pump the next batch whenever a
+/// thumbnail completes.
+fn next_thumbnail_batch(
+    count: usize,
+    limit: usize,
+    mut is_done: impl FnMut(usize) -> bool,
+) -> Vec<usize> {
+    let mut batch = Vec::with_capacity(limit.min(count));
+    for page in 0..count {
+        if batch.len() >= limit {
+            break;
+        }
+        if !is_done(page) {
+            batch.push(page);
+        }
+    }
+    batch
+}
+
 fn main() -> iced::Result {
     install_logger();
     iced::application(App::new, App::update, App::view)
@@ -2850,4 +2906,35 @@ fn main() -> iced::Result {
         .theme(App::theme)
         .subscription(App::subscription)
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_thumbnail_batch;
+    use std::collections::HashSet;
+
+    #[test]
+    fn thumbnail_batches_cover_pages_beyond_the_old_sixty_four_page_limit() {
+        let loaded: HashSet<usize> = (0..64).collect();
+        let batch = next_thumbnail_batch(100, 12, |page| loaded.contains(&page));
+        assert_eq!(batch, (64..76).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn thumbnail_batches_skip_loaded_failed_and_inflight_pages() {
+        let loaded: HashSet<usize> = [0, 1, 2].into_iter().collect();
+        let failed: HashSet<usize> = [3, 4].into_iter().collect();
+        let inflight: HashSet<usize> = [5, 6].into_iter().collect();
+        let batch = next_thumbnail_batch(20, 4, |page| {
+            loaded.contains(&page) || failed.contains(&page) || inflight.contains(&page)
+        });
+        assert_eq!(batch, vec![7, 8, 9, 10]);
+    }
+
+    #[test]
+    fn thumbnail_batches_stop_when_only_few_pages_remain() {
+        let loaded: HashSet<usize> = (0..10).collect();
+        let batch = next_thumbnail_batch(12, 12, |page| loaded.contains(&page));
+        assert_eq!(batch, vec![10, 11]);
+    }
 }

@@ -88,6 +88,10 @@ pub enum WorkerEvent {
         height: u32,
         rgba: Vec<u8>,
     },
+    /// A thumbnail could not be rendered (pages that fail here are not retried).
+    ThumbnailFailed {
+        page: usize,
+    },
     Search {
         hits: Vec<SearchHitInfo>,
         highlights: Vec<PageOverlay>,
@@ -394,15 +398,26 @@ pub fn spawn(
                                     .rasterize_page(&page, dpi)
                                     .map_err(|error| error.to_string())
                             })();
-                            if let Ok(image) = rendered {
-                                let event = WorkerEvent::Thumbnail {
-                                    page,
-                                    width: image.width,
-                                    height: image.height,
-                                    rgba: image.data,
-                                };
-                                if events.unbounded_send(event).is_err() {
-                                    break;
+                            match rendered {
+                                Ok(image) => {
+                                    let event = WorkerEvent::Thumbnail {
+                                        page,
+                                        width: image.width,
+                                        height: image.height,
+                                        rgba: image.data,
+                                    };
+                                    if events.unbounded_send(event).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(message) => {
+                                    log::warn!("thumbnail for page {} failed: {message}", page + 1);
+                                    if events
+                                        .unbounded_send(WorkerEvent::ThumbnailFailed { page })
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
                                 }
                             }
                         }
