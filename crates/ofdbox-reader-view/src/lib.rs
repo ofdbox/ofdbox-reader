@@ -71,9 +71,18 @@ pub const DEFAULT_SHARED_IMAGE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 /// charge their decoded-image caches to this single budget, so a long paging
 /// session stays within one decoded-image limit instead of one limit per
 /// renderer.
+static SHARED_IMAGE_BUDGET: std::sync::OnceLock<CacheBudget> = std::sync::OnceLock::new();
+
+/// Initializes the process-wide decoded-image budget before any renderer is created.
+///
+/// The first call wins; later calls are ignored so renderers never see a budget change.
+pub fn init_shared_image_budget(bytes: u64) {
+    let _ = SHARED_IMAGE_BUDGET.set(CacheBudget::new(bytes.max(16 * 1024 * 1024)));
+}
+
+/// The process-wide decoded-image budget shared by preview, tile and thumbnail renderers.
 pub fn shared_image_budget() -> CacheBudget {
-    static BUDGET: std::sync::OnceLock<CacheBudget> = std::sync::OnceLock::new();
-    BUDGET
+    SHARED_IMAGE_BUDGET
         .get_or_init(|| CacheBudget::new(DEFAULT_SHARED_IMAGE_BUDGET_BYTES))
         .clone()
 }

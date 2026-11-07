@@ -12,7 +12,8 @@ use std::time::Instant;
 use ofdbox_folio::ir::{CompactLevel, Group, Scene, Size};
 use ofdbox_folio::render::{RenderPlan, WgpuBackend, WgpuContext, WgpuTarget};
 use ofdbox_reader_core::{
-    AttachmentId, AttachmentInfo, OutlineItem, SearchHitInfo, TextPosition, ThumbnailOptions,
+    AttachmentId, AttachmentInfo, OutlineItem, ReaderCacheOptions, SearchHitInfo, TextPosition,
+    ThumbnailOptions,
 };
 use ofdbox_reader_view::{
     CpuRasterizer, OpenHints, PageOverlay, PagePreviewService, PreviewError, PreviewEvent,
@@ -42,6 +43,8 @@ pub enum WorkerCommand {
     Open {
         path: PathBuf,
         password: Option<String>,
+        page_cache_bytes: usize,
+        image_cache_bytes: usize,
     },
     LoadPage(usize),
     LoadOutline,
@@ -277,7 +280,12 @@ pub fn spawn(
                 if let Some(command) = command {
                     last_activity = std::time::Instant::now();
                     match command {
-                        WorkerCommand::Open { path, password } => {
+                        WorkerCommand::Open {
+                            path,
+                            password,
+                            page_cache_bytes,
+                            image_cache_bytes,
+                        } => {
                             let bytes = match std::fs::read(&path) {
                                 Ok(bytes) => bytes,
                                 Err(error) => {
@@ -289,10 +297,14 @@ pub fn spawn(
                             };
                             let mut candidate = ViewCore::new();
                             let hints = open_hints(&path);
-                            let opened = candidate.open_bytes_with_hints(
+                            let opened = candidate.open_bytes_with_hints_and_cache(
                                 bytes,
                                 password.as_deref(),
                                 hints,
+                                ReaderCacheOptions {
+                                    page_bytes: page_cache_bytes,
+                                    image_bytes: image_cache_bytes,
+                                },
                             );
                             match opened {
                                 Ok(count) => {

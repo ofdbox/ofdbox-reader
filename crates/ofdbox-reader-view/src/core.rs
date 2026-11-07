@@ -110,6 +110,20 @@ impl ViewCore {
         self.finish_open(count)
     }
 
+    /// Open a document with format hints and explicit decoded-resource budgets.
+    pub fn open_bytes_with_hints_and_cache(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+        cache: ofdbox_reader_core::ReaderCacheOptions,
+    ) -> Result<usize, ViewError> {
+        let count = self
+            .session
+            .open_bytes_with_hints_and_cache(bytes, password, hints, cache)?;
+        self.finish_open(count)
+    }
+
     /// Open a document with fonts already injected (DOCX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,

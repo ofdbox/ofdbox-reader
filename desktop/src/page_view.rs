@@ -22,7 +22,7 @@ use ofdbox_reader_view::{
 };
 
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
-const TILE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
+const DEFAULT_TILE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 
 /// The wgpu context built from iced's device/queue.
 ///
@@ -196,6 +196,8 @@ pub struct PageScene {
     /// Increments whenever the tile cache must be dropped (new document, invalidation).
     pub session: u64,
     pub render_mode: RenderMode,
+    /// Budget for cached tile textures in bytes (configurable; 48 MB by default).
+    pub tile_budget_bytes: usize,
 }
 
 impl<Message> shader::Program<Message> for PageScene
@@ -257,6 +259,7 @@ where
             preview: self.preview.clone(),
             session: self.session,
             render_mode: self.render_mode,
+            tile_budget_bytes: self.tile_budget_bytes,
         }
     }
 }
@@ -273,6 +276,7 @@ pub struct PagePrimitive {
     preview: Option<PreviewImage>,
     session: u64,
     render_mode: RenderMode,
+    tile_budget_bytes: usize,
 }
 
 impl shader::Primitive for PagePrimitive {
@@ -299,6 +303,7 @@ impl shader::Primitive for PagePrimitive {
             self.preview.as_ref(),
             self.session,
             self.render_mode,
+            self.tile_budget_bytes,
         );
     }
 
@@ -394,6 +399,7 @@ pub struct PagePipeline {
     backend: Option<WgpuBackend>,
     tiles: HashMap<TileKey, TileEntry>,
     bytes: usize,
+    tile_budget: usize,
     frame: u64,
     draw_list: Vec<TileKey>,
     identity: Option<(u64, u8)>,
@@ -565,6 +571,7 @@ impl shader::Pipeline for PagePipeline {
             backend: None,
             tiles: HashMap::new(),
             bytes: 0,
+            tile_budget: DEFAULT_TILE_BUDGET_BYTES,
             frame: 0,
             draw_list: Vec::new(),
             identity: None,
@@ -597,6 +604,7 @@ impl PagePipeline {
         preview: Option<&PreviewImage>,
         session: u64,
         render_mode: RenderMode,
+        tile_budget_bytes: usize,
     ) {
         let mode_byte = match render_mode {
             RenderMode::Gpu => 0,
@@ -618,6 +626,7 @@ impl PagePipeline {
             return;
         }
 
+        self.tile_budget = tile_budget_bytes;
         self.frame += 1;
         let started = Instant::now();
         let mut draw_list = Vec::with_capacity(placements.len());
@@ -1053,7 +1062,7 @@ impl PagePipeline {
     }
 
     fn evict(&mut self) {
-        if self.bytes <= TILE_BUDGET_BYTES {
+        if self.bytes <= self.tile_budget {
             return;
         }
         let mut keys: Vec<TileKey> = self.tiles.keys().copied().collect();
@@ -1064,7 +1073,7 @@ impl PagePipeline {
                 .unwrap_or(0)
         });
         for key in keys {
-            if self.bytes <= TILE_BUDGET_BYTES {
+            if self.bytes <= self.tile_budget {
                 break;
             }
             if self.draw_list.contains(&key) {

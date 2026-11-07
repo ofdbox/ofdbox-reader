@@ -28,6 +28,24 @@ pub use ofdbox_folio::ir::SourceFormat;
 /// Attachment identifier and metadata.
 pub use ofdbox_folio::ir::{AttachmentId, AttachmentInfo};
 
+/// Decoded resource budgets used while a document is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReaderCacheOptions {
+    /// Budget for cached page structures, in bytes. 0 disables the page cache.
+    pub page_bytes: usize,
+    /// Budget for the decoded-image cache of the CPU renderer, in bytes.
+    pub image_bytes: usize,
+}
+
+impl Default for ReaderCacheOptions {
+    fn default() -> Self {
+        Self {
+            page_bytes: 64 * 1024 * 1024,
+            image_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
 /// Hints for opening a document from bytes.
 ///
 /// Markdown has no content signature, so it can only be opened when the format is
@@ -39,7 +57,7 @@ pub struct OpenHints {
     /// Base directory for relative resources (Markdown images).
     pub base_dir: Option<PathBuf>,
 }
-use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderPlan};
+use ofdbox_folio::render::{CpuRenderer, RasterTarget, RenderOptions, RenderPlan};
 use ofdbox_folio::{Document as TextDocument, OpenOptions, ReaderOptions, SearchQuery};
 use thiserror::Error;
 
@@ -421,7 +439,17 @@ impl ReaderDocument {
         password: Option<&str>,
         hints: OpenHints,
     ) -> Result<Self, ReaderError> {
-        Self::open_with_fonts_and_hints(bytes, password, None, hints)
+        Self::open_bytes_with_hints_and_cache(bytes, password, hints, ReaderCacheOptions::default())
+    }
+
+    /// Open a document with explicit decoded-resource budgets.
+    pub fn open_bytes_with_hints_and_cache(
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+        cache: ReaderCacheOptions,
+    ) -> Result<Self, ReaderError> {
+        Self::open_with_fonts_and_hints(bytes, password, None, hints, cache)
     }
 
     fn open_with_fonts(
@@ -429,7 +457,13 @@ impl ReaderDocument {
         password: Option<&str>,
         fonts: Option<InjectedFonts>,
     ) -> Result<Self, ReaderError> {
-        Self::open_with_fonts_and_hints(bytes, password, fonts, OpenHints::default())
+        Self::open_with_fonts_and_hints(
+            bytes,
+            password,
+            fonts,
+            OpenHints::default(),
+            ReaderCacheOptions::default(),
+        )
     }
 
     fn open_with_fonts_and_hints(
@@ -437,6 +471,7 @@ impl ReaderDocument {
         password: Option<&str>,
         fonts: Option<InjectedFonts>,
         hints: OpenHints,
+        cache: ReaderCacheOptions,
     ) -> Result<Self, ReaderError> {
         let provider = SharedFontProvider::new();
         if let Some((fonts, fallback)) = fonts {
@@ -456,22 +491,24 @@ impl ReaderDocument {
                 ReaderOptions::default(),
             )?
         } else {
-            TextDocument::open_bytes(
-                bytes,
-                OpenOptions {
-                    font_provider: Some(Box::new(provider.clone())),
-                    password: password.map(str::to_owned),
-                    format: hints.format,
-                    ..OpenOptions::default()
-                },
-            )?
+            let mut options = OpenOptions {
+                font_provider: Some(Box::new(provider.clone())),
+                password: password.map(str::to_owned),
+                format: hints.format,
+                ..OpenOptions::default()
+            };
+            options.cache.max_bytes = cache.page_bytes;
+            TextDocument::open_bytes(bytes, options)?
         };
         if text.page_count() == 0 {
             return Err(ReaderError::EmptyDocument);
         }
         Ok(Self {
             text,
-            renderer: CpuRenderer::with_defaults(),
+            renderer: CpuRenderer::new(RenderOptions {
+                max_image_cache_bytes: cache.image_bytes as u64,
+                ..RenderOptions::default()
+            }),
             fonts: provider,
             font_policy: FontMatchPolicy::default(),
             missing_fonts: false,
@@ -935,7 +972,19 @@ impl ReaderSession {
         password: Option<&str>,
         hints: OpenHints,
     ) -> Result<usize, ReaderError> {
-        let mut document = ReaderDocument::open_bytes_with_hints(bytes, password, hints)?;
+        self.open_bytes_with_hints_and_cache(bytes, password, hints, ReaderCacheOptions::default())
+    }
+
+    /// Open a document with explicit decoded-resource budgets.
+    pub fn open_bytes_with_hints_and_cache(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+        cache: ReaderCacheOptions,
+    ) -> Result<usize, ReaderError> {
+        let mut document =
+            ReaderDocument::open_bytes_with_hints_and_cache(bytes, password, hints, cache)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
         document.set_compact_level(self.compact_level);

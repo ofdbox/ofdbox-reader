@@ -4,6 +4,7 @@
 //! (`DisplayState`, plain `Send` data) and gets layout/tile placements from its frame plan.
 //! Tiles are rendered by folio's wgpu backend into textures shared with iced (`page_view`).
 
+mod config;
 mod page_view;
 mod ui;
 mod worker;
@@ -159,12 +160,6 @@ const THUMB_ROW_GAP: f32 = 12.0;
 const THUMB_ROW_PITCH: f32 = THUMB_ROW_HEIGHT + THUMB_ROW_GAP;
 /// Rows rendered above and below the viewport so scrolling stays smooth.
 const THUMB_RENDER_BUFFER_ROWS: usize = 2;
-/// Rows kept decoded around the viewport; older thumbnails are evicted.
-const THUMB_CACHE_BUFFER_ROWS: usize = 8;
-/// Radius (in pages) of whole-page previews kept around the current page.
-const PREVIEW_RETAIN_RADIUS: usize = 1;
-/// Radius (in pages) of decoded scenes kept around the current page and the visible frame.
-const SCENE_RETAIN_RADIUS: u32 = 1;
 
 struct App {
     worker: std::sync::mpsc::Sender<WorkerCommand>,
@@ -206,6 +201,8 @@ struct App {
     selection_overlays: Vec<PageOverlay>,
     settings_open: bool,
     compact_level: CompactLevel,
+    /// Buffers and retention limits loaded from the user configuration.
+    memory: config::MemoryConfig,
     missing_fonts: bool,
     pending_fonts: bool,
     font_status: Option<String>,
@@ -347,6 +344,8 @@ impl From<PageEvent> for Message {
 
 impl App {
     fn new() -> (Self, Task<Message>) {
+        let memory = config::MemoryConfig::load();
+        ofdbox_reader_view::init_shared_image_budget(memory.image_cache_bytes());
         let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
         let thumbnail_focus = Arc::new(Mutex::new(HashSet::new()));
         let worker = worker::spawn(sender, Arc::clone(&thumbnail_focus));
@@ -410,6 +409,7 @@ impl App {
             selection_overlays: Vec::new(),
             settings_open: false,
             compact_level: CompactLevel::Safe,
+            memory,
             missing_fonts: false,
             pending_fonts: false,
             font_status: None,
@@ -497,6 +497,8 @@ impl App {
             let _ = app.worker.send(WorkerCommand::Open {
                 path,
                 password: None,
+                page_cache_bytes: app.memory.page_cache_bytes(),
+                image_cache_bytes: app.memory.image_cache_bytes() as usize,
             });
             app.status = "正在打开文档…".to_owned();
         }
@@ -787,7 +789,7 @@ impl App {
             placement_pages,
             self.display.current_page(),
             self.page_sizes().len(),
-            SCENE_RETAIN_RADIUS,
+            self.memory.scene_pages,
         );
         self.pages.retain(|page, _| keep.contains(page));
     }
@@ -798,7 +800,7 @@ impl App {
         let keep = preview_retain_range(
             self.display.current_page(),
             self.page_sizes().len(),
-            PREVIEW_RETAIN_RADIUS,
+            self.memory.preview_pages,
         );
         self.previews.retain(|page, _| keep.contains(page));
         if let Some(requested) = self.preview_requested
@@ -903,7 +905,7 @@ impl App {
     fn thumbnail_window(&self) -> Range<usize> {
         thumbnail_page_window(
             self.thumbnail_visible_rows(),
-            THUMB_CACHE_BUFFER_ROWS,
+            self.memory.thumbnail_buffer_rows,
             self.thumbnail_rows(),
             self.page_sizes().len(),
         )
@@ -992,6 +994,8 @@ impl App {
         let _ = self.worker.send(WorkerCommand::Open {
             path,
             password: None,
+            page_cache_bytes: self.memory.page_cache_bytes(),
+            image_cache_bytes: self.memory.image_cache_bytes() as usize,
         });
     }
 
@@ -1407,6 +1411,8 @@ impl App {
                     let _ = self.worker.send(WorkerCommand::Open {
                         path,
                         password: Some(input),
+                        page_cache_bytes: self.memory.page_cache_bytes(),
+                        image_cache_bytes: self.memory.image_cache_bytes() as usize,
                     });
                     self.status = "正在校验密码…".to_owned();
                 }
@@ -2069,6 +2075,7 @@ impl App {
                 dpr: self.dpr,
                 session: self.session,
                 render_mode: self.render_mode,
+                tile_budget_bytes: self.memory.tile_cache_bytes(),
             })
             .width(Length::Fixed(1.0))
             .height(Length::Fixed(1.0))
@@ -2094,6 +2101,7 @@ impl App {
             dpr: self.dpr,
             session: self.session,
             render_mode: self.render_mode,
+            tile_budget_bytes: self.memory.tile_cache_bytes(),
         })
         .width(Length::Fill)
         .height(Length::Fill)

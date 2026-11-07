@@ -1,0 +1,69 @@
+# Configuration
+
+OFDBox Reader reads memory-related settings from a small ini file at startup and lets
+environment variables override individual values. Changes take effect the next time the
+reader starts.
+
+## File location
+
+1. `OFDBOX_CONFIG` environment variable, if set (full path to the file).
+2. `%APPDATA%\ofdbox-reader\config.ini` on Windows.
+3. `$XDG_CONFIG_HOME/ofdbox-reader/config.ini` (or `~/.config/ofdbox-reader/config.ini`).
+
+The file is optional; missing values keep their defaults. Format:
+
+```ini
+# Page cache of the document engine (MB)
+page_cache_mb = 64
+# Shared decoded-image budget for previews, tiles and thumbnails (MB)
+image_cache_mb = 256
+# GPU tile texture cache of the page view (MB)
+tile_cache_mb = 48
+# Whole-page previews kept on each side of the current page
+preview_pages = 1
+# Decoded scenes kept on each side of the current page
+scene_pages = 1
+# Extra thumbnail rows kept decoded above/below the sidebar viewport
+thumbnail_buffer_rows = 8
+```
+
+`#` and `;` start comments. Unknown keys and malformed lines are ignored. Values are
+clamped to safe ranges (for example `image_cache_mb` to 32–4096 and `preview_pages`
+to 0–3).
+
+## Environment overrides
+
+| Variable | Field |
+|---|---|
+| `OFDBOX_PAGE_CACHE_MB` | `page_cache_mb` |
+| `OFDBOX_IMAGE_CACHE_MB` | `image_cache_mb` |
+| `OFDBOX_TILE_CACHE_MB` | `tile_cache_mb` |
+| `OFDBOX_PREVIEW_PAGES` | `preview_pages` |
+| `OFDBOX_SCENE_PAGES` | `scene_pages` |
+| `OFDBOX_THUMBNAIL_ROWS` | `thumbnail_buffer_rows` |
+
+## Memory profiles
+
+Approximate starting points (measured with the release build, 1400×900 viewport):
+
+| Profile | `page_cache_mb` | `image_cache_mb` | `tile_cache_mb` | Behaviour |
+|---|---|---|---|---|
+| Low memory | 32 | 128 | 24 | lower resident memory, more re-parsing/re-decoding when scrolling back |
+| Balanced (default) | 64 | 256 | 48 | current defaults |
+| Fast paging | 128 | 512 | 96 | fewer re-parses, higher memory use |
+
+`preview_pages`, `scene_pages` and `thumbnail_buffer_rows` only affect the UI-side
+caches; the defaults (1 / 1 / 8) already keep memory independent of the document
+length.
+
+## Example: low memory mode
+
+```powershell
+$env:OFDBOX_PAGE_CACHE_MB = "32"
+$env:OFDBOX_IMAGE_CACHE_MB = "128"
+$env:OFDBOX_TILE_CACHE_MB = "24"
+cd D:\OFDBox-Workspace\ofdbox-reader
+cargo run -p ofdbox-reader-desktop --release
+```
+
+or persist the same values in `%APPDATA%\ofdbox-reader\config.ini`.
