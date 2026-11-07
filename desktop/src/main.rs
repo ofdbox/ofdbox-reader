@@ -161,6 +161,10 @@ const THUMB_ROW_PITCH: f32 = THUMB_ROW_HEIGHT + THUMB_ROW_GAP;
 const THUMB_RENDER_BUFFER_ROWS: usize = 2;
 /// Rows kept decoded around the viewport; older thumbnails are evicted.
 const THUMB_CACHE_BUFFER_ROWS: usize = 8;
+/// Radius (in pages) of whole-page previews kept around the current page.
+const PREVIEW_RETAIN_RADIUS: usize = 1;
+/// Radius (in pages) of decoded scenes kept around the current page and the visible frame.
+const SCENE_RETAIN_RADIUS: u32 = 1;
 
 struct App {
     worker: std::sync::mpsc::Sender<WorkerCommand>,
@@ -767,6 +771,40 @@ impl App {
             if !self.pages.contains_key(&page) && requested.insert(page) {
                 let _ = self.worker.send(WorkerCommand::LoadPage(page as usize));
             }
+        }
+        self.evict_scenes();
+        self.evict_previews();
+    }
+
+    /// Keeps scenes that the current frame draws plus a modest margin for scrolling.
+    fn evict_scenes(&mut self) {
+        let placement_pages = self
+            .frame
+            .placements
+            .iter()
+            .map(|placement| placement.key.page);
+        let keep = scenes_to_keep(
+            placement_pages,
+            self.display.current_page(),
+            self.page_sizes().len(),
+            SCENE_RETAIN_RADIUS,
+        );
+        self.pages.retain(|page, _| keep.contains(page));
+    }
+
+    /// Keeps only previews near the current page; previews are placeholders, not a cache of the
+    /// whole document.
+    fn evict_previews(&mut self) {
+        let keep = preview_retain_range(
+            self.display.current_page(),
+            self.page_sizes().len(),
+            PREVIEW_RETAIN_RADIUS,
+        );
+        self.previews.retain(|page, _| keep.contains(page));
+        if let Some(requested) = self.preview_requested
+            && !keep.contains(&requested)
+        {
+            self.preview_requested = None;
         }
     }
 
@@ -2446,8 +2484,16 @@ impl App {
 
     fn store_preview(&mut self, page: usize, data: PreviewData) {
         self.previews.insert(page, data);
-        let next = page + 1;
-        if next < self.page_sizes().len() && !self.previews.contains_key(&next) {
+        self.evict_previews();
+        // Prefetch only the page right after the current one; chaining this request would render
+        // previews for the whole document and retain hundreds of megabytes.
+        let current = self.current();
+        let next = current + 1;
+        if page == current
+            && next < self.page_sizes().len()
+            && !self.previews.contains_key(&next)
+            && self.preview_requested != Some(next)
+        {
             self.request_preview_for(next, PreviewPriority::Low, false);
         }
     }
@@ -3060,6 +3106,36 @@ fn install_logger() {
     });
 }
 
+/// Pages whose previews are kept around `current` (inclusive range, clamped to the document).
+fn preview_retain_range(current: usize, count: usize, radius: usize) -> Range<usize> {
+    if count == 0 {
+        return 0..0;
+    }
+    let current = current.min(count - 1);
+    let start = current.saturating_sub(radius);
+    let end = (current + radius + 1).min(count);
+    start..end
+}
+
+/// Pages whose decoded scenes are kept: the ones drawn by the frame plus `radius` around the
+/// current page.
+fn scenes_to_keep(
+    placement_pages: impl Iterator<Item = u32>,
+    current: usize,
+    count: usize,
+    radius: u32,
+) -> HashSet<u32> {
+    let mut keep: HashSet<u32> = placement_pages.collect();
+    if count > 0 {
+        let current = (current.min(count - 1)) as u32;
+        let last = (count - 1) as u32;
+        let start = current.saturating_sub(radius);
+        let end = current.saturating_add(radius).min(last);
+        keep.extend(start..=end);
+    }
+    keep
+}
+
 /// Rows intersecting the scroll viewport, plus one row of slack.
 fn thumbnail_visible_rows(scroll: f32, viewport_height: f32, total_rows: usize) -> Range<usize> {
     if total_rows == 0 {
@@ -3141,6 +3217,35 @@ mod tests {
     fn empty_document_has_no_visible_rows() {
         assert_eq!(thumbnail_visible_rows(0.0, 600.0, 0), 0..0);
         assert_eq!(thumbnail_page_window(0..0, 8, 0, 0), 0..0);
+    }
+
+    #[test]
+    fn preview_retention_keeps_only_neighbours() {
+        use super::preview_retain_range;
+
+        assert_eq!(preview_retain_range(0, 100, 1), 0..2);
+        assert_eq!(preview_retain_range(50, 100, 1), 49..52);
+        assert_eq!(preview_retain_range(99, 100, 1), 98..100);
+        assert_eq!(preview_retain_range(0, 0, 1), 0..0);
+    }
+
+    #[test]
+    fn scene_retention_keeps_visible_pages_and_a_small_margin() {
+        use super::scenes_to_keep;
+        use std::collections::HashSet;
+
+        let keep = scenes_to_keep([10, 11, 12].into_iter(), 11, 100, 1);
+        assert_eq!(keep, HashSet::from([10, 11, 12]));
+
+        let keep = scenes_to_keep([40].into_iter(), 10, 100, 1);
+        assert!(keep.contains(&40));
+        assert!(keep.contains(&9) && keep.contains(&10) && keep.contains(&11));
+        assert!(!keep.contains(&12));
+        assert_eq!(keep.len(), 4);
+
+        // Late pages clamp to the document bounds.
+        let keep = scenes_to_keep(std::iter::empty(), 99, 100, 1);
+        assert_eq!(keep, HashSet::from([98, 99]));
     }
 
     #[test]

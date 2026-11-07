@@ -22,7 +22,7 @@ use ofdbox_reader_view::{
 };
 
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
-const TILE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+const TILE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 
 /// The wgpu context built from iced's device/queue.
 ///
