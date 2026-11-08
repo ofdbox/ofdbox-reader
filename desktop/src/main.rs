@@ -227,6 +227,8 @@ struct App {
     resize_generation: u64,
     /// Bumped whenever the visible page set changes; stale page-load commands are dropped.
     view_generation: u64,
+    /// Last scrollbar-drag refresh; pointer moves are coalesced to display refresh rate.
+    last_drag_refresh: Option<std::time::Instant>,
 
     path: Option<PathBuf>,
     doc_name: String,
@@ -454,6 +456,7 @@ impl App {
             resize_pending: false,
             resize_generation: 0,
             view_generation: 0,
+            last_drag_refresh: None,
             path: None,
             doc_name: String::new(),
             session: 0,
@@ -668,6 +671,7 @@ impl App {
                     thumb_height * 0.5
                 };
                 self.scrollbar_grab = Some(grab);
+                self.last_drag_refresh = None;
                 self.scroll_from_thumb(
                     screen.1 - grab,
                     thumb_height,
@@ -691,6 +695,10 @@ impl App {
             PointerKind::Release => {
                 let active = self.scrollbar_grab.is_some();
                 self.scrollbar_grab = None;
+                if active {
+                    self.last_drag_refresh = None;
+                    self.refresh_plan();
+                }
                 active
             }
         }
@@ -708,7 +716,16 @@ impl App {
         let max_scroll = f64::from((content_height - viewport_height).max(0.0));
         let scroll = self.scroll();
         self.display.set_scroll((scroll.0, ratio * max_scroll));
-        self.refresh_plan();
+        // Pointer moves arrive far faster than frames. Coalesce them to roughly 60 Hz so a
+        // drag cannot allocate a new frame plan / page-load batch per raw event.
+        let now = std::time::Instant::now();
+        let due = self
+            .last_drag_refresh
+            .is_none_or(|last| now.duration_since(last).as_millis() >= 16);
+        if self.scrollbar_grab.is_none() || due {
+            self.last_drag_refresh = Some(now);
+            self.refresh_plan();
+        }
     }
 
     /// Existing overlays plus the scrollbar track and thumb.
