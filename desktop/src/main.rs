@@ -3624,7 +3624,13 @@ fn thumbnail_page_window(
     (start_row * 2).min(total_pages)..(end_row * 2).min(total_pages)
 }
 
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static DHAT_ALLOC: dhat::Alloc = dhat::Alloc;
+
 fn main() -> iced::Result {
+    #[cfg(feature = "dhat-heap")]
+    let _dhat_profiler = dhat::Profiler::new_heap();
     install_logger();
     iced::application(App::new, App::update, App::view)
         .title("OFDBox Reader · iced")

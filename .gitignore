@@ -4,3 +4,5 @@
 .DS_Store
 
 desktop-iced/*.png
+
+dhat-heap.json

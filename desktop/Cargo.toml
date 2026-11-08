@@ -13,6 +13,7 @@ name = "ofdbox-reader-desktop"
 path = "src/main.rs"
 
 [features]
+dhat-heap = ["dep:dhat"]
 hayro-syntax = [
     "ofdbox-folio/hayro-syntax",
     "ofdbox-reader-core/hayro-syntax",
@@ -20,6 +21,7 @@ hayro-syntax = [
 ]
 
 [dependencies]
+dhat = { version = "0.3", optional = true }
 iced = { version = "0.14", features = ["image", "canvas"] }
 bytemuck = { version = "1.20", features = ["derive"] }
 log = "0.4"
