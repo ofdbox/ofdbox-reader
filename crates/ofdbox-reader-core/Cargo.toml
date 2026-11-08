@@ -8,6 +8,9 @@ repository.workspace = true
 homepage.workspace = true
 description = "OFDBox Reader 的文档会话与渲染调度"
 
+[features]
+hayro-syntax = ["ofdbox-folio/hayro-syntax"]
+
 [dependencies]
 base64.workspace = true
 ofdbox-folio.workspace = true

@@ -286,19 +286,10 @@ pub fn spawn(
                             page_cache_bytes,
                             image_cache_bytes,
                         } => {
-                            let bytes = match std::fs::read(&path) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                        "failed to read {path:?}: {error}"
-                                    )));
-                                    continue;
-                                }
-                            };
                             let mut candidate = ViewCore::new();
                             let hints = open_hints(&path);
-                            let opened = candidate.open_bytes_with_hints_and_cache(
-                                bytes,
+                            let opened = candidate.open_path_with_hints_and_cache(
+                                &path,
                                 password.as_deref(),
                                 hints,
                                 ReaderCacheOptions {

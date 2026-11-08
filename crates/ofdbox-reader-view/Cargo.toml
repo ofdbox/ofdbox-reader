@@ -22,6 +22,8 @@ wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
 # Native only: the service opens documents by path and is not available on wasm32.
 render-service = ["ofdbox-folio/threaded-render"]
 
+hayro-syntax = ["ofdbox-reader-core/hayro-syntax"]
+
 [dependencies]
 ofdbox-folio.workspace = true
 ofdbox-reader-core.workspace = true

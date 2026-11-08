@@ -124,6 +124,21 @@ impl ViewCore {
         self.finish_open(count)
     }
 
+    /// Open a local document without loading it into a byte buffer first.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_path_with_hints_and_cache(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        password: Option<&str>,
+        hints: OpenHints,
+        cache: ofdbox_reader_core::ReaderCacheOptions,
+    ) -> Result<usize, ViewError> {
+        let count = self
+            .session
+            .open_path_with_hints_and_cache(path, password, hints, cache)?;
+        self.finish_open(count)
+    }
+
     /// Open a document with fonts already injected (DOCX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,

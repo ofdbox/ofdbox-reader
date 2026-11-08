@@ -13,7 +13,11 @@ name = "ofdbox-reader-desktop"
 path = "src/main.rs"
 
 [features]
-hayro-syntax = ["ofdbox-folio/hayro-syntax"]
+hayro-syntax = [
+    "ofdbox-folio/hayro-syntax",
+    "ofdbox-reader-core/hayro-syntax",
+    "ofdbox-reader-view/hayro-syntax",
+]
 
 [dependencies]
 iced = { version = "0.14", features = ["image", "canvas"] }
