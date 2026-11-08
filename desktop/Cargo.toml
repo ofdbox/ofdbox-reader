@@ -12,6 +12,9 @@ description = "OFDBox Reader desktop app on iced + wgpu 27, rendering pages with
 name = "ofdbox-reader-desktop"
 path = "src/main.rs"
 
+[features]
+hayro-syntax = ["ofdbox-folio/hayro-syntax"]
+
 [dependencies]
 iced = { version = "0.14", features = ["image", "canvas"] }
 bytemuck = { version = "1.20", features = ["derive"] }

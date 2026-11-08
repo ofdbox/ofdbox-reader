@@ -31,6 +31,27 @@ thumbnail_buffer_rows = 8
 clamped to safe ranges (for example `image_cache_mb` to 32–4096 and `preview_pages`
 to 0–3).
 
+## PDF backend
+
+The PDF reader can use either the default `lopdf` source or the lazy
+`hayro-syntax` source. The hayro source is built only when the
+`hayro-syntax` feature is enabled:
+
+```powershell
+cargo run -p ofdbox-reader-cli --features hayro-syntax -- convert --to png input.pdf
+cargo run -p ofdbox-reader-desktop --features hayro-syntax
+```
+
+At runtime, set:
+
+| Variable | Meaning |
+|---|---|
+| `OFDBOX_PDF_BACKEND=hayro` | Use the hayro-syntax PDF source |
+| `OFDBOX_PDF_MMAP=0` | Disable mmap for local PDFs (mmap is on by default for hayro) |
+
+The mmap path is used by `Document::open_path`; in-memory inputs still use a
+byte buffer. The mapped file must not be modified while the document is open.
+
 ## Environment overrides
 
 | Variable | Field |
