@@ -486,7 +486,22 @@ impl ReaderDocument {
         provider: SharedFontProvider,
         cache: ReaderCacheOptions,
     ) -> Result<Self, ReaderError> {
-        Self::from_text(text, provider, cache)
+        if text.page_count() == 0 {
+            return Err(ReaderError::EmptyDocument);
+        }
+        Ok(Self {
+            text,
+            renderer: CpuRenderer::new(RenderOptions {
+                max_image_cache_bytes: cache.image_bytes as u64,
+                ..RenderOptions::default()
+            }),
+            fonts: provider,
+            font_policy: FontMatchPolicy::default(),
+            missing_fonts: false,
+            compact_level: CompactLevel::Safe,
+            compacted: HashMap::new(),
+            plans: HashMap::new(),
+        })
     }
 
     fn open_with_fonts(
