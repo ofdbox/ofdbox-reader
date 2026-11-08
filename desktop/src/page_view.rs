@@ -200,6 +200,8 @@ pub struct PageScene {
     pub tile_budget_bytes: usize,
     /// Budget for decoded image textures in the wgpu backend, in bytes.
     pub image_cache_bytes: usize,
+    /// Pause new tile rasterization while the user drags the scrollbar.
+    pub suspended: bool,
 }
 
 impl<Message> shader::Program<Message> for PageScene
@@ -263,6 +265,7 @@ where
             render_mode: self.render_mode,
             tile_budget_bytes: self.tile_budget_bytes,
             image_cache_bytes: self.image_cache_bytes,
+            suspended: self.suspended,
         }
     }
 }
@@ -281,6 +284,7 @@ pub struct PagePrimitive {
     render_mode: RenderMode,
     tile_budget_bytes: usize,
     image_cache_bytes: usize,
+    suspended: bool,
 }
 
 impl shader::Primitive for PagePrimitive {
@@ -309,6 +313,7 @@ impl shader::Primitive for PagePrimitive {
             self.render_mode,
             self.tile_budget_bytes,
             self.image_cache_bytes,
+            self.suspended,
         );
     }
 
@@ -622,6 +627,7 @@ impl PagePipeline {
         render_mode: RenderMode,
         tile_budget_bytes: usize,
         image_cache_bytes: usize,
+        suspended: bool,
     ) {
         let mode_byte = match render_mode {
             RenderMode::Gpu => 0,
@@ -666,6 +672,9 @@ impl PagePipeline {
                     continue;
                 }
             } else if !self.tiles.contains_key(&key) {
+                if suspended {
+                    continue;
+                }
                 let Some(scene) = pages.get(&key.page) else {
                     continue;
                 };

@@ -831,8 +831,12 @@ impl App {
 
         self.request_pipeline_tiles();
 
+        let dragging = self.scrollbar_grab.is_some();
         let current = self.display.current_page();
-        if !self.previews.contains_key(&current) && self.preview_requested != Some(current) {
+        if !dragging
+            && !self.previews.contains_key(&current)
+            && self.preview_requested != Some(current)
+        {
             self.preview_requested = Some(current);
             self.request_preview_for(current, PreviewPriority::High, true);
         }
@@ -840,6 +844,9 @@ impl App {
         let mut requested = std::collections::HashSet::new();
         for placement in &self.frame.placements {
             let page = placement.key.page;
+            if dragging && page as usize != current {
+                continue;
+            }
             if !self.pages.contains_key(&page) && requested.insert(page) {
                 let _ = self.worker.send(WorkerCommand::LoadPage {
                     page: page as usize,
@@ -2214,6 +2221,7 @@ impl App {
                 render_mode: self.render_mode,
                 tile_budget_bytes: self.memory.tile_cache_bytes(),
                 image_cache_bytes: self.memory.image_cache_bytes() as usize,
+                suspended: self.scrollbar_grab.is_some(),
             })
             .width(Length::Fixed(1.0))
             .height(Length::Fixed(1.0))
@@ -2241,6 +2249,7 @@ impl App {
             render_mode: self.render_mode,
             tile_budget_bytes: self.memory.tile_cache_bytes(),
             image_cache_bytes: self.memory.image_cache_bytes() as usize,
+            suspended: self.scrollbar_grab.is_some(),
         })
         .width(Length::Fill)
         .height(Length::Fill)
