@@ -217,7 +217,7 @@ impl SettingsDraft {
 }
 
 struct App {
-    worker: std::sync::mpsc::Sender<WorkerCommand>,
+    worker: worker::WorkerHandle,
     window_id: Option<window::Id>,
     window_size: (f32, f32),
     dpr: f32,
@@ -225,6 +225,8 @@ struct App {
     resize_pending: bool,
     /// Bumped on every resize event; a settle tick only applies to the latest generation.
     resize_generation: u64,
+    /// Bumped whenever the visible page set changes; stale page-load commands are dropped.
+    view_generation: u64,
 
     path: Option<PathBuf>,
     doc_name: String,
@@ -451,6 +453,7 @@ impl App {
             dpr: 1.0,
             resize_pending: false,
             resize_generation: 0,
+            view_generation: 0,
             path: None,
             doc_name: String::new(),
             session: 0,
@@ -808,6 +811,8 @@ impl App {
     }
 
     fn refresh_plan(&mut self) {
+        self.view_generation = self.view_generation.wrapping_add(1);
+        self.worker.set_page_generation(self.view_generation);
         // Fit modes resolve their zoom inside `DisplayState`, so no local zoom math is needed.
         self.display.set_viewport(self.viewport_css(), self.dpr);
         self.frame = self.display.plan();
@@ -836,7 +841,10 @@ impl App {
         for placement in &self.frame.placements {
             let page = placement.key.page;
             if !self.pages.contains_key(&page) && requested.insert(page) {
-                let _ = self.worker.send(WorkerCommand::LoadPage(page as usize));
+                let _ = self.worker.send(WorkerCommand::LoadPage {
+                    page: page as usize,
+                    generation: self.view_generation,
+                });
             }
         }
         self.evict_scenes();
@@ -1103,7 +1111,10 @@ impl App {
         }
         self.status = format!("{} · {} 页", self.doc_name, count);
         self.refresh_plan();
-        let _ = self.worker.send(WorkerCommand::LoadPage(0));
+        let _ = self.worker.send(WorkerCommand::LoadPage {
+            page: 0,
+            generation: self.view_generation,
+        });
         let _ = self.worker.send(WorkerCommand::LoadOutline);
         let _ = self.worker.send(WorkerCommand::LoadAttachments);
         if let Some(tab) = self.pending_tab.take() {

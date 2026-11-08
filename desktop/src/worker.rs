@@ -46,7 +46,10 @@ pub enum WorkerCommand {
         page_cache_bytes: usize,
         image_cache_bytes: usize,
     },
-    LoadPage(usize),
+    LoadPage {
+        page: usize,
+        generation: u64,
+    },
     LoadOutline,
     LoadAttachments,
     LoadThumbnail {
@@ -247,11 +250,35 @@ fn warm_up_preview(service: &mut PagePreviewService, context: &WgpuContext) -> O
 /// the worker can drop queued thumbnail work that scrolled out of view before rendering it.
 pub type ThumbnailFocus = Arc<Mutex<HashSet<usize>>>;
 
+/// Handle to the document worker.
+pub struct WorkerHandle {
+    commands: std::sync::mpsc::Sender<WorkerCommand>,
+    latest_page_generation: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl WorkerHandle {
+    /// Sends a command to the worker, ignoring a disconnected worker.
+    pub fn send(
+        &self,
+        command: WorkerCommand,
+    ) -> Result<(), std::sync::mpsc::SendError<WorkerCommand>> {
+        self.commands.send(command)
+    }
+
+    /// Marks every queued page load older than `generation` as stale.
+    pub fn set_page_generation(&self, generation: u64) {
+        self.latest_page_generation
+            .store(generation, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub fn spawn(
     events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
     thumbnail_focus: ThumbnailFocus,
-) -> std::sync::mpsc::Sender<WorkerCommand> {
+) -> WorkerHandle {
     let (commands, receiver) = std::sync::mpsc::channel();
+    let latest_page_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let worker_generation = Arc::clone(&latest_page_generation);
     std::thread::Builder::new()
         .name("ofdbox-document".to_owned())
         .spawn(move || {
@@ -264,6 +291,7 @@ pub fn spawn(
             let mut tile_backend: Option<WgpuBackend> = None;
             // Warm-up request id whose preview events are swallowed (they are not UI frames).
             let mut warmup_request: Option<u64> = None;
+            let latest_page_generation = worker_generation;
             let mut tile_keys: HashMap<u64, TileKey> = HashMap::new();
             // Page whose plan the idle prefetcher warms next; updated by page requests.
             let mut prefetch_focus: Option<usize> = None;
@@ -362,14 +390,26 @@ pub fn spawn(
                                 }
                             }
                         }
-                        WorkerCommand::LoadPage(index) => {
+                        WorkerCommand::LoadPage { page: index, generation } => {
                             let Some(core) = core.as_mut() else {
                                 continue;
                             };
+                            if generation
+                                < latest_page_generation
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                continue;
+                            }
                             prefetch_focus = Some(index);
                             let started = Instant::now();
                             match core.scene(index) {
                                 Ok(scene) => {
+                                    if generation
+                                        < latest_page_generation
+                                            .load(std::sync::atomic::Ordering::Acquire)
+                                    {
+                                        continue;
+                                    }
                                     let event = WorkerEvent::Page {
                                         index,
                                         scene,
@@ -958,7 +998,10 @@ pub fn spawn(
             }
         })
         .expect("failed to spawn document thread");
-    commands
+    WorkerHandle {
+        commands,
+        latest_page_generation,
+    }
 }
 
 /// Pages prefetched ahead of and behind the focus page.
