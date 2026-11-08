@@ -679,6 +679,11 @@ impl ReaderDocument {
         self.text.page_count()
     }
 
+    /// Page-cache statistics.
+    pub fn cache_stats(&self) -> ofdbox_folio::CacheStats {
+        self.text.cache_stats()
+    }
+
     /// Document outline.
     pub fn outline(&self) -> &[OutlineItem] {
         &self.text.info().outline
@@ -1072,6 +1077,13 @@ impl ReaderSession {
     /// Page count.
     pub fn page_count(&self) -> usize {
         self.document.as_ref().map_or(0, ReaderDocument::page_count)
+    }
+
+    /// Page-cache statistics.
+    pub fn cache_stats(&self) -> ofdbox_folio::CacheStats {
+        self.document
+            .as_ref()
+            .map_or_else(ofdbox_folio::CacheStats::default, ReaderDocument::cache_stats)
     }
 
     /// Document outline; empty when no document is open.
