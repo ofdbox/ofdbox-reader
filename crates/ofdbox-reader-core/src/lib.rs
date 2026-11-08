@@ -1081,9 +1081,10 @@ impl ReaderSession {
 
     /// Page-cache statistics.
     pub fn cache_stats(&self) -> ofdbox_folio::CacheStats {
-        self.document
-            .as_ref()
-            .map_or_else(ofdbox_folio::CacheStats::default, ReaderDocument::cache_stats)
+        self.document.as_ref().map_or_else(
+            ofdbox_folio::CacheStats::default,
+            ReaderDocument::cache_stats,
+        )
     }
 
     /// Document outline; empty when no document is open.
