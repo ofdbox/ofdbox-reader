@@ -30,7 +30,7 @@ use crate::raster::TileView;
 use crate::tiles::TileKey;
 
 /// Maximum number of compacted page scenes kept per view.
-const COMPACT_CACHE_PAGES: usize = 8;
+const COMPACT_CACHE_PAGES: usize = 1;
 
 /// Display core error.
 #[derive(Debug, thiserror::Error)]
