@@ -4,6 +4,7 @@
 //! (`DisplayState`, plain `Send` data) and gets layout/tile placements from its frame plan.
 //! Tiles are rendered by folio's wgpu backend into textures shared with iced (`page_view`).
 
+mod alloc_trace;
 mod config;
 mod page_view;
 mod ui;
@@ -3628,7 +3629,13 @@ fn thumbnail_page_window(
 #[global_allocator]
 static DHAT_ALLOC: dhat::Alloc = dhat::Alloc;
 
+#[cfg(feature = "alloc-trace")]
+#[global_allocator]
+static TRACE_ALLOC: alloc_trace::TrackingAlloc = alloc_trace::TrackingAlloc;
+
 fn main() -> iced::Result {
+    #[cfg(feature = "alloc-trace")]
+    alloc_trace::start_reporter();
     #[cfg(feature = "dhat-heap")]
     let _dhat_profiler = dhat::Profiler::new_heap();
     install_logger();

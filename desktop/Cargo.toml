@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [features]
 dhat-heap = ["dep:dhat"]
+alloc-trace = []
 hayro-syntax = [
     "ofdbox-folio/hayro-syntax",
     "ofdbox-reader-core/hayro-syntax",
