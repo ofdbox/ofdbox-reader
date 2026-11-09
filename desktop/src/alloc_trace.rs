@@ -54,6 +54,69 @@ struct Tracker {
     by_stack: HashMap<String, (usize, usize)>,
 }
 
+#[repr(C)]
+struct ProcessHeapEntry {
+    lp_data: *mut std::ffi::c_void,
+    // The Win32 field is a DWORD, not usize; the larger type shifted every later field.
+    cb_data: u32,
+    cb_overhead: u8,
+    region_index: u8,
+    flags: u16,
+    union: [usize; 3],
+}
+
+unsafe extern "system" {
+    fn GetProcessHeap() -> isize;
+    fn HeapWalk(heap: isize, entry: *mut ProcessHeapEntry) -> i32;
+}
+
+const PROCESS_HEAP_ENTRY_BUSY: u16 = 0x0001;
+const PROCESS_HEAP_ENTRY_REGION: u16 = 0x0002;
+
+#[derive(Default)]
+struct HeapStats {
+    busy_blocks: usize,
+    busy_bytes: usize,
+    free_blocks: usize,
+    free_bytes: usize,
+    regions: usize,
+}
+
+fn heap_stats() -> HeapStats {
+    let mut stats = HeapStats::default();
+    let heap = unsafe { GetProcessHeap() };
+    if heap == 0 {
+        return stats;
+    }
+    let mut entry = ProcessHeapEntry {
+        lp_data: std::ptr::null_mut(),
+        cb_data: 0,
+        cb_overhead: 0,
+        region_index: 0,
+        flags: 0,
+        union: [0; 3],
+    };
+    // HeapWalk returns FALSE when the enumeration ends (or on error); cap the loop so a
+    // large heap cannot stall the reporter forever.
+    for _ in 0..5_000_000 {
+        if unsafe { HeapWalk(heap, &mut entry) } == 0 {
+            break;
+        }
+        if entry.flags & PROCESS_HEAP_ENTRY_REGION != 0 {
+            stats.regions += 1;
+            continue;
+        }
+        if entry.flags & PROCESS_HEAP_ENTRY_BUSY != 0 {
+            stats.busy_blocks += 1;
+            stats.busy_bytes = stats.busy_bytes.saturating_add(entry.cb_data as usize);
+        } else {
+            stats.free_blocks += 1;
+            stats.free_bytes = stats.free_bytes.saturating_add(entry.cb_data as usize);
+        }
+    }
+    stats
+}
+
 static TRACKER: OnceLock<Mutex<Tracker>> = OnceLock::new();
 
 thread_local! {
@@ -213,6 +276,15 @@ pub fn start_reporter() {
                         );
                     }
                 }
+                let heap = heap_stats();
+                eprintln!(
+                    "[alloc] heap busy={:.1}MB blocks={} free={:.1}MB blocks={} regions={}",
+                    heap.busy_bytes as f64 / (1024.0 * 1024.0),
+                    heap.busy_blocks,
+                    heap.free_bytes as f64 / (1024.0 * 1024.0),
+                    heap.free_blocks,
+                    heap.regions
+                );
                 let Ok(tracker) = tracker().lock() else {
                     continue;
                 };
