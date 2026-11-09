@@ -866,7 +866,7 @@ impl App {
                 continue;
             }
             if !self.pages.contains_key(&page) && requested.insert(page) {
-                let _ = self.worker.send(WorkerCommand::LoadPage {
+                self.worker.send_page(WorkerCommand::LoadPage {
                     page: page as usize,
                     generation: self.view_generation,
                 });

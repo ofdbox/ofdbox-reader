@@ -252,17 +252,30 @@ pub type ThumbnailFocus = Arc<Mutex<HashSet<usize>>>;
 
 /// Handle to the document worker.
 pub struct WorkerHandle {
-    commands: std::sync::mpsc::Sender<WorkerCommand>,
+    commands: std::sync::mpsc::SyncSender<WorkerCommand>,
     latest_page_generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl WorkerHandle {
     /// Sends a command to the worker, ignoring a disconnected worker.
+    ///
+    /// The channel is bounded; blocking here applies backpressure to user actions such
+    /// as opening a document instead of letting an unbounded queue grow.
     pub fn send(
         &self,
         command: WorkerCommand,
     ) -> Result<(), std::sync::mpsc::SendError<WorkerCommand>> {
         self.commands.send(command)
+    }
+
+    /// Queues a page load without blocking; when the bounded queue is full the request
+    /// is dropped and the next viewport refresh retries it. Stale page loads are already
+    /// filtered by generation, so dropping here only loses work that would be discarded.
+    pub fn send_page(&self, command: WorkerCommand) {
+        match self.commands.try_send(command) {
+            Ok(()) | Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {}
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+        }
     }
 
     /// Marks every queued page load older than `generation` as stale.
@@ -276,7 +289,9 @@ pub fn spawn(
     events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
     thumbnail_focus: ThumbnailFocus,
 ) -> WorkerHandle {
-    let (commands, receiver) = std::sync::mpsc::channel();
+    // Bounded command queue: page loads are best-effort and critical commands apply
+    // backpressure instead of growing without limit during fast scrolling.
+    let (commands, receiver) = std::sync::mpsc::sync_channel(64);
     let latest_page_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let worker_generation = Arc::clone(&latest_page_generation);
     std::thread::Builder::new()
