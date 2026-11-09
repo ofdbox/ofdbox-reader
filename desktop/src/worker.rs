@@ -419,6 +419,14 @@ pub fn spawn(
                             let started = Instant::now();
                             match core.scene(index) {
                                 Ok(scene) => {
+                                    if std::env::var_os("OFDBOX_MEM_DEBUG").is_some() {
+                                        let (scenes, plans, pages) = core.debug_cache_counts();
+                                        eprintln!(
+                                            "[mem] worker page={index} scenes={scenes} plans={plans} page_cache={:?}",
+                                            core.session().cache_stats(),
+                                        );
+                                        let _ = pages;
+                                    }
                                     if generation
                                         < latest_page_generation
                                             .load(std::sync::atomic::Ordering::Acquire)

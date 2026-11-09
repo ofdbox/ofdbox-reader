@@ -169,6 +169,15 @@ impl ViewCore {
         &mut self.session
     }
 
+    /// Diagnostic cache counters for memory investigations.
+    pub fn debug_cache_counts(&self) -> (usize, usize, usize) {
+        (
+            self.compacted.len(),
+            self.plans.len(),
+            self.session.cache_stats().pages,
+        )
+    }
+
     /// Display state (view parameters, layout, overlays).
     pub fn display(&self) -> &DisplayState {
         &self.display

@@ -1187,6 +1187,9 @@ impl App {
                 } => {
                     self.pages.insert(index as u32, scene);
                     self.last_parse_ms = Some(elapsed_ms);
+                    if std::env::var_os("OFDBOX_MEM_DEBUG").is_some() {
+                        eprintln!("[mem] ui pages={}", self.pages.len());
+                    }
                     self.refresh_plan();
                 }
                 WorkerEvent::Outline(outline) => self.outline = outline,
