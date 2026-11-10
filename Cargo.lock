@@ -3547,8 +3547,8 @@ dependencies = [
  "lopdf",
  "memmap2",
  "ofdbox-folio-ir",
- "owned_ttf_parser",
  "png",
+ "self_cell",
  "thiserror 2.0.21",
  "ttf-parser",
 ]
