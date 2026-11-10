@@ -55,3 +55,6 @@ opt-level = 3
 # 需要联调本地 ofdbox 时再把下面两行放开。
 # [patch.crates-io]
 # ofdbox-core = { path = "../ofdbox/crates/ofdbox-core" }
+
+[patch.crates-io]
+hayro-syntax = { path = "../hayro/hayro-syntax" }
