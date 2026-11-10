@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use iced::futures::channel::mpsc::{Sender, UnboundedReceiver};
+use iced::futures::channel::mpsc::{Receiver, Sender, UnboundedReceiver};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard;
 use iced::mouse;
@@ -301,7 +301,7 @@ struct App {
     status: String,
 }
 
-static WORKER_RECEIVER: OnceLock<Mutex<Option<UnboundedReceiver<WorkerEvent>>>> = OnceLock::new();
+static WORKER_RECEIVER: OnceLock<Mutex<Option<Receiver<WorkerEvent>>>> = OnceLock::new();
 
 /// Debounced resize requests posted by the UI on every window resize event.
 static RESIZE_REQUEST: OnceLock<std::sync::mpsc::Sender<u64>> = OnceLock::new();
@@ -415,7 +415,7 @@ impl App {
     fn new() -> (Self, Task<Message>) {
         let memory = config::MemoryConfig::load();
         ofdbox_reader_view::init_shared_image_budget(memory.image_cache_bytes());
-        let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+        let (sender, receiver) = iced::futures::channel::mpsc::channel(32);
         let thumbnail_focus = Arc::new(Mutex::new(HashSet::new()));
         let worker = worker::spawn(sender, Arc::clone(&thumbnail_focus));
         let _ = WORKER_RECEIVER.set(Mutex::new(Some(receiver)));
