@@ -56,5 +56,3 @@ opt-level = 3
 # [patch.crates-io]
 # ofdbox-core = { path = "../ofdbox/crates/ofdbox-core" }
 
-[patch.crates-io]
-hayro-syntax = { path = "../hayro/hayro-syntax" }
