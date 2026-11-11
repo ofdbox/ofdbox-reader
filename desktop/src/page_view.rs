@@ -383,10 +383,18 @@ struct TileEntry {
     _keepalive: TileKeepalive,
 }
 
+/// A reusable tile target together with its uniform buffer and bind group.
+struct TileBundle {
+    target: WgpuTarget,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
 /// Cumulative tile resource creation counters.
 #[derive(Default)]
 struct TileCounters {
     targets_created: u64,
+    targets_reused: u64,
     cpu_textures_created: u64,
     uniforms_created: u64,
     bind_groups_created: u64,
@@ -421,6 +429,8 @@ pub struct PagePipeline {
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
     tiles: HashMap<TileKey, TileEntry>,
+    /// Reusable tile target + uniform + bind group bundles.
+    tile_bundles: HashMap<(u32, u32, u64), Vec<TileBundle>>,
     counters: TileCounters,
     bytes: usize,
     tile_budget: usize,
@@ -595,6 +605,7 @@ impl shader::Pipeline for PagePipeline {
             context: Some(context),
             backend: None,
             tiles: HashMap::new(),
+            tile_bundles: HashMap::new(),
             counters: TileCounters::default(),
             bytes: 0,
             tile_budget: DEFAULT_TILE_BUDGET_BYTES,
@@ -650,7 +661,11 @@ impl PagePipeline {
         };
         let identity = (session, mode_byte);
         if self.identity != Some(identity) {
-            self.tiles.clear();
+            let old_tiles = std::mem::take(&mut self.tiles);
+            for (_, entry) in old_tiles {
+                self.recycle_tile_entry(entry);
+            }
+            self.tile_bundles.clear();
             self.bytes = 0;
             self.preview = None;
             // Asset ids restart per document, so a cached fallback rasterizer must not
@@ -935,8 +950,9 @@ impl PagePipeline {
                     self.backend.as_ref().map(WgpuBackend::cache_stats_detailed)
                 );
                 eprintln!(
-                    "[tiles] targets_created={} dropped={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
+                    "[tiles] targets_created={} reused={} dropped={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
                     self.counters.targets_created,
+                    self.counters.targets_reused,
                     self.counters.targets_dropped,
                     self.counters.cpu_textures_created,
                     self.counters.uniforms_created,
@@ -962,13 +978,7 @@ impl PagePipeline {
             }
         }
         if let Some(entry) = self.tiles.remove(&key) {
-            self.bytes = self.bytes.saturating_sub(entry.bytes);
-            if matches!(
-                entry._keepalive,
-                TileKeepalive::Gpu(_) | TileKeepalive::External(_)
-            ) {
-                self.counters.targets_dropped += 1;
-            }
+            self.recycle_tile_entry(entry);
         }
         let size = (target.width(), target.height());
         let view = target.view().clone();
@@ -992,24 +1002,37 @@ impl PagePipeline {
         dpi: f64,
         origin: (f64, f64),
     ) -> bool {
-        let Some(context) = self.context.as_ref() else {
+        let Some(context) = self.context.clone() else {
             return false;
+        };
+        let supported = {
+            let Some(backend) = self.backend.as_ref() else {
+                return false;
+            };
+            scene_supported_with(scene, &backend.capabilities())
+        };
+        if !supported {
+            return false;
+        }
+        let bundle = match self.take_tile_bundle(size, dpi) {
+            Some(bundle) => bundle,
+            None => {
+                let Some(bundle) = self.create_tile_bundle(&context, size, dpi) else {
+                    return false;
+                };
+                bundle
+            }
         };
         let Some(backend) = self.backend.as_ref() else {
             return false;
         };
-        if !scene_supported_with(scene, &backend.capabilities()) {
+        if backend
+            .render_region(scene, &bundle.target, origin)
+            .is_err()
+        {
             return false;
         }
-        let Ok(target) = WgpuTarget::from_pixels(context, size.0, size.1, dpi) else {
-            return false;
-        };
-        self.counters.targets_created += 1;
-        if backend.render_region(scene, &target, origin).is_err() {
-            return false;
-        }
-        let view = target.view().clone();
-        self.insert_tile(device, key, size, view, TileKeepalive::Gpu(target))
+        self.insert_tile_bundle(key, size, bundle)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1080,6 +1103,91 @@ impl PagePipeline {
         self.insert_tile(device, key, size, view, TileKeepalive::Cpu(texture))
     }
 
+    fn take_tile_bundle(&mut self, size: (u32, u32), dpi: f64) -> Option<TileBundle> {
+        let key = (size.0, size.1, dpi.to_bits());
+        self.tile_bundles.get_mut(&key)?.pop().inspect(|_| {
+            self.counters.targets_reused += 1;
+        })
+    }
+
+    fn create_tile_bundle(
+        &mut self,
+        context: &WgpuContext,
+        size: (u32, u32),
+        dpi: f64,
+    ) -> Option<TileBundle> {
+        let target = WgpuTarget::from_pixels(context, size.0, size.1, dpi).ok()?;
+        self.counters.targets_created += 1;
+        self.counters.uniforms_created += 1;
+        let uniform = context.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("page.tile.rect"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.counters.bind_groups_created += 1;
+        let bind_group = context
+            .device()
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("page.tile.bind_group"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(target.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+        Some(TileBundle {
+            target,
+            uniform,
+            bind_group,
+        })
+    }
+
+    fn recycle_tile_entry(&mut self, entry: TileEntry) {
+        self.bytes = self.bytes.saturating_sub(entry.bytes);
+        if let TileKeepalive::Gpu(target) = entry._keepalive {
+            self.counters.targets_dropped += 1;
+            let key = (target.width(), target.height(), target.dpi().to_bits());
+            let pool = self.tile_bundles.entry(key).or_default();
+            if pool.len() < 8 {
+                pool.push(TileBundle {
+                    target,
+                    uniform: entry.uniform,
+                    bind_group: entry.bind_group,
+                });
+            }
+        }
+    }
+
+    fn insert_tile_bundle(&mut self, key: TileKey, size: (u32, u32), bundle: TileBundle) -> bool {
+        let bytes = size.0 as usize * size.1 as usize * 4 + TILE_OVERHEAD_BYTES;
+        if let Some(old) = self.tiles.remove(&key) {
+            self.recycle_tile_entry(old);
+        }
+        self.tiles.insert(
+            key,
+            TileEntry {
+                bind_group: bundle.bind_group,
+                uniform: bundle.uniform,
+                bytes,
+                last_used: self.frame,
+                _keepalive: TileKeepalive::Gpu(bundle.target),
+            },
+        );
+        self.bytes += bytes;
+        true
+    }
+
     fn insert_tile(
         &mut self,
         device: &wgpu::Device,
@@ -1117,13 +1225,7 @@ impl PagePipeline {
 
         let bytes = size.0 as usize * size.1 as usize * 4 + TILE_OVERHEAD_BYTES;
         if let Some(old) = self.tiles.remove(&key) {
-            self.bytes = self.bytes.saturating_sub(old.bytes);
-            if matches!(
-                old._keepalive,
-                TileKeepalive::Gpu(_) | TileKeepalive::External(_)
-            ) {
-                self.counters.targets_dropped += 1;
-            }
+            self.recycle_tile_entry(old);
         }
         self.tiles.insert(
             key,
@@ -1158,13 +1260,7 @@ impl PagePipeline {
                 continue;
             }
             if let Some(entry) = self.tiles.remove(&key) {
-                self.bytes = self.bytes.saturating_sub(entry.bytes);
-                if matches!(
-                    entry._keepalive,
-                    TileKeepalive::Gpu(_) | TileKeepalive::External(_)
-                ) {
-                    self.counters.targets_dropped += 1;
-                }
+                self.recycle_tile_entry(entry);
             }
         }
     }
