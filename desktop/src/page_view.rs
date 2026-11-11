@@ -24,6 +24,9 @@ use ofdbox_reader_view::{
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
 const DEFAULT_TILE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 
+/// Estimated uniform buffer, bind group and view overhead per cached tile.
+const TILE_OVERHEAD_BYTES: usize = 1024;
+
 /// The wgpu context built from iced's device/queue.
 ///
 /// Other components (the document worker's preview pipeline) reuse it through
@@ -932,8 +935,9 @@ impl PagePipeline {
                     self.backend.as_ref().map(WgpuBackend::cache_stats_detailed)
                 );
                 eprintln!(
-                    "[tiles] targets_created={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
+                    "[tiles] targets_created={} dropped={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
                     self.counters.targets_created,
+                    self.counters.targets_dropped,
                     self.counters.cpu_textures_created,
                     self.counters.uniforms_created,
                     self.counters.bind_groups_created,
@@ -959,11 +963,15 @@ impl PagePipeline {
         }
         if let Some(entry) = self.tiles.remove(&key) {
             self.bytes = self.bytes.saturating_sub(entry.bytes);
+            if matches!(
+                entry._keepalive,
+                TileKeepalive::Gpu(_) | TileKeepalive::External(_)
+            ) {
+                self.counters.targets_dropped += 1;
+            }
         }
         let size = (target.width(), target.height());
-        let view = target
-            .texture()
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = target.view().clone();
         self.insert_tile(
             device,
             key,
@@ -1000,9 +1008,7 @@ impl PagePipeline {
         if backend.render_region(scene, &target, origin).is_err() {
             return false;
         }
-        let view = target
-            .texture()
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = target.view().clone();
         self.insert_tile(device, key, size, view, TileKeepalive::Gpu(target))
     }
 
@@ -1109,7 +1115,16 @@ impl PagePipeline {
             ],
         });
 
-        let bytes = size.0 as usize * size.1 as usize * 4 + 256;
+        let bytes = size.0 as usize * size.1 as usize * 4 + TILE_OVERHEAD_BYTES;
+        if let Some(old) = self.tiles.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+            if matches!(
+                old._keepalive,
+                TileKeepalive::Gpu(_) | TileKeepalive::External(_)
+            ) {
+                self.counters.targets_dropped += 1;
+            }
+        }
         self.tiles.insert(
             key,
             TileEntry {
@@ -1144,6 +1159,12 @@ impl PagePipeline {
             }
             if let Some(entry) = self.tiles.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
+                if matches!(
+                    entry._keepalive,
+                    TileKeepalive::Gpu(_) | TileKeepalive::External(_)
+                ) {
+                    self.counters.targets_dropped += 1;
+                }
             }
         }
     }
