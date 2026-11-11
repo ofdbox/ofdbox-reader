@@ -27,6 +27,9 @@ const DEFAULT_TILE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 /// Estimated uniform buffer, bind group and view overhead per cached tile.
 const TILE_OVERHEAD_BYTES: usize = 1024;
 
+/// Hard cap on offscreen tile bundles retained outside the visible tile cache.
+const TILE_BUNDLE_POOL_LIMIT: usize = 32;
+
 /// The wgpu context built from iced's device/queue.
 ///
 /// Other components (the document worker's preview pipeline) reuse it through
@@ -431,6 +434,7 @@ pub struct PagePipeline {
     tiles: HashMap<TileKey, TileEntry>,
     /// Reusable tile target + uniform + bind group bundles.
     tile_bundles: HashMap<(u32, u32, u64), Vec<TileBundle>>,
+    pooled_tile_bundles: usize,
     counters: TileCounters,
     bytes: usize,
     tile_budget: usize,
@@ -606,6 +610,7 @@ impl shader::Pipeline for PagePipeline {
             backend: None,
             tiles: HashMap::new(),
             tile_bundles: HashMap::new(),
+            pooled_tile_bundles: 0,
             counters: TileCounters::default(),
             bytes: 0,
             tile_budget: DEFAULT_TILE_BUDGET_BYTES,
@@ -666,6 +671,7 @@ impl PagePipeline {
                 self.recycle_tile_entry(entry);
             }
             self.tile_bundles.clear();
+            self.pooled_tile_bundles = 0;
             self.bytes = 0;
             self.preview = None;
             // Asset ids restart per document, so a cached fallback rasterizer must not
@@ -950,10 +956,11 @@ impl PagePipeline {
                     self.backend.as_ref().map(WgpuBackend::cache_stats_detailed)
                 );
                 eprintln!(
-                    "[tiles] targets_created={} reused={} dropped={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
+                    "[tiles] targets_created={} reused={} dropped={} pooled={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
                     self.counters.targets_created,
                     self.counters.targets_reused,
                     self.counters.targets_dropped,
+                    self.pooled_tile_bundles,
                     self.counters.cpu_textures_created,
                     self.counters.uniforms_created,
                     self.counters.bind_groups_created,
@@ -1105,9 +1112,12 @@ impl PagePipeline {
 
     fn take_tile_bundle(&mut self, size: (u32, u32), dpi: f64) -> Option<TileBundle> {
         let key = (size.0, size.1, dpi.to_bits());
-        self.tile_bundles.get_mut(&key)?.pop().inspect(|_| {
+        let bundle = self.tile_bundles.get_mut(&key)?.pop();
+        if bundle.is_some() {
+            self.pooled_tile_bundles = self.pooled_tile_bundles.saturating_sub(1);
             self.counters.targets_reused += 1;
-        })
+        }
+        bundle
     }
 
     fn create_tile_bundle(
@@ -1159,12 +1169,13 @@ impl PagePipeline {
             self.counters.targets_dropped += 1;
             let key = (target.width(), target.height(), target.dpi().to_bits());
             let pool = self.tile_bundles.entry(key).or_default();
-            if pool.len() < 8 {
+            if pool.len() < 8 && self.pooled_tile_bundles < TILE_BUNDLE_POOL_LIMIT {
                 pool.push(TileBundle {
                     target,
                     uniform: entry.uniform,
                     bind_group: entry.bind_group,
                 });
+                self.pooled_tile_bundles += 1;
             }
         }
     }
