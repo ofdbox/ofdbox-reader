@@ -380,6 +380,16 @@ struct TileEntry {
     _keepalive: TileKeepalive,
 }
 
+/// Cumulative tile resource creation counters.
+#[derive(Default)]
+struct TileCounters {
+    targets_created: u64,
+    cpu_textures_created: u64,
+    uniforms_created: u64,
+    bind_groups_created: u64,
+    targets_dropped: u64,
+}
+
 #[allow(dead_code)]
 enum TileKeepalive {
     Gpu(WgpuTarget),
@@ -408,6 +418,7 @@ pub struct PagePipeline {
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
     tiles: HashMap<TileKey, TileEntry>,
+    counters: TileCounters,
     bytes: usize,
     tile_budget: usize,
     image_cache_bytes: usize,
@@ -581,6 +592,7 @@ impl shader::Pipeline for PagePipeline {
             context: Some(context),
             backend: None,
             tiles: HashMap::new(),
+            counters: TileCounters::default(),
             bytes: 0,
             tile_budget: DEFAULT_TILE_BUDGET_BYTES,
             image_cache_bytes: 64 * 1024 * 1024,
@@ -919,6 +931,15 @@ impl PagePipeline {
                     live_targets(),
                     self.backend.as_ref().map(WgpuBackend::cache_stats_detailed)
                 );
+                eprintln!(
+                    "[tiles] targets_created={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
+                    self.counters.targets_created,
+                    self.counters.cpu_textures_created,
+                    self.counters.uniforms_created,
+                    self.counters.bind_groups_created,
+                    self.tiles.len(),
+                    self.bytes
+                );
             }
         }
     }
@@ -975,6 +996,7 @@ impl PagePipeline {
         let Ok(target) = WgpuTarget::from_pixels(context, size.0, size.1, dpi) else {
             return false;
         };
+        self.counters.targets_created += 1;
         if backend.render_region(scene, &target, origin).is_err() {
             return false;
         }
@@ -1013,6 +1035,7 @@ impl PagePipeline {
             image
         };
 
+        self.counters.cpu_textures_created += 1;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("page.tile.cpu"),
             size: wgpu::Extent3d {
@@ -1059,12 +1082,14 @@ impl PagePipeline {
         view: wgpu::TextureView,
         keepalive: TileKeepalive,
     ) -> bool {
+        self.counters.uniforms_created += 1;
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("page.tile.rect"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        self.counters.bind_groups_created += 1;
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("page.tile.bind_group"),
             layout: &self.bind_group_layout,
