@@ -15,7 +15,7 @@ use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 
 use ofdbox_folio::ir::Scene;
-use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
+use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget, live_targets};
 use ofdbox_reader_view::raster::wgpu::scene_supported_with;
 use ofdbox_reader_view::{
     CpuRasterizer, TILE_PX, TileKey, TilePlacement, TileView, shared_image_budget,
@@ -913,6 +913,13 @@ impl PagePipeline {
                 self.bytes as f64 / (1024.0 * 1024.0),
                 started.elapsed().as_millis()
             );
+            if std::env::var_os("OFDBOX_MEM_DEBUG").is_some() {
+                eprintln!(
+                    "[gpu] live_targets={} backend={:?}",
+                    live_targets(),
+                    self.backend.as_ref().map(WgpuBackend::cache_stats_detailed)
+                );
+            }
         }
     }
 
