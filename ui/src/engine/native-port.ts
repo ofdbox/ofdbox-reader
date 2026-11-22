@@ -1,0 +1,136 @@
+/**
+ * Native engine port: the Tauri shell serves metadata through commands and pixels through the
+ * `ofdbox://` protocol, so no document bytes and no tile buffers cross the JS bridge.
+ *
+ * Only loaded inside the Tauri WebView (see `lib/engine-select.ts`); the browser build never
+ * imports it.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { PortError } from '../lib/port';
+import type { DocInfo, OutlineItem, ReaderPort, SearchHit, TileKey } from '../lib/port';
+
+interface RawDocInfo {
+  name: string;
+  pageCount: number;
+  pageSizesMm: [number, number][];
+  hasMissingFonts: boolean;
+  outline: OutlineItem[];
+}
+
+interface RawHit {
+  page: number;
+  count: number;
+  rectsMm: [number, number, number, number][];
+}
+
+interface RawError {
+  code?: string;
+  message?: string;
+}
+
+function toPortError(error: unknown): PortError {
+  if (error && typeof error === 'object') {
+    const record = error as RawError;
+    switch (record.code) {
+      case 'password':
+      case 'password-invalid':
+      case 'format':
+      case 'engine':
+        return new PortError(record.message ?? '打开失败', record.code);
+      case 'io':
+        return new PortError(record.message ?? '无法读取文件', 'format');
+      default:
+        if (typeof record.message === 'string') return new PortError(record.message, 'engine');
+    }
+  }
+  return new PortError(typeof error === 'string' ? error : '引擎错误', 'engine');
+}
+
+/** Native file dialog; returns the picked path or null. */
+export async function pickNativeDocument(): Promise<string | null> {
+  const selected = await openDialog({
+    multiple: false,
+    directory: false,
+    filters: [
+      { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'md', 'markdown'] },
+      { name: '全部文件', extensions: ['*'] }
+    ]
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function createNativePort(): Promise<ReaderPort> {
+  const base = await invoke<string>('protocol_base');
+  let generation = 0;
+  let outline: OutlineItem[] = [];
+
+  async function fetchBitmap(url: string): Promise<ImageBitmap> {
+    const response = await fetch(url);
+    if (response.status === 204) throw new PortError('stale tile', 'engine');
+    if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+    return createImageBitmap(await response.blob());
+  }
+
+  async function openPath(path: string, password?: string): Promise<DocInfo> {
+    let info: RawDocInfo;
+    try {
+      info = await invoke<RawDocInfo>('open_document', { path, password });
+    } catch (error) {
+      throw toPortError(error);
+    }
+    generation = await invoke<number>('engine_generation');
+    outline = info.outline ?? [];
+    return {
+      name: info.name,
+      pageCount: info.pageCount,
+      pageSizesMm: info.pageSizesMm,
+      hasMissingFonts: info.hasMissingFonts,
+      encrypted: false,
+      outline
+    };
+  }
+
+  return {
+    kind: 'native',
+    openPath,
+
+    async open() {
+      // The shell opens by path; `open` only exists so the port satisfies the interface.
+      throw new PortError('原生壳不支持从字节打开，请使用文件选择器', 'unsupported');
+    },
+
+    async tile(key: TileKey) {
+      const url = `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}`;
+      return fetchBitmap(url);
+    },
+
+    async thumbnail({ page, widthPx }) {
+      const width = Math.max(16, Math.round(widthPx));
+      return fetchBitmap(`${base}/thumb/${page}.png?w=${width}`);
+    },
+
+    async search(query: string): Promise<SearchHit[]> {
+      try {
+        const hits = await invoke<RawHit[]>('search', { query });
+        return hits.map((hit) => ({
+          page: hit.page,
+          count: hit.count,
+          snippet: '',
+          rectsMm: hit.rectsMm
+        }));
+      } catch (error) {
+        throw toPortError(error);
+      }
+    },
+
+    async outline() {
+      return outline;
+    },
+
+    async close() {
+      await invoke('close_document');
+    }
+  };
+}

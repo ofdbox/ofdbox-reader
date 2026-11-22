@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "desktop"]
+members = ["crates/*", "desktop", "src-tauri"]
 default-members = ["crates/ofdbox-reader-core", "crates/ofdbox-reader-view", "crates/ofdbox-reader-cli", "desktop"]
 
 [workspace.package]

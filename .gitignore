@@ -4,3 +4,6 @@
 .DS_Store
 
 desktop-iced/*.png
+
+# Tauri generated
+src-tauri/gen/schemas/

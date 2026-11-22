@@ -15,6 +15,22 @@ npm run build      # ui/dist
 npm run check      # svelte-check + tsc
 ```
 
+### Tauri shell (desktop, Android later)
+
+The shell lives in `src-tauri/` and serves the same `ui/dist` bundle. It opens documents by path
+and serves pixels over the `ofdbox://` protocol, so no document bytes cross the JS bridge.
+
+```powershell
+# from ofdbox-reader/
+npm --prefix ui run build
+cargo run -p ofdbox-reader-app          # dev build; loads ../ui/dist
+cargo build -p ofdbox-reader-app --release
+```
+
+Inside the shell the UI picks the **native** engine automatically (`window.__TAURI_INTERNALS__`);
+`?engine=wasm` switches to the wasm engine for comparison and `?engine=mock` to the Canvas 2D
+mock. The shell bundles the CJK subsets (`include_bytes!`), so DOCX/Markdown need no download.
+
 `?engine=wasm` boots the real engine instead of the mock (build it first with
 `pwsh scripts/build-wasm.ps1`, which needs the wasm32 target and `wasm-bindgen`):
 

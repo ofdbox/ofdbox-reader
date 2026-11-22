@@ -18,32 +18,65 @@
 
   let picker = $state<HTMLInputElement | null>(null);
   let busy = $state(false);
-  /** File waiting for a password, and whether the last attempt was rejected. */
-  let locked = $state<File | null>(null);
+  /** Pending open that needs a password: a picked File (browser) or a path (native shell). */
+  let locked = $state<{ file: File } | { path: string } | null>(null);
   let passwordOpen = $state(false);
   let passwordWrong = $state(false);
 
   function pick(): void {
+    if (port.openPath) {
+      void pickNative();
+      return;
+    }
     picker?.click();
   }
 
-  /** Open one file and switch to the reader; throws PortError for the caller to classify. */
-  async function openFile(file: File, password?: string): Promise<void> {
-    const bytes = await file.arrayBuffer();
-    const info = await port.open({ name: file.name, bytes, password });
+  /** Native shell: the file dialog returns a path, the engine reads it. */
+  async function pickNative(): Promise<void> {
+    const { pickNativeDocument } = await import('../engine/native-port');
+    const path = await pickNativeDocument();
+    if (!path) return;
+    busy = true;
+    try {
+      await openPath(path);
+    } catch (error) {
+      if (isPasswordError(error)) {
+        locked = { path };
+        passwordWrong = error.code === 'password-invalid';
+        passwordOpen = true;
+      } else {
+        showToast(error instanceof Error ? error.message : strings.loadFailed);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  function finishOpen(info: Awaited<ReturnType<ReaderPort['open']>>, name: string, path: string, size: number): void {
     reader.doc = info;
     reader.page = 0;
     reader.fitMode = true;
     reader.query = '';
     reader.hits = [];
     loadBookmarks();
-    addRecent({
-      name: file.name,
-      dir: folderOf((file as File & { path?: string }).path ?? file.name),
-      path: (file as File & { path?: string }).path ?? file.name,
-      size: file.size
-    });
+    addRecent({ name, dir: folderOf(path), path, size });
     app.screen = 'reader';
+  }
+
+  /** Native: open by path and switch to the reader. */
+  async function openPath(path: string, password?: string): Promise<void> {
+    if (!port.openPath) throw new Error('native port missing');
+    const info = await port.openPath(path, password);
+    const name = path.split(/[\\/]/).pop() ?? info.name;
+    finishOpen(info, name, path, 0);
+  }
+
+  /** Browser: open the picked file through bytes. */
+  async function openFile(file: File, password?: string): Promise<void> {
+    const bytes = await file.arrayBuffer();
+    const info = await port.open({ name: file.name, bytes, password });
+    const path = (file as File & { path?: string }).path ?? file.name;
+    finishOpen(info, file.name, path, file.size);
   }
 
   async function onPicked(event: Event): Promise<void> {
@@ -63,7 +96,7 @@
       await openFile(file);
     } catch (error) {
       if (isPasswordError(error)) {
-        locked = file;
+        locked = { file };
         passwordWrong = error.code === 'password-invalid';
         passwordOpen = true;
       } else {
@@ -79,7 +112,8 @@
     busy = true;
     passwordWrong = false;
     try {
-      await openFile(locked, password);
+      if ('file' in locked) await openFile(locked.file, password);
+      else await openPath(locked.path, password);
       passwordOpen = false;
       locked = null;
     } catch (error) {
@@ -102,10 +136,14 @@
   }
 
   async function openRecent(path: string, name: string, size: number): Promise<void> {
-    // The browser build cannot reopen a path without a file handle; re-pick it.
-    void path;
     busy = true;
     try {
+      if (port.openPath) {
+        // Native shell: the path is a real filesystem path, so the entry reopens directly.
+        await openPath(path);
+        return;
+      }
+      // The browser build cannot reopen a path without a file handle; ask again instead.
       const info = await port.open({ name, bytes: new ArrayBuffer(Math.max(1, size)) });
       reader.doc = info;
       reader.page = 0;
@@ -114,7 +152,13 @@
       addRecent({ name, dir: folderOf(path), path, size });
       app.screen = 'reader';
     } catch (error) {
-      showToast(error instanceof Error ? error.message : strings.loadFailed);
+      if (isPasswordError(error)) {
+        locked = { path };
+        passwordWrong = error.code === 'password-invalid';
+        passwordOpen = true;
+      } else {
+        showToast(error instanceof Error ? error.message : strings.loadFailed);
+      }
     } finally {
       busy = false;
     }

@@ -1,0 +1,14 @@
+[package]
+name = "ofdbox-reader-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "OFDBox Reader native engine port: a serialized document session for the Tauri shell"
+
+[dependencies]
+ofdbox-folio.workspace = true
+ofdbox-reader-view.workspace = true
+serde = { version = "1", features = ["derive"] }

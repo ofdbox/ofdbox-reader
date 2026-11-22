@@ -1,0 +1,549 @@
+//! Native engine port.
+//!
+//! The Tauri shell needs the same document session the wasm port exposes, but with native
+//! threads, system fonts and a byte transport that does not cross the JS bridge per tile.
+//!
+//! [`Engine`] owns the session and is deliberately `!Send` (the display core holds trait
+//! objects for the rasterizer and the document source), so the shell never touches it
+//! directly. [`EngineHandle`] moves the engine onto its own thread and exposes a `Send + Sync`
+//! facade; Tauri can then manage it as state and call it from commands and from the
+//! `ofdbox://` protocol handler. All calls are serialized by that thread, which is also what
+//! keeps parsing and rasterization off the UI thread.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use ofdbox_reader_view::{TileImage, TileKey, TileSource, encode_png};
+use serde::Serialize;
+
+/// Default tile cache budget in MiB.
+pub const DEFAULT_TILE_BUDGET_MB: usize = 64;
+
+/// Document metadata handed to the UI.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocInfo {
+    pub name: String,
+    pub page_count: usize,
+    /// Page sizes in millimetres.
+    pub page_sizes_mm: Vec<(f64, f64)>,
+    pub has_missing_fonts: bool,
+    pub outline: Vec<OutlineItem>,
+}
+
+/// One outline entry, flattened with its depth.
+#[derive(Clone, Debug, Serialize)]
+pub struct OutlineItem {
+    pub title: String,
+    pub page: usize,
+    pub depth: usize,
+}
+
+/// One search result page with highlight rectangles in page millimetres.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub page: usize,
+    pub count: usize,
+    /// `[x, y, width, height]` in millimetres.
+    pub rects_mm: Vec<[f64; 4]>,
+}
+
+/// Cache counters for diagnostics and the status bar.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStats {
+    pub pages: usize,
+    pub tile_count: usize,
+    pub tile_bytes: usize,
+    pub generation: u64,
+}
+
+/// Engine error as a plain message plus a machine-readable code.
+#[derive(Clone, Debug, Serialize)]
+pub struct EngineError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl EngineError {
+    /// Build an error with a code the UI can branch on (`password`, `password-invalid`,
+    /// `format`, `io`, `engine`).
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+struct State {
+    source: TileSource,
+    fonts: Vec<(String, Arc<[u8]>)>,
+    fallback: Option<Arc<[u8]>>,
+}
+
+/// The native engine: open a document, serve metadata and rasterized tiles.
+///
+/// Not `Send`: call it from [`EngineHandle`], which owns one on its thread.
+pub struct Engine {
+    state: Mutex<State>,
+    budget_bytes: usize,
+}
+
+impl Engine {
+    /// Create an engine with a tile cache budget in MiB.
+    pub fn new(tile_budget_mb: Option<usize>) -> Self {
+        let budget_bytes = tile_budget_mb.unwrap_or(DEFAULT_TILE_BUDGET_MB).max(8) * 1024 * 1024;
+        Self {
+            state: Mutex::new(State {
+                source: TileSource::new(budget_bytes),
+                fonts: Vec::new(),
+                fallback: None,
+            }),
+            budget_bytes,
+        }
+    }
+
+    /// Register local faces for documents whose fonts are neither embedded nor resolvable.
+    ///
+    /// Applied on the next `open`, because DOCX/Markdown layout happens at open time. The face
+    /// whose file name contains "song" becomes the fallback.
+    pub fn set_fonts(&self, fonts: Vec<(String, Vec<u8>)>) {
+        let mut state = self.state.lock().expect("engine state");
+        state.fonts = fonts
+            .into_iter()
+            .map(|(name, bytes)| (name, Arc::from(bytes)))
+            .collect();
+        state.fallback = state
+            .fonts
+            .iter()
+            .find(|(name, _)| name.to_ascii_lowercase().contains("song"))
+            .map(|(_, bytes)| Arc::clone(bytes))
+            .or_else(|| state.fonts.first().map(|(_, bytes)| Arc::clone(bytes)));
+    }
+
+    /// Open a document from bytes.
+    pub fn open_bytes(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<DocInfo, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let hints = if is_markdown(name) {
+            ofdbox_reader_view::OpenHints {
+                format: Some(ofdbox_reader_view::SourceFormat::Markdown),
+                base_dir: None,
+            }
+        } else {
+            ofdbox_reader_view::OpenHints::default()
+        };
+        let fonts = state.fonts.clone();
+        let fallback = state.fallback.clone();
+        let count = state
+            .source
+            .open_bytes_with_hints_and_fonts(bytes, password.as_deref(), hints, fonts, fallback)
+            .map_err(open_error)?;
+        Ok(doc_info(&state.source, name, count))
+    }
+
+    /// Open a document from disk without copying it into a JS buffer.
+    pub fn open_path(&self, path: &Path, password: Option<String>) -> Result<DocInfo, EngineError> {
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document".to_owned());
+        let bytes = std::fs::read(path).map_err(|error| EngineError::new("io", error.to_string()))?;
+        self.open_bytes(&name, bytes, password)
+    }
+
+    /// Current content generation; tiles from an older generation must be discarded.
+    pub fn generation(&self) -> u64 {
+        self.state
+            .lock()
+            .expect("engine state")
+            .source
+            .core()
+            .generation()
+    }
+
+    /// PNG of one tile, or `None` when the key is out of range or stale.
+    pub fn tile_png(
+        &self,
+        page: u32,
+        dpi: u32,
+        col: u32,
+        row: u32,
+        generation: u64,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let key = TileKey::new(page as usize, dpi, col, row);
+        state
+            .source
+            .tile_png(key, generation)
+            .map_err(|error| EngineError::new("engine", error.to_string()))
+    }
+
+    /// PNG of a page thumbnail whose longest edge is `max_dimension` device pixels.
+    pub fn thumbnail_png(&self, page: usize, max_dimension: u32) -> Result<Vec<u8>, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let image: TileImage = state
+            .source
+            .thumbnail(page, max_dimension)
+            .map_err(|error| EngineError::new("engine", error.to_string()))?;
+        encode_png(&image).map_err(|error| EngineError::new("engine", error.to_string()))
+    }
+
+    /// Search, grouped per page with highlight rectangles in page millimetres.
+    pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let (_, overlays) = state
+            .source
+            .core_mut()
+            .search_with_highlights(query)
+            .map_err(|error| EngineError::new("engine", error.to_string()))?;
+        let mut pages: Vec<SearchHit> = Vec::new();
+        for overlay in overlays {
+            let rects: Vec<[f64; 4]> = overlay
+                .rects
+                .iter()
+                .map(|rect| [rect.x, rect.y, rect.width, rect.height])
+                .collect();
+            match pages.last_mut() {
+                Some(hit) if hit.page == overlay.page => {
+                    hit.count += rects.len();
+                    hit.rects_mm.extend(rects);
+                }
+                _ => pages.push(SearchHit {
+                    page: overlay.page,
+                    count: rects.len(),
+                    rects_mm: rects,
+                }),
+            }
+        }
+        Ok(pages)
+    }
+
+    /// Document outline, flattened with depth.
+    pub fn outline(&self) -> Vec<OutlineItem> {
+        let state = self.state.lock().expect("engine state");
+        let mut out = Vec::new();
+        flatten_outline(state.source.core().session().outline(), 0, &mut out);
+        out
+    }
+
+    /// Cache counters.
+    pub fn stats(&self) -> EngineStats {
+        let state = self.state.lock().expect("engine state");
+        EngineStats {
+            pages: state.source.core().page_sizes().len(),
+            tile_count: state.source.cache().len(),
+            tile_bytes: state.source.cache().bytes(),
+            generation: state.source.core().generation(),
+        }
+    }
+
+    /// Release the document; the fonts stay registered for the next open.
+    pub fn close(&self) {
+        let mut state = self.state.lock().expect("engine state");
+        state.source = TileSource::new(self.budget_bytes);
+    }
+}
+
+// ---------------------------------------------------------------- thread facade
+
+enum Request {
+    Open {
+        name: String,
+        bytes: Vec<u8>,
+        password: Option<String>,
+        reply: Sender<Result<DocInfo, EngineError>>,
+    },
+    OpenPath {
+        path: PathBuf,
+        password: Option<String>,
+        reply: Sender<Result<DocInfo, EngineError>>,
+    },
+    Tile {
+        page: u32,
+        dpi: u32,
+        col: u32,
+        row: u32,
+        generation: u64,
+        reply: Sender<Result<Option<Vec<u8>>, EngineError>>,
+    },
+    Thumbnail {
+        page: usize,
+        width: u32,
+        reply: Sender<Result<Vec<u8>, EngineError>>,
+    },
+    Search {
+        query: String,
+        reply: Sender<Result<Vec<SearchHit>, EngineError>>,
+    },
+    Outline {
+        reply: Sender<Vec<OutlineItem>>,
+    },
+    Stats {
+        reply: Sender<EngineStats>,
+    },
+    Generation {
+        reply: Sender<u64>,
+    },
+    SetFonts {
+        fonts: Vec<(String, Vec<u8>)>,
+    },
+    Close,
+    Shutdown,
+}
+
+struct Inner {
+    tx: Sender<Request>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Request::Shutdown);
+        if let Some(handle) = self.join.lock().expect("engine join").take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// `Send + Sync` facade over one [`Engine`] running on its own thread.
+///
+/// Every call blocks until the document thread answers, so parsing and rasterization never run
+/// on the caller's thread. Cloning shares the same engine and thread.
+#[derive(Clone)]
+pub struct EngineHandle {
+    inner: Arc<Inner>,
+}
+
+impl EngineHandle {
+    /// Start the document thread.
+    pub fn spawn(tile_budget_mb: Option<usize>) -> Self {
+        let (tx, rx) = channel::<Request>();
+        let join = std::thread::Builder::new()
+            .name("ofdbox-engine".to_owned())
+            .spawn(move || {
+                // The engine is `!Send`, so it is created on the thread that owns it.
+                worker(Engine::new(tile_budget_mb), rx);
+            })
+            .expect("spawn engine thread");
+        Self {
+            inner: Arc::new(Inner {
+                tx,
+                join: Mutex::new(Some(join)),
+            }),
+        }
+    }
+
+    fn call<T>(&self, make: impl FnOnce(Sender<T>) -> Request) -> Option<T> {
+        let (tx, rx) = channel();
+        self.inner.tx.send(make(tx)).ok()?;
+        rx.recv().ok()
+    }
+
+    /// Register bundled fonts (see [`Engine::set_fonts`]).
+    pub fn set_fonts(&self, fonts: Vec<(String, Vec<u8>)>) {
+        let _ = self.inner.tx.send(Request::SetFonts { fonts });
+    }
+
+    /// Open a document from bytes.
+    pub fn open_bytes(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        password: Option<String>,
+    ) -> Result<DocInfo, EngineError> {
+        self.call(|reply| Request::Open {
+            name: name.to_owned(),
+            bytes,
+            password,
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
+    /// Open a document from disk.
+    pub fn open_path(
+        &self,
+        path: &Path,
+        password: Option<String>,
+    ) -> Result<DocInfo, EngineError> {
+        self.call(|reply| Request::OpenPath {
+            path: path.to_path_buf(),
+            password,
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
+    /// PNG tile bytes.
+    pub fn tile_png(
+        &self,
+        page: u32,
+        dpi: u32,
+        col: u32,
+        row: u32,
+        generation: u64,
+    ) -> Result<Option<Vec<u8>>, EngineError> {
+        self.call(|reply| Request::Tile {
+            page,
+            dpi,
+            col,
+            row,
+            generation,
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
+    /// PNG thumbnail bytes.
+    pub fn thumbnail_png(&self, page: usize, width: u32) -> Result<Vec<u8>, EngineError> {
+        self.call(|reply| Request::Thumbnail {
+            page,
+            width,
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
+    /// Search results grouped per page.
+    pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, EngineError> {
+        self.call(|reply| Request::Search {
+            query: query.to_owned(),
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
+    /// Flattened outline.
+    pub fn outline(&self) -> Vec<OutlineItem> {
+        self.call(|reply| Request::Outline { reply })
+            .unwrap_or_default()
+    }
+
+    /// Cache counters.
+    pub fn stats(&self) -> EngineStats {
+        self.call(|reply| Request::Stats { reply })
+            .unwrap_or_else(|| EngineStats {
+                pages: 0,
+                tile_count: 0,
+                tile_bytes: 0,
+                generation: 0,
+            })
+    }
+
+    /// Current content generation.
+    pub fn generation(&self) -> u64 {
+        self.call(|reply| Request::Generation { reply })
+            .unwrap_or(0)
+    }
+
+    /// Release the document.
+    pub fn close(&self) {
+        let _ = self.inner.tx.send(Request::Close);
+    }
+}
+
+
+
+fn worker(engine: Engine, rx: Receiver<Request>) {
+    while let Ok(request) = rx.recv() {
+        match request {
+            Request::Open {
+                name,
+                bytes,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(engine.open_bytes(&name, bytes, password));
+            }
+            Request::OpenPath {
+                path,
+                password,
+                reply,
+            } => {
+                let _ = reply.send(engine.open_path(&path, password));
+            }
+            Request::Tile {
+                page,
+                dpi,
+                col,
+                row,
+                generation,
+                reply,
+            } => {
+                let _ = reply.send(engine.tile_png(page, dpi, col, row, generation));
+            }
+            Request::Thumbnail { page, width, reply } => {
+                let _ = reply.send(engine.thumbnail_png(page, width));
+            }
+            Request::Search { query, reply } => {
+                let _ = reply.send(engine.search(&query));
+            }
+            Request::Outline { reply } => {
+                let _ = reply.send(engine.outline());
+            }
+            Request::Stats { reply } => {
+                let _ = reply.send(engine.stats());
+            }
+            Request::Generation { reply } => {
+                let _ = reply.send(engine.generation());
+            }
+            Request::SetFonts { fonts } => engine.set_fonts(fonts),
+            Request::Close => engine.close(),
+            Request::Shutdown => break,
+        }
+    }
+}
+
+fn doc_info(source: &TileSource, name: &str, page_count: usize) -> DocInfo {
+    let sizes = source.core().page_sizes().to_vec();
+    let mut outline = Vec::new();
+    flatten_outline(source.core().session().outline(), 0, &mut outline);
+    DocInfo {
+        name: name.to_owned(),
+        page_count,
+        page_sizes_mm: sizes,
+        has_missing_fonts: source.core().session().has_missing_fonts(),
+        outline,
+    }
+}
+
+fn flatten_outline(
+    items: &[ofdbox_folio::ir::OutlineItem],
+    depth: usize,
+    out: &mut Vec<OutlineItem>,
+) {
+    for item in items {
+        out.push(OutlineItem {
+            title: item.title.clone(),
+            page: item.destination.page,
+            depth,
+        });
+        flatten_outline(&item.children, depth + 1, out);
+    }
+}
+
+fn is_markdown(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
+fn open_error(error: ofdbox_reader_view::TileSourceError) -> EngineError {
+    let code = match &error {
+        ofdbox_reader_view::TileSourceError::View(view) if view.is_password_required() => "password",
+        ofdbox_reader_view::TileSourceError::View(view) if view.is_password_incorrect() => {
+            "password-invalid"
+        }
+        ofdbox_reader_view::TileSourceError::View(_) => "format",
+        _ => "engine",
+    };
+    EngineError::new(code, error.to_string())
+}

@@ -77,6 +77,11 @@ export interface FontFaceInput {
 export interface ReaderPort {
   readonly kind: 'wasm' | 'native' | 'mock';
   open(input: OpenInput): Promise<DocInfo>;
+  /**
+   * Open a document by filesystem path (native shells only; the browser has no path).
+   * Implementations that provide it let the home screen use the native file dialog.
+   */
+  openPath?(path: string, password?: string): Promise<DocInfo>;
   /** Render one tile; the returned bitmap is owned by the caller. */
   tile(key: TileKey): Promise<ImageBitmap>;
   thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;

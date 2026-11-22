@@ -1,0 +1,24 @@
+[package]
+name = "ofdbox-reader-app"
+version = "0.1.0"
+description = "OFDBox Reader desktop and mobile shell (Tauri 2)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+name = "ofdbox_reader_app"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+ofdbox-reader-engine = { path = "../crates/ofdbox-reader-engine" }
+ofdbox-reader-view = { workspace = true }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
