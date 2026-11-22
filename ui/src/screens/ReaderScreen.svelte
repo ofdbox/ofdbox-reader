@@ -62,6 +62,15 @@
   );
   const progress = $derived(count > 0 ? (pageIndex + 1) / count : 0);
 
+  /** Whether the document is larger than the viewport, i.e. dragging can pan it. */
+  const canPan = $derived(
+    layout.totalWidth > viewport.w + 1 || layout.totalHeight > viewport.h + 1
+  );
+
+  /** Mouse drag-to-pan (touch panning is handled by the scroll container itself). */
+  let dragging = $state(false);
+  let dragOrigin = { x: 0, y: 0, left: 0, top: 0 };
+
   // ---------------------------------------------------------------- tile cache
 
   const TILE_BUDGET_BYTES = 24 * 1024 * 1024;
@@ -309,6 +318,20 @@
   }
 
   function onStagePointerDown(event: PointerEvent): void {
+    if (event.pointerType === 'mouse') {
+      // Drag to pan once the page is bigger than the viewport.
+      if (event.button !== 0 || !canPan) return;
+      dragging = true;
+      dragOrigin = {
+        x: event.clientX,
+        y: event.clientY,
+        left: stage?.scrollLeft ?? 0,
+        top: stage?.scrollTop ?? 0
+      };
+      stage?.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
     if (event.pointerType !== 'touch') return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size === 1) gestureHadTwoPointers = false;
@@ -332,6 +355,13 @@
   }
 
   function onStagePointerMove(event: PointerEvent): void {
+    if (dragging) {
+      const el = stage;
+      if (!el) return;
+      el.scrollLeft = dragOrigin.left - (event.clientX - dragOrigin.x);
+      el.scrollTop = dragOrigin.top - (event.clientY - dragOrigin.y);
+      return;
+    }
     if (!pointers.has(event.pointerId)) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (!pinching) return;
@@ -345,6 +375,12 @@
   }
 
   function endPointer(event: PointerEvent): void {
+    if (dragging) {
+      dragging = false;
+      stage?.releasePointerCapture?.(event.pointerId);
+      scheduleSync();
+      return;
+    }
     pointers.delete(event.pointerId);
     if (pinching && pointers.size < 2) {
       const ratio = previewScale;
@@ -453,6 +489,8 @@
 
 <main
   class="stage"
+  class:pannable={canPan}
+  class:dragging
   bind:this={stage}
   use:blockNativePinch
   onscroll={handleScroll}
@@ -534,9 +572,45 @@
     flex: 1 1 auto;
     overflow: auto;
     background: var(--stage);
-    touch-action: pan-y;
+    /* Both axes: a zoomed-in page must pan horizontally as well as vertically. */
+    touch-action: pan-x pan-y;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-2) transparent;
+  }
+
+  .stage.pannable {
+    cursor: grab;
+  }
+
+  .stage.dragging {
+    cursor: grabbing;
+    user-select: none;
+  }
+
+  /* Visible scrollbars on pointer devices; touch keeps the overlay behaviour. */
+  @media (hover: hover) {
+    .stage::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    .stage::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .stage::-webkit-scrollbar-thumb {
+      background: var(--border-2);
+      border: 2px solid transparent;
+      border-radius: 999px;
+      background-clip: content-box;
+    }
+
+    .stage::-webkit-scrollbar-thumb:hover {
+      background: var(--muted-2);
+      background-clip: content-box;
+    }
   }
 
   .content {
