@@ -65,6 +65,12 @@ Phase 1 progress (2026-11-23): `crates/ofdbox-reader-wasm` builds for `wasm32-un
 JS glue. `ofdbox-reader-view` and `ofdbox-reader-core` also check cleanly for wasm32. The UI
 adapter is `ui/src/engine/wasm-port.ts`; `scripts/build-wasm.ps1` reproduces the artifact.
 
+The port is smoke-tested end to end with `scripts/smoke-wasm.mjs` (Node, this machine, not a
+phone): a 4-page OFD opens in 15.3 ms and its first 512×512 tile renders in 25.2 ms (1 MiB RGBA,
+grid match), an 11-page PDF opens in 10.4 ms with a 19.6 ms first tile, thumbnails and search
+return the expected sizes/counts, and instantiation costs ~24 ms. These are V8-on-desktop
+numbers: treat them as a floor, not the mobile target.
+
 ## 3. Architecture
 
 One UI, two shells, two engine ports, one engine core.
