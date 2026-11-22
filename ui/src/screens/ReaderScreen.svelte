@@ -329,9 +329,7 @@
     zoomTo(reader.zoom * factor);
   }
 
-  // Double tap toggles fit <-> 2x; pinch scales linearly and only commits on release.
-  let lastTap = 0;
-  let gestureHadTwoPointers = false;
+  // Pinch scales linearly and only commits on release.
   const pointers = new Map<number, { x: number; y: number }>();
   let pinchStartDistance = 0;
   let pinchStartZoom = $state(1);
@@ -366,9 +364,7 @@
     }
     if (event.pointerType !== 'touch') return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    if (pointers.size === 1) gestureHadTwoPointers = false;
     if (pointers.size === 2) {
-      gestureHadTwoPointers = true;
       const pair = twoPointers();
       const el = stage;
       if (!pair || !el) return;
@@ -427,25 +423,8 @@
         if (pinchAnchor) applyAnchor(pinchAnchor);
       }
       pinchAnchor = null;
-      lastTap = 0;
       return;
     }
-    if (event.pointerType !== 'touch' || gestureHadTwoPointers) {
-      lastTap = 0;
-      return;
-    }
-    const now = Date.now();
-    if (now - lastTap < 280) {
-      lastTap = 0;
-      reader.fitMode = !reader.fitMode;
-      if (reader.fitMode && doc) {
-        zoomTo(fitWidthZoom(viewport.w, doc.pageSizesMm));
-      } else {
-        zoomTo(reader.zoom * 2);
-      }
-      return;
-    }
-    lastTap = now;
   }
 
   function handleMore(action: MoreAction): void {
