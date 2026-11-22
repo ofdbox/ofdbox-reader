@@ -87,7 +87,17 @@ would keep the RSX UI, but Blitz is experimental, supports a CSS subset, and has
    - non-Rust UI (Tauri HTML, Compose, SwiftUI) goes through a `cdylib` (uniffi or C ABI) rather
      than binding to Rust structs directly.
 
-## Open questions
+## Follow-up decision (2026-11): web + Tauri 2
+
+The open questions below are answered: the browser build is a target after all, and the UI is
+hand-written HTML/TS in a WebView (Tauri 2 on Android/iOS/desktop, a static site in the browser).
+Mobile and PC share one UI with two shells (mobile sheets vs desktop toolbar/sidebar/status bar);
+only the shell differs, the rendering path and the engine port are the same. Mobile ships first and
+the iced PC app stays in service until the web PC build passes its parity checklist. The stack, the
+two engine ports (wasm for the browser, native threads inside Tauri), the tile transport and the
+phase plan are in `mobile-web-stack.md`.
+
+## Open questions (historical)
 
 - Is the browser build still a target after the rewrite (needs the wasm engine binding), or is
   "web" only the desktop build?

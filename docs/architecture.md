@@ -68,8 +68,9 @@ planning and rendering as DOCX.
 | Target | Frontend | Path to pixels |
 | --- | --- | --- |
 | Desktop | `desktop` (iced) | folio wgpu backend renders into textures shared with iced's device (zero-copy); `render-service` previews on the same device |
-| Browser (wasm32) | - | not implemented; `reader-view` keeps its wasm code paths, but no crate consumes them right now |
-| Android / iOS | - | not implemented; planned as a later frontend (see `docs/ui-platform-options.md`) |
+| Browser (wasm32) | - | not implemented; planned as one web UI (mobile + PC shells) over a wasm port of the display core (see `docs/mobile-web-stack.md`) |
+| Desktop (Tauri 2) | - | not implemented; planned as the same web UI over a native engine port, CPU tiles over a custom protocol (see `docs/mobile-web-stack.md`) |
+| Android / iOS | - | not implemented; planned as the same web UI inside Tauri 2 over the native engine port (see `docs/mobile-web-stack.md`) |
 
 ## Layering notes (what is clean, what still leaks)
 
@@ -95,9 +96,16 @@ planning and rendering as DOCX.
 - **Recommended boundary for a non-Rust UI** (Tauri, Compose, SwiftUI): a thin `cdylib`
   (uniffi or C ABI) over `reader-core` + `reader-view`, exposing open/search/outline/attachments
   plus `plan(view)` and `tile(key) -> bytes`; the UI layer then stays replaceable.
+- **Chosen for the web frontends**: the same idea, split in two - a wasm-bindgen port for the
+  browser and a Tauri command/custom-protocol port for the packaged app, both over `reader-view`.
+  The DOM frontend consumes page geometry plus tiles by key instead of `FramePlan` (the browser
+  compositor owns scrolling); see `docs/mobile-web-stack.md`.
 
 ## Change history
 
+- 2026-11: web frontends are planned for **both mobile and PC** as one UI with two shells, over a
+  wasm port (browser) and a native engine port (Tauri 2); iced stays the current PC app until the
+  new build passes parity. See `docs/mobile-web-stack.md`.
 - 2026-11: the Dioxus frontends (`web`, `mobile`, the Dioxus `desktop`) and the shared
   `ofdbox-reader-ui` crate were removed. The iced prototype, formerly `desktop-iced`, was promoted
   to the `desktop` crate and is now the only shipped frontend. Web and mobile are to be
