@@ -60,7 +60,6 @@
       reader.continuous ? undefined : pageIndex
     )
   );
-  const dpi = $derived(layout.pages[0]?.dpi ?? 0);
   const progress = $derived(count > 0 ? (pageIndex + 1) / count : 0);
 
   // ---------------------------------------------------------------- tile cache
@@ -132,14 +131,28 @@
   function tileCanvas(canvas: HTMLCanvasElement, slot: TileSlot) {
     const id = keyId(slot.key);
     canvases.set(id, canvas);
-    const bitmap = bitmaps.get(id);
+    const bitmap = findBitmap(slot.key);
     if (bitmap) drawTile(canvas, bitmap);
-    else requestTile(slot.key);
+    // Always ask for the exact DPI: the fallback above is a scaled copy of a neighbouring
+    // bucket, replaced as soon as the sharp tile lands.
+    if (!bitmaps.has(id)) requestTile(slot.key);
     return {
       destroy() {
         canvases.delete(id);
       }
     };
+  }
+
+  /** Exact bitmap, or the same page/tile from another DPI bucket (shown scaled). */
+  function findBitmap(key: TileKey): ImageBitmap | undefined {
+    const exact = bitmaps.get(keyId(key));
+    if (exact) return exact;
+    const prefix = `${key.page}/`;
+    const suffix = `/${key.col}/${key.row}`;
+    for (const [id, bitmap] of bitmaps) {
+      if (id.startsWith(prefix) && id.endsWith(suffix)) return bitmap;
+    }
+    return undefined;
   }
 
   // ------------------------------------------------------------------- layout
@@ -183,14 +196,17 @@
     });
   }
 
-  let lastDpi = 0;
+  let lastDoc: unknown = null;
 
   $effect(() => {
     void layout;
     void viewport.w;
     void viewport.h;
-    if (lastDpi !== dpi) {
-      lastDpi = dpi;
+    // A new document invalidates every cached tile; a zoom only changes the DPI bucket, and
+    // the old buckets stay cached so the canvases can show a scaled copy until the sharp
+    // tiles arrive (no blank page while a pinch settles).
+    if (lastDoc !== reader.doc) {
+      lastDoc = reader.doc;
       dropBitmaps();
     }
     syncTiles();
@@ -273,10 +289,79 @@
     anchorAfterZoom();
   }
 
-  // Double tap toggles fit <-> 2x.
+  // Double tap toggles fit <-> 2x; pinch scales linearly and only commits on release.
   let lastTap = 0;
-  function onStagePointerUp(event: PointerEvent): void {
+  let gestureHadTwoPointers = false;
+  const pointers = new Map<number, { x: number; y: number }>();
+  let pinchStartDistance = 0;
+  let pinchStartZoom = $state(1);
+  let pinchFocus = $state({ x: 0, y: 0 });
+  let pinching = $state(false);
+  let previewScale = $state(1);
+
+  function distance(a: { x: number; y: number }, b: { x: number; y: number }): number {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  function twoPointers(): [{ x: number; y: number }, { x: number; y: number }] | null {
+    const values = [...pointers.values()];
+    return values.length >= 2 ? [values[0], values[1]] : null;
+  }
+
+  function onStagePointerDown(event: PointerEvent): void {
     if (event.pointerType !== 'touch') return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (pointers.size === 1) gestureHadTwoPointers = false;
+    if (pointers.size === 2) {
+      gestureHadTwoPointers = true;
+      const pair = twoPointers();
+      const el = stage;
+      if (!pair || !el) return;
+      pinchStartDistance = Math.max(1, distance(pair[0], pair[1]));
+      pinchStartZoom = reader.zoom;
+      const midX = (pair[0].x + pair[1].x) / 2;
+      const midY = (pair[0].y + pair[1].y) / 2;
+      const rect = el.getBoundingClientRect();
+      pinchFocus = {
+        x: (el.scrollLeft + midX - rect.left) / reader.zoom,
+        y: (el.scrollTop + midY - rect.top) / reader.zoom
+      };
+      pinching = true;
+      previewScale = 1;
+    }
+  }
+
+  function onStagePointerMove(event: PointerEvent): void {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (!pinching) return;
+    const pair = twoPointers();
+    if (!pair) return;
+    const scale = distance(pair[0], pair[1]) / pinchStartDistance;
+    previewScale = Math.min(8, Math.max(0.1, scale));
+    // The transform is applied to the content layer: no re-layout, no tile work, so the
+    // gesture tracks the fingers instead of stalling on a re-render.
+    if (event.cancelable) event.preventDefault();
+  }
+
+  function endPointer(event: PointerEvent): void {
+    pointers.delete(event.pointerId);
+    if (pinching && pointers.size < 2) {
+      const ratio = previewScale;
+      pinching = false;
+      previewScale = 1;
+      if (Math.abs(ratio - 1) > 0.02) {
+        reader.fitMode = false;
+        reader.zoom = clampZoom(pinchStartZoom * ratio);
+        commitPinchScroll(ratio);
+      }
+      lastTap = 0;
+      return;
+    }
+    if (event.pointerType !== 'touch' || gestureHadTwoPointers) {
+      lastTap = 0;
+      return;
+    }
     const now = Date.now();
     if (now - lastTap < 280) {
       lastTap = 0;
@@ -290,6 +375,22 @@
       return;
     }
     lastTap = now;
+  }
+
+  /** Keep the pinched point under the fingers after the zoom commits. */
+  function commitPinchScroll(ratio: number): void {
+    requestAnimationFrame(() => {
+      const el = stage;
+      if (!el) return;
+      const focusX = pinchFocus.x * reader.zoom;
+      const focusY = pinchFocus.y * reader.zoom;
+      const midX = viewport.w / 2;
+      const midY = viewport.h / 2;
+      el.scrollLeft = Math.max(0, focusX - midX);
+      el.scrollTop = Math.max(0, focusY - midY);
+      void ratio;
+      scheduleSync();
+    });
   }
 
   function handleMore(action: MoreAction): void {
@@ -327,6 +428,19 @@
     app.sheet = null;
     void port.close();
   }
+
+  /** Keep the platform from page-zooming under a two-finger gesture. */
+  function blockNativePinch(node: HTMLElement) {
+    const handler = (event: TouchEvent) => {
+      if (event.touches.length > 1) event.preventDefault();
+    };
+    node.addEventListener('touchmove', handler, { passive: false });
+    return {
+      destroy() {
+        node.removeEventListener('touchmove', handler);
+      }
+    };
+  }
 </script>
 
 <TopBar
@@ -340,10 +454,21 @@
 <main
   class="stage"
   bind:this={stage}
+  use:blockNativePinch
   onscroll={handleScroll}
-  onpointerup={onStagePointerUp}
+  onpointerdown={onStagePointerDown}
+  onpointermove={onStagePointerMove}
+  onpointerup={endPointer}
+  onpointercancel={endPointer}
 >
-  <div class="content" style="width:{layout.totalWidth}px;height:{layout.totalHeight}px">
+  <div
+    class="content"
+    style="width:{layout.totalWidth}px;height:{layout.totalHeight}px;transform:{pinching
+      ? `scale(${previewScale})`
+      : 'none'};transform-origin:{pinching
+      ? `${pinchFocus.x * pinchStartZoom}px ${pinchFocus.y * pinchStartZoom}px`
+      : '0 0'}"
+  >
     {#each mounted as page (page.page)}
       <div
         class="page"
