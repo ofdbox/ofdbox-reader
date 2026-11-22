@@ -226,6 +226,26 @@ Freeze rule: iced stays the default PC app until the checklist passes. After tha
 build is the default, iced receives bugfixes only, and removing it is a separate decision (it is
 still the only zero-copy GPU consumer and the reference implementation of `DisplayState::plan()`).
 
+### 3.6 PDF backend strategy
+
+`ofdbox-folio` is a separate repository that is under active compatibility work: this project
+treats it as read-only and does not patch it for the web frontends.
+
+- **Both ports enable folio's `hayro-syntax` feature.** It is a lazy PDF source: on a 131 MB,
+  1658-page document it opens in ~7 ms with ~8.5 MB resident instead of lopdf's ~413 MB peak
+  (`ofdbox-folio/docs/hayro-migration.md`), which decides whether large PDFs are usable on a phone
+  and on the web at all.
+- **Native (Tauri)**: open by path so the source can mmap the file (`Document::open_path`,
+  `OFDBOX_PDF_BACKEND=hayro`). SAF/content URIs cannot be mapped, so copy them into the app cache
+  and pass a real path.
+- **Web (wasm32)**: open from bytes. `memmap2` ships a stub for non-unix/windows targets and
+  `Document::open_path` is already `cfg(not(target_arch = "wasm32"))`, so `hayro-syntax` builds for
+  wasm32 as-is and the wasm port never reaches the mmap path. Verified with
+  `cargo check -p ofdbox-folio-pdf --target wasm32-unknown-unknown --features hayro-syntax`.
+- **Optional upstream cleanup** (folio maintainers' call, not a reader change): split the mmap
+  dependency out of `hayro-syntax` into a native-only `hayro-mmap` feature so the wasm bundle does
+  not carry an unused dependency. Nothing in this plan depends on that split.
+
 ## 4. UI design and rendering details
 
 The rendering rules below are shell-independent; the mobile/desktop chrome is §3.4.
