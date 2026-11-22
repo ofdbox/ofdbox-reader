@@ -19,6 +19,51 @@
 
   let outline = $state<OutlineItem[]>([]);
 
+  // Thumbnails are mounted lazily: a 1658-page document would otherwise create one canvas and
+  // one synchronous wasm render per page when the sheet opens, which freezes the UI.
+  let body = $state<HTMLDivElement | null>(null);
+  let visiblePages = $state<number[]>([]);
+  const watched = new Map<number, HTMLElement>();
+  let observer: IntersectionObserver | null = null;
+
+  const visible = $derived(new Set(visiblePages));
+
+  $effect(() => {
+    const root = body;
+    if (!root || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const next = new Set(visiblePages);
+        for (const entry of entries) {
+          const page = Number((entry.target as HTMLElement).dataset.page ?? '-1');
+          if (page < 0) continue;
+          if (entry.isIntersecting) next.add(page);
+          else next.delete(page);
+        }
+        visiblePages = [...next].sort((a, b) => a - b);
+      },
+      { root, rootMargin: '240px 0px' }
+    );
+    observer = io;
+    for (const node of watched.values()) io.observe(node);
+    return () => {
+      io.disconnect();
+      observer = null;
+    };
+  });
+
+  function lazyPage(node: HTMLElement, page: number) {
+    node.dataset.page = String(page);
+    watched.set(page, node);
+    observer?.observe(node);
+    return {
+      destroy() {
+        watched.delete(page);
+        observer?.unobserve(node);
+      }
+    };
+  }
+
   $effect(() => {
     let alive = true;
     port
@@ -55,13 +100,22 @@
   <span class="count">{doc ? strings.pages(doc.pageCount) : ''}</span>
 </div>
 
-<div class="body">
+<div class="body" bind:this={body}>
   {#if app.browseTab === 'thumbs'}
     <div class="grid">
       {#each pages as page (page)}
-        <button class="cell" onclick={() => onPick(page)} aria-label={`第 ${page + 1} 页`}>
+        <button
+          class="cell"
+          use:lazyPage={page}
+          onclick={() => onPick(page)}
+          aria-label={`第 ${page + 1} 页`}
+        >
           <span class="frame" class:current={page === current}>
-            <Thumb {port} {page} width={92} height={130} />
+            {#if visible.has(page)}
+              <Thumb {port} {page} width={92} height={130} />
+            {:else}
+              <span class="placeholder">{page + 1}</span>
+            {/if}
           </span>
           <span class="cap" class:current={page === current}>第 {page + 1} 页</span>
         </button>
@@ -158,6 +212,9 @@
     flex-direction: column;
     align-items: center;
     gap: 6px;
+    /* Let the browser skip layout/paint for rows that are far off-screen. */
+    content-visibility: auto;
+    contain-intrinsic-size: 104px 168px;
   }
 
   .frame {
@@ -175,6 +232,12 @@
   .frame.current {
     border: 2px solid var(--brand);
     box-shadow: 0 0 0 2px var(--brand-soft);
+  }
+
+  .placeholder {
+    font-family: 'Inter', var(--font-ui);
+    font-size: 11px;
+    color: var(--muted-2);
   }
 
   .cap {

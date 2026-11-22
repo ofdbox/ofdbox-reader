@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { enqueueThumbnail } from '../lib/thumbnail-queue';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -19,8 +20,9 @@
     el.width = Math.round(width * dpr);
     el.height = Math.round(height * dpr);
     let cancelled = false;
-    port
-      .thumbnail({ page, widthPx: el.width })
+    // One render at a time: the engine is synchronous, so a whole screen of thumbnails
+    // would otherwise block the main thread for hundreds of milliseconds.
+    enqueueThumbnail(() => port.thumbnail({ page, widthPx: el.width }))
       .then((bmp) => {
         if (cancelled) {
           bmp.close();
