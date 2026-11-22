@@ -567,6 +567,10 @@ No C/C++ dependency is needed on the engine side: the render path is pure Rust
 (`vello_cpu`, `skrifa`, `ttf-parser`, `png`, `jpeg-decoder`, `tiff`, `justbig2`), so Android/iOS
 cross-compilation does not pull in NDK C builds.
 
+On this Windows box the DSH file sandbox confines executables that live *inside* the workspace, so
+Node/npm installed under the workspace cannot write `node_modules` there; install Node outside it
+(used here: `%LOCALAPPDATA%\Programs\node-v22`).
+
 ## 9. Performance budget and measurement gates
 
 Baselines from the existing docs: CPU tile 4-8 ms warm on desktop, 13-15 ms per tile in wasm
