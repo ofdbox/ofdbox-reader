@@ -5,6 +5,7 @@
   import { app, addRecent, clearRecents, loadBookmarks, reader, recents, showToast } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
   import { formatOpenedAt, folderOf } from '../lib/format';
+  import { ensureCjkFonts, needsCjkFonts } from '../lib/fonts';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -27,6 +28,13 @@
     if (!file) return;
     busy = true;
     try {
+      if (needsCjkFonts(file.name)) {
+        try {
+          await ensureCjkFonts(port);
+        } catch {
+          showToast('字体加载失败，排版可能不完整');
+        }
+      }
       const bytes = await file.arrayBuffer();
       const info = await port.open({ name: file.name, bytes });
       reader.doc = info;

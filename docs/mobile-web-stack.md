@@ -465,11 +465,9 @@ thumbnails / whole-page previews may use `<img>` freely since they are few, smal
 
 ## 5. Fonts
 
-The three CJK fonts used by the old web build are recoverable from git history:
-
-```powershell
-git -C ofdbox-reader checkout 2a11fe7^ -- web/public/fonts
-```
+The three CJK fonts that the removed web build shipped were deleted with it in `2a11fe7`; they are
+Google Noto GB2312 subsets under SIL OFL 1.1 and have been restored into `ui/public/fonts/` from
+that commit (`git restore --source=2a11fe7^ -- web/public/fonts`).
 
 | File | Size |
 | --- | ---: |
@@ -478,9 +476,13 @@ git -C ofdbox-reader checkout 2a11fe7^ -- web/public/fonts
 | `ofdbox-song-gb2312.ttf` | 2.92 MB |
 
 - Web: served as static assets, fetched on demand (never inside the wasm bundle), cached by the
-  HTTP cache (an optional Service Worker can precache them later).
+  HTTP cache (an optional Service Worker can precache them later). `ui/src/lib/fonts.ts` loads them
+  once per page when the opened file is DOCX or Markdown and registers them through
+  `ReaderPort::setFonts`; the wasm `Engine` applies them on the next `open` (bundle-free: 5.04 MB
+  wasm stays 5.04 MB with fonts present).
 - Android: shipped in `assets/fonts` of the Tauri project, read from disk on demand
-  (`ReaderSession::set_local_fonts_shared`).
+  (`ReaderSession::set_local_fonts_shared`); native hosts prefer folio's `default_font_dirs()`
+  system faces before falling back to the bundled subsets.
 - Fonts are only needed for DOCX/Markdown layout and for OFD/PDF pages whose fonts are neither
   embedded nor available; `has_missing_fonts` drives a single prompt instead of silent fallback.
 - Follow-up (not v1): subset per document, or map to Android system CJK fonts

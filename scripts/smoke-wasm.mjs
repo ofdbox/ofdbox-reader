@@ -23,6 +23,17 @@ await init({ module_or_path: wasm });
 const t1 = performance.now();
 
 const engine = new Engine(32);
+
+// Local faces: DOCX/Markdown layout needs them, and OFD/PDF pages without embedded fonts too.
+const fontDir = new URL('../ui/public/fonts/', import.meta.url);
+const fontNames = ['ofdbox-hei-gb2312.ttf', 'ofdbox-kai-gb2312.ttf', 'ofdbox-song-gb2312.ttf'];
+const fonts = fontNames.map((name) => ({
+  name,
+  bytes: new Uint8Array(readFileSync(new URL(name, fontDir)))
+}));
+engine.setFonts(fonts);
+const t1b = performance.now();
+
 const info = engine.open(basename(path), new Uint8Array(bytes));
 const t2 = performance.now();
 

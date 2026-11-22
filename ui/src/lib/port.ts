@@ -62,6 +62,14 @@ export interface ThumbnailInput {
   widthPx: number;
 }
 
+/** A local font program the engine can use for pages that do not embed their faces. */
+export interface FontFaceInput {
+  /** File name the document refers to (also used as the family hint). */
+  name: string;
+  /** Font program bytes (TTF/OTF/TTC). */
+  bytes: ArrayBuffer;
+}
+
 /**
  * Engine port. Every method that touches the document resolves asynchronously so
  * the native (IPC) and worker (wasm) implementations behave the same.
@@ -74,6 +82,11 @@ export interface ReaderPort {
   thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;
   search(query: string): Promise<SearchHit[]>;
   outline(): Promise<OutlineItem[]>;
+  /**
+   * Register local font faces; applied to the next `open` because DOCX/Markdown layout
+   * happens at open time. Implementations without local fonts omit it.
+   */
+  setFonts?(fonts: FontFaceInput[]): Promise<void>;
   /** Release the document; later calls are no-ops until the next `open`. */
   close(): Promise<void>;
 }

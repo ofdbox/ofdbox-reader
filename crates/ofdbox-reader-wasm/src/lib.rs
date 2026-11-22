@@ -17,6 +17,7 @@
 
 use js_sys::{Array, Object, Reflect, Uint8Array};
 use ofdbox_reader_view::TileSource;
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
 /// Default tile cache budget in MiB.
@@ -33,6 +34,10 @@ pub fn start() {
 pub struct Engine {
     source: TileSource,
     budget_bytes: usize,
+    /// Local fonts injected from JavaScript; applied on the next `open`.
+    fonts: Vec<(String, Arc<[u8]>)>,
+    /// Face used when a document names a font that is not embedded and not provided.
+    fallback: Option<Arc<[u8]>>,
 }
 
 #[wasm_bindgen]
@@ -49,13 +54,76 @@ impl Engine {
         Engine {
             source: TileSource::new(budget_bytes),
             budget_bytes,
+            fonts: Vec::new(),
+            fallback: None,
         }
+    }
+
+    /// Provide local font faces before opening a document.
+    ///
+    /// `fonts` is an array of `{ name, bytes }`: `name` is the family/file name the document
+    /// refers to, `bytes` a `Uint8Array` of the font program (TTF/OTF/TTC). The face whose name
+    /// contains "song" (or the first one) is used as the fallback for unresolved families.
+    #[wasm_bindgen(js_name = setFonts)]
+    pub fn set_fonts(&mut self, fonts: JsValue) -> Result<(), JsValue> {
+        let array = Array::from(&fonts);
+        let mut collected: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(array.length() as usize);
+        for index in 0..array.length() {
+            let entry = array.get(index);
+            let name = Reflect::get(&entry, &JsValue::from_str("name"))
+                .ok()
+                .and_then(|value| value.as_string())
+                .ok_or_else(|| js_error("font entry is missing 'name'"))?;
+            let bytes = Reflect::get(&entry, &JsValue::from_str("bytes"))
+                .ok()
+                .and_then(|value| value.dyn_into::<Uint8Array>().ok())
+                .ok_or_else(|| js_error("font entry is missing 'bytes'"))?;
+            collected.push((name, Arc::from(bytes.to_vec())));
+        }
+        self.fallback = collected
+            .iter()
+            .find(|(name, _)| name.to_ascii_lowercase().contains("song"))
+            .map(|(_, bytes)| Arc::clone(bytes))
+            .or_else(|| collected.first().map(|(_, bytes)| Arc::clone(bytes)));
+        self.fonts = collected;
+        Ok(())
     }
 
     /// Open a document from bytes; returns the `DocInfo` object.
     #[wasm_bindgen]
     pub fn open(&mut self, name: String, bytes: &[u8]) -> Result<JsValue, JsValue> {
-        let count = self.source.open_bytes(bytes.to_vec()).map_err(|error| js_error(error))?;
+        let count = if is_markdown(&name) {
+            let hints = ofdbox_reader_view::OpenHints {
+                format: Some(ofdbox_reader_view::SourceFormat::Markdown),
+                base_dir: None,
+            };
+            if self.fonts.is_empty() {
+                self.source
+                    .open_bytes_with_hints(bytes.to_vec(), hints)
+                    .map_err(|error| js_error(error))?
+            } else {
+                self.source
+                    .open_bytes_with_hints_and_fonts(
+                        bytes.to_vec(),
+                        hints,
+                        self.fonts.clone(),
+                        self.fallback.clone(),
+                    )
+                    .map_err(|error| js_error(error))?
+            }
+        } else if self.fonts.is_empty() {
+            self.source
+                .open_bytes(bytes.to_vec())
+                .map_err(|error| js_error(error))?
+        } else {
+            self.source
+                .open_bytes_with_fonts(
+                    bytes.to_vec(),
+                    self.fonts.clone(),
+                    self.fallback.clone(),
+                )
+                .map_err(|error| js_error(error))?
+        };
         let info = Object::new();
         set(&info, "name", JsValue::from_str(&name));
         set(&info, "pageCount", JsValue::from_f64(count as f64));
@@ -204,6 +272,11 @@ impl Engine {
     pub fn close(&mut self) {
         self.source = TileSource::new(self.budget_bytes);
     }
+}
+
+fn is_markdown(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
 fn bitmap_object(width: u32, height: u32, data: &[u8]) -> JsValue {

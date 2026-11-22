@@ -140,6 +140,25 @@ impl TileSource {
         Ok(count)
     }
 
+    /// Open a document with explicit format hints and injected fonts.
+    ///
+    /// Markdown has no content signature, so a host without a filesystem passes the format
+    /// here together with the local faces its layout needs.
+    pub fn open_bytes_with_hints_and_fonts(
+        &mut self,
+        bytes: Vec<u8>,
+        hints: ofdbox_reader_core::OpenHints,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<usize, TileSourceError> {
+        let count = self
+            .core
+            .open_bytes_with_hints_and_fonts(bytes, None, hints, fonts, fallback)?;
+        self.cache.clear();
+        self.recent_pages.clear();
+        Ok(count)
+    }
+
     /// Current cache.
     pub fn cache(&self) -> &TileCache {
         &self.cache

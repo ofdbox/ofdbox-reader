@@ -1,0 +1,45 @@
+/**
+ * Lazy CJK font loading.
+ *
+ * Only documents that need local faces (DOCX, Markdown, and OFD/PDF without embedded fonts)
+ * pay for the ~8.4 MB of GB2312 subsets; the files live in `ui/public/fonts/` and are fetched
+ * on first use, never bundled into the wasm or the JS entry.
+ */
+
+import type { ReaderPort } from './port';
+
+/** Faces shipped with the app (Google Noto GB2312 subsets, SIL OFL 1.1, see fonts/OFL.txt). */
+const FACES: { name: string; file: string }[] = [
+  { name: 'ofdbox-hei-gb2312.ttf', file: 'fonts/ofdbox-hei-gb2312.ttf' },
+  { name: 'ofdbox-kai-gb2312.ttf', file: 'fonts/ofdbox-kai-gb2312.ttf' },
+  { name: 'ofdbox-song-gb2312.ttf', file: 'fonts/ofdbox-song-gb2312.ttf' }
+];
+
+let loading: Promise<void> | null = null;
+
+/** Whether opening this file can need local faces. */
+export function needsCjkFonts(fileName: string): boolean {
+  return /\.(docx|md|markdown)$/i.test(fileName);
+}
+
+/** Load and register the bundled faces once per page/worker. */
+export function ensureCjkFonts(port: ReaderPort): Promise<void> {
+  const install = port.setFonts;
+  if (!install) return Promise.resolve();
+  if (loading) return loading;
+  loading = (async () => {
+    const base = import.meta.env.BASE_URL || './';
+    const fonts = await Promise.all(
+      FACES.map(async (face) => {
+        const response = await fetch(`${base}${face.file}`);
+        if (!response.ok) throw new Error(`font ${face.file}: HTTP ${response.status}`);
+        return { name: face.name, bytes: await response.arrayBuffer() };
+      })
+    );
+    await install.call(port, fonts);
+  })().catch((error: unknown) => {
+    loading = null;
+    throw error;
+  });
+  return loading;
+}

@@ -137,6 +137,24 @@ impl ViewCore {
         self.finish_open(count)
     }
 
+    /// Open a document with explicit format hints and injected fonts.
+    ///
+    /// Hosts without a filesystem (the wasm port) cannot infer Markdown from content, so the
+    /// format travels with the bytes; DOCX/Markdown layout still needs the local faces.
+    pub fn open_bytes_with_hints_and_fonts(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<usize, ViewError> {
+        let count = self
+            .session
+            .open_bytes_with_hints_and_fonts(bytes, password, hints, fonts, fallback)?;
+        self.finish_open(count)
+    }
+
     fn finish_open(&mut self, count: usize) -> Result<usize, ViewError> {
         self.session.set_compact_level(self.compact_level);
         let page_sizes = self.session.page_sizes()?;

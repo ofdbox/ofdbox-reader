@@ -442,6 +442,27 @@ impl ReaderDocument {
         Self::open_bytes_with_hints_and_cache(bytes, password, hints, ReaderCacheOptions::default())
     }
 
+    /// Open a document with both format hints and injected local fonts.
+    ///
+    /// Needed by hosts without a filesystem (the wasm port): Markdown has no content
+    /// signature, so the format has to be passed explicitly, and DOCX/Markdown layout needs
+    /// the fonts at open time.
+    pub fn open_bytes_with_hints_and_fonts(
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<Self, ReaderError> {
+        Self::open_with_fonts_and_hints(
+            bytes,
+            password,
+            Some((fonts, fallback)),
+            hints,
+            ReaderCacheOptions::default(),
+        )
+    }
+
     /// Open a document with explicit decoded-resource budgets.
     pub fn open_bytes_with_hints_and_cache(
         bytes: Vec<u8>,
@@ -957,6 +978,25 @@ impl ReaderSession {
         fallback: Option<Arc<[u8]>>,
     ) -> Result<usize, ReaderError> {
         let mut document = ReaderDocument::open_bytes_with_fonts(bytes, password, fonts, fallback)?;
+        let count = document.page_count();
+        document.set_font_policy(self.font_policy.clone());
+        document.set_compact_level(self.compact_level);
+        self.document = Some(document);
+        self.current = 0;
+        Ok(count)
+    }
+
+    /// Open a document with format hints and injected fonts.
+    pub fn open_bytes_with_hints_and_fonts(
+        &mut self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+        hints: OpenHints,
+        fonts: Vec<(String, Arc<[u8]>)>,
+        fallback: Option<Arc<[u8]>>,
+    ) -> Result<usize, ReaderError> {
+        let mut document =
+            ReaderDocument::open_bytes_with_hints_and_fonts(bytes, password, hints, fonts, fallback)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
         document.set_compact_level(self.compact_level);

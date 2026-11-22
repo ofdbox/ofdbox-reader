@@ -7,7 +7,7 @@
  */
 
 import { PortError } from '../lib/port';
-import type { DocInfo, OutlineItem, ReaderPort, SearchHit, TileKey } from '../lib/port';
+import type { DocInfo, FontFaceInput, OutlineItem, ReaderPort, SearchHit, TileKey } from '../lib/port';
 
 interface BitmapPayload {
   width: number;
@@ -42,6 +42,7 @@ interface WasmEngine {
   renderPage(page: number, dpi: number): BitmapPayload;
   outline(): RawOutline[];
   search(query: string): RawHit[];
+  setFonts(fonts: { name: string; bytes: Uint8Array }[]): void;
   stats(): unknown;
   close(): void;
 }
@@ -121,6 +122,12 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
         snippet: '',
         rectsMm: hit.rects
       }));
+    },
+
+    async setFonts(fonts: FontFaceInput[]) {
+      engine.setFonts(
+        fonts.map((font) => ({ name: font.name, bytes: new Uint8Array(font.bytes) }))
+      );
     },
 
     async outline() {
