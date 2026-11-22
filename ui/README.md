@@ -15,9 +15,18 @@ npm run build      # ui/dist
 npm run check      # svelte-check + tsc
 ```
 
-`npm run dev` works today with the **mock engine**: pages are drawn by Canvas 2D, so the
-reader UI (tile mounting, zoom, page turns, sheets) can be reviewed before the wasm port
-exists.
+`?engine=wasm` boots the real engine instead of the mock (build it first with
+`pwsh scripts/build-wasm.ps1`, which needs the wasm32 target and `wasm-bindgen`):
+
+```powershell
+npm run build
+npm run preview -- --port 4173
+# http://127.0.0.1:4173/?engine=wasm
+```
+
+Without the query parameter the app runs on the **mock engine**: pages are drawn by Canvas 2D,
+so the reader UI (tile mounting, zoom, page turns, sheets) can be reviewed before the wasm
+artifact exists.
 
 ## Layout
 

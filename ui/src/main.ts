@@ -1,8 +1,13 @@
 import './app.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
+import { createPort } from './lib/engine-select';
 
 const target = document.getElementById('app');
 if (!target) throw new Error('#app is missing');
 
-export default mount(App, { target });
+// The engine is created before mounting so screens receive a ready port; `?engine=wasm`
+// loads the wasm chunk on demand, the default keeps the mock.
+const port = await createPort();
+
+export default mount(App, { target, props: { port } });
