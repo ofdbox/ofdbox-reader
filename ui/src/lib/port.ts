@@ -1,0 +1,90 @@
+/**
+ * The contract between the UI and either engine port.
+ *
+ * Two implementations exist by design: the wasm port (browser, phase 1) and the
+ * native Tauri port (phase 3). This module is the only place the UI learns how a
+ * document is opened and how a tile is fetched.
+ */
+
+import type { PageSize } from './geometry';
+
+/** Rendering tile identity; must stay in sync with `TileKey` in Rust. */
+export interface TileKey {
+  page: number;
+  dpi: number;
+  col: number;
+  row: number;
+}
+
+/** A tile request with the CSS rectangle it occupies inside its page box. */
+export interface TileSlot {
+  key: TileKey;
+  /** CSS px inside the page box. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface OutlineItem {
+  title: string;
+  page: number;
+  depth: number;
+}
+
+export interface SearchHit {
+  page: number;
+  snippet: string;
+  /** Number of matches on that page. */
+  count: number;
+  /** Highlight rectangles in page millimetres: [x, y, w, h]. */
+  rectsMm: [number, number, number, number][];
+}
+
+export interface DocInfo {
+  name: string;
+  pageCount: number;
+  pageSizesMm: PageSize[];
+  outline: OutlineItem[];
+  hasMissingFonts: boolean;
+  encrypted: boolean;
+}
+
+export interface OpenInput {
+  name: string;
+  bytes: ArrayBuffer;
+  password?: string;
+}
+
+export interface ThumbnailInput {
+  page: number;
+  /** Target width in CSS px; the port picks the DPI. */
+  widthPx: number;
+}
+
+/**
+ * Engine port. Every method that touches the document resolves asynchronously so
+ * the native (IPC) and worker (wasm) implementations behave the same.
+ */
+export interface ReaderPort {
+  readonly kind: 'wasm' | 'native' | 'mock';
+  open(input: OpenInput): Promise<DocInfo>;
+  /** Render one tile; the returned bitmap is owned by the caller. */
+  tile(key: TileKey): Promise<ImageBitmap>;
+  thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;
+  search(query: string): Promise<SearchHit[]>;
+  outline(): Promise<OutlineItem[]>;
+  /** Release the document; later calls are no-ops until the next `open`. */
+  close(): Promise<void>;
+}
+
+/** Errors surfaced to the UI as text. */
+export class PortError extends Error {
+  constructor(
+    message: string,
+    readonly code: 'password' | 'format' | 'engine' | 'unsupported'
+  ) {
+    super(message);
+    this.name = 'PortError';
+  }
+}

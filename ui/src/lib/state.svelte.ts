@@ -1,0 +1,152 @@
+/**
+ * App-level UI state. Svelte 5 runes in a `.svelte.ts` module: every component
+ * imports the same proxies, so there is no store boilerplate.
+ */
+
+import type { DocInfo, SearchHit } from './port';
+
+const RECENTS_KEY = 'ofdbox.reader.recents.v1';
+const THEME_KEY = 'ofdbox.reader.theme.v1';
+const BOOKMARKS_KEY = 'ofdbox.reader.bookmarks.v1';
+
+export type Screen = 'home' | 'reader';
+export type SheetKind = null | 'browse' | 'more' | 'search' | 'settings';
+export type BrowseTab = 'thumbs' | 'outline' | 'bookmarks';
+
+export interface RecentEntry {
+  /** Display name (file name). */
+  name: string;
+  /** Folder shown under the name. */
+  dir: string;
+  /** Full path (or the picked file name in the browser build). */
+  path: string;
+  /** Bytes, when known. */
+  size: number;
+  /** Epoch milliseconds. */
+  openedAt: number;
+}
+
+/** Seed list matching the design's home screen. */
+const SEED: RecentEntry[] = [
+  { name: '2026年度工作报告.ofd', dir: 'D:\\Documents\\OFD', path: 'D:\\Documents\\OFD\\2026年度工作报告.ofd', size: 4_300_000, openedAt: Date.now() - 5 * 60_000 },
+  { name: '电子签章技术规范.pdf', dir: 'D:\\标准\\GM-T 0031', path: 'D:\\标准\\GM-T 0031\\电子签章技术规范.pdf', size: 8_100_000, openedAt: Date.now() - 86_400_000 },
+  { name: '项目验收材料.docx', dir: 'D:\\项目\\2026', path: 'D:\\项目\\2026\\项目验收材料.docx', size: 1_200_000, openedAt: Date.now() - 25 * 86_400_000 },
+  { name: 'README.md', dir: 'D:\\OFDBox-Workspace', path: 'D:\\OFDBox-Workspace\\README.md', size: 18_000, openedAt: Date.now() - 32 * 86_400_000 }
+];
+
+function loadRecents(): RecentEntry[] {
+  try {
+    const raw = localStorage.getItem(RECENTS_KEY);
+    if (!raw) return SEED;
+    const parsed = JSON.parse(raw) as RecentEntry[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : SEED;
+  } catch {
+    return SEED;
+  }
+}
+
+function persistRecents(items: RecentEntry[]): void {
+  try {
+    localStorage.setItem(RECENTS_KEY, JSON.stringify(items.slice(0, 20)));
+  } catch {
+    // Storage can be unavailable (private mode, native asset protocol); the UI keeps working.
+  }
+}
+
+function loadTheme(): 'light' | 'dark' {
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === 'dark' || stored === 'light') return stored;
+  } catch {
+    // ignore
+  }
+  return 'light';
+}
+
+export const app = $state({
+  screen: 'home' as Screen,
+  sheet: null as SheetKind,
+  browseTab: 'thumbs' as BrowseTab,
+  theme: loadTheme(),
+  toast: '' as string
+});
+
+export const reader = $state({
+  doc: null as DocInfo | null,
+  page: 0,
+  zoom: 1,
+  fitMode: true,
+  query: '',
+  hits: [] as SearchHit[],
+  searching: false,
+  bookmarks: [] as number[]
+});
+
+export const recents = $state({ items: loadRecents() });
+
+export function applyTheme(): void {
+  document.documentElement.dataset.theme = app.theme;
+}
+
+export function setTheme(theme: 'light' | 'dark'): void {
+  app.theme = theme;
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // ignore
+  }
+  applyTheme();
+}
+
+export function toggleTheme(): void {
+  setTheme(app.theme === 'dark' ? 'light' : 'dark');
+}
+
+export function addRecent(entry: Omit<RecentEntry, 'openedAt'>): void {
+  const next = [{ ...entry, openedAt: Date.now() }, ...recents.items.filter((item) => item.path !== entry.path)];
+  recents.items = next;
+  persistRecents(next);
+}
+
+export function clearRecents(): void {
+  recents.items = [];
+  persistRecents([]);
+}
+
+export function isBookmarked(page: number): boolean {
+  return reader.bookmarks.includes(page);
+}
+
+export function toggleBookmark(page: number): void {
+  reader.bookmarks = isBookmarked(page)
+    ? reader.bookmarks.filter((item) => item !== page)
+    : [...reader.bookmarks, page].sort((a, b) => a - b);
+  if (!reader.doc) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(BOOKMARKS_KEY) ?? '{}') as Record<string, number[]>;
+    all[reader.doc.name] = reader.bookmarks;
+    localStorage.setItem(BOOKMARKS_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
+
+export function loadBookmarks(): void {
+  if (!reader.doc) return;
+  try {
+    const all = JSON.parse(localStorage.getItem(BOOKMARKS_KEY) ?? '{}') as Record<string, number[]>;
+    reader.bookmarks = all[reader.doc.name] ?? [];
+  } catch {
+    reader.bookmarks = [];
+  }
+}
+
+let toastTimer: number | undefined;
+
+export function showToast(message: string): void {
+  app.toast = message;
+  if (toastTimer !== undefined) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    app.toast = '';
+  }, 2200);
+}

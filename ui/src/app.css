@@ -1,0 +1,187 @@
+/* Design tokens transcribed from the OpenPencil mobile page (n789).
+   Keep them in sync with docs/mobile-design-spec.md. */
+:root {
+  color-scheme: light;
+
+  --brand: #3b5bdb;
+  --brand-soft: #eef1fc;
+  --brand-soft-2: #dde3fa;
+  --brand-border: #c6d0f5;
+
+  --ink: #14171c;
+  --ink-strong: #17191d;
+  --ink-70: #3a4049;
+  --muted: #5a6372;
+  --muted-2: #8b94a3;
+
+  --bg: #ffffff;
+  --stage: #eceef2;
+  --surface-2: #f7f8fa;
+  --hairline: #edeff3;
+  --border: #e4e7ed;
+  --border-2: #d5dae3;
+  --track: #e1e5ec;
+  --track-2: #e4e7ed;
+  --scrim: rgba(11, 18, 32, 0.35);
+
+  --shadow-sheet: 0 -8px 32px rgba(11, 18, 32, 0.25);
+  --shadow-page: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --shadow-pill: 0 6px 18px rgba(11, 18, 32, 0.15);
+  --shadow-mark: 0 10px 24px rgba(59, 91, 219, 0.2);
+
+  --r-page: 3px;
+  --r-card: 10px;
+  --r-chip: 9px;
+  --r-icon: 10px;
+  --r-tab: 8px;
+  --r-btn: 11px;
+  --r-sheet: 22px;
+  --r-pill: 999px;
+
+  --inset-top: env(safe-area-inset-top, 0px);
+  --inset-bottom: env(safe-area-inset-bottom, 0px);
+
+  --font-ui: 'Inter', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'Microsoft YaHei', system-ui, sans-serif;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --brand: #5b78ff;
+  --brand-soft: #1c2542;
+  --brand-soft-2: #24305a;
+  --brand-border: #33417a;
+
+  --ink: #f2f4f8;
+  --ink-strong: #ffffff;
+  --ink-70: #d6dbe4;
+  --muted: #a3abb8;
+  --muted-2: #7d8694;
+
+  --bg: #14171c;
+  --stage: #0d1015;
+  --surface-2: #1b1f26;
+  --hairline: #242a33;
+  --border: #2b323d;
+  --border-2: #333b48;
+  --track: #2b323d;
+  --track-2: #333b48;
+  --scrim: rgba(0, 0, 0, 0.55);
+
+  --shadow-sheet: 0 -8px 32px rgba(0, 0, 0, 0.5);
+  --shadow-page: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-pill: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: #dfe3ea;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+#app {
+  display: flex;
+  justify-content: center;
+  height: 100dvh;
+}
+
+/* The phone surface. On a wide window it becomes a centred device frame so the
+   mobile shell can be reviewed on a desktop monitor. */
+.app-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 430px;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+@media (min-width: 560px) {
+  #app {
+    align-items: center;
+    height: 100vh;
+    padding: 24px 0;
+  }
+
+  .app-shell {
+    height: 100%;
+    max-height: 900px;
+    border: 1px solid var(--border-2);
+    border-radius: 26px;
+    box-shadow: 0 18px 48px rgba(11, 18, 32, 0.14);
+  }
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-icon);
+  color: var(--ink);
+  transition: background-color 120ms ease;
+}
+
+.icon-btn:hover {
+  background: var(--surface-2);
+}
+
+.icon-btn:active {
+  background: var(--hairline);
+}
+
+.hairline {
+  height: 1px;
+  flex: none;
+  background: var(--hairline);
+}
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: calc(96px + var(--inset-bottom));
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(11, 18, 32, 0.88);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 60;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
