@@ -74,4 +74,24 @@ export function tileBoundary(index: number, dpr: number): number {
   return Math.round((index * TILE_PX) / dpr);
 }
 
+/** CSS rect of one tile on its page.
+ *
+ *  The rect must follow the tile's *real* device size: edge tiles are smaller than
+ *  `TILE_PX`, and sizing them from the 512 grid boundary stretches them (up to ~5x at
+ *  DPR 1.5), which is what broke the lower half of pages at low zoom.
+ */
+export function tileRect(
+  device: PageSize,
+  dpr: number,
+  col: number,
+  row: number
+): { x: number; y: number; w: number; h: number } {
+  const [width, height] = tileSize(device, col, row);
+  const x = tileBoundary(col, dpr);
+  const y = tileBoundary(row, dpr);
+  const right = Math.round((col * TILE_PX + width) / dpr);
+  const bottom = Math.round((row * TILE_PX + height) / dpr);
+  return { x, y, w: Math.max(1, right - x), h: Math.max(1, bottom - y) };
+}
+
 export type PageSize = [number, number];

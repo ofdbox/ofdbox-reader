@@ -23,8 +23,8 @@
     dpiForZoom,
     fitWidthZoom,
     pageDeviceSize,
-    tileBoundary,
     tileGrid,
+    tileRect,
     TILE_PX
   } from '../lib/geometry';
   import type { PageSize } from '../lib/geometry';
@@ -168,16 +168,9 @@
     const slots: TileSlot[] = [];
     for (let row = row0; row <= row1; row += 1) {
       for (let col = col0; col <= col1; col += 1) {
-        const x = tileBoundary(col, dpr);
-        const y = tileBoundary(row, dpr);
-        const right = tileBoundary(col + 1, dpr);
-        const bottom = tileBoundary(row + 1, dpr);
         slots.push({
           key: { page: pageIndex, dpi, col, row },
-          x,
-          y,
-          w: Math.max(1, right - x),
-          h: Math.max(1, bottom - y)
+          ...tileRect(device, dpr, col, row)
         });
       }
     }
