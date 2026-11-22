@@ -38,7 +38,7 @@
 
   const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
 
-  let stage = $state<HTMLDivElement | null>(null);
+  let stage = $state<HTMLElement | null>(null);
   let viewport = $state({ w: 390, h: 640 });
   let mounted = $state<TileSlot[]>([]);
 

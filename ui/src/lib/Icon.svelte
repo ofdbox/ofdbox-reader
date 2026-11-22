@@ -9,25 +9,6 @@
     stroke?: number;
   }
 
-  type IconName =
-    | 'chevron-left'
-    | 'chevron-right'
-    | 'search'
-    | 'more'
-    | 'settings'
-    | 'file'
-    | 'folder'
-    | 'list'
-    | 'grid'
-    | 'bookmark'
-    | 'moon'
-    | 'sun'
-    | 'share'
-    | 'download'
-    | 'minus'
-    | 'plus'
-    | 'x';
-
   const { name, size = 20, stroke = 1.8 }: Props = $props();
 
   const paths: Record<string, string[]> = {

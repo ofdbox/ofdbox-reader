@@ -13,7 +13,7 @@
 
   const { page, count, zoom, night, onAction }: Props = $props();
 
-  const actions: { id: MoreAction; label: string; icon: string }[] = [
+  const actions: { id: MoreAction; label: string; icon: string }[] = $derived([
     { id: 'outline', label: strings.outline, icon: 'list' },
     { id: 'thumbs', label: strings.thumbnails, icon: 'grid' },
     { id: 'search', label: strings.search, icon: 'search' },
@@ -22,7 +22,7 @@
     { id: 'share', label: strings.share, icon: 'share' },
     { id: 'export', label: strings.export, icon: 'download' },
     { id: 'settings', label: strings.settings, icon: 'settings' }
-  ];
+  ]);
 
   const progress = $derived(count > 0 ? Math.min(1, Math.max(0, page / count)) : 0);
 </script>

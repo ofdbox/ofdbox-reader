@@ -58,7 +58,6 @@ export class MockPort implements ReaderPort {
   readonly kind = 'mock' as const;
 
   private opened = false;
-  private name = '';
   private pageCanvases = new Map<string, HTMLCanvasElement>();
 
   async open(input: OpenInput): Promise<DocInfo> {
@@ -66,7 +65,6 @@ export class MockPort implements ReaderPort {
       throw new PortError('文件为空或无法读取', 'format');
     }
     this.opened = true;
-    this.name = input.name;
     this.pageCanvases.clear();
     return {
       name: input.name,
