@@ -26,11 +26,12 @@ export function actualSize(pageMm: PageSize): PageSize {
   return [pageMm[0] * PX_PER_MM, pageMm[1] * PX_PER_MM];
 }
 
-/** Zoom that makes the widest page fill the viewport. */
+/** Zoom that makes the widest page fill the viewport, leaving the document margins. */
 export function fitWidthZoom(viewportWidth: number, pages: PageSize[]): number {
   const widest = pages.reduce((max, page) => Math.max(max, page[0]), 0);
   if (!(widest > 0) || !(viewportWidth > 0)) return 1;
-  return Math.max(0.1, Math.min(8, (viewportWidth - FIT_SLACK) / (widest * PX_PER_MM)));
+  const available = viewportWidth - CONTENT_PAD_X * 2 - FIT_SLACK;
+  return clampZoom(available / (widest * PX_PER_MM));
 }
 
 /** Render DPI for a zoom factor and device pixel ratio. */
@@ -67,6 +68,74 @@ export function tileSize(device: PageSize, col: number, row: number): PageSize {
     Math.max(1, Math.min(TILE_PX, device[0] - col * TILE_PX)),
     Math.max(1, Math.min(TILE_PX, device[1] - row * TILE_PX)),
   ];
+}
+
+/** Gap between stacked pages in continuous mode (matches `PAGE_GAP_PX` in Rust). */
+export const PAGE_GAP_CSS = 16;
+
+/** Horizontal margin around the document column (matches `CONTENT_PAD_X_PX`). */
+export const CONTENT_PAD_X = 32;
+
+/** Vertical margin above the first and below the last page (`CONTENT_PAD_Y_PX`). */
+export const CONTENT_PAD_Y = 16;
+
+/** One page placed in the scrollable document column (CSS px). */
+export interface PageLayout {
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Tile DPI shared by the page. */
+  dpi: number;
+  /** Page size in device pixels, for the tile grid. */
+  device: PageSize;
+}
+
+/**
+ * Lay out pages in a centred vertical column, mirroring `DocumentLayout::continuous`.
+ *
+ * `only` restricts the column to a single page (single-page mode). Page boxes use the device
+ * size divided by DPR so tiles land on exact pixels.
+ */
+export function pageLayouts(
+  pageSizes: PageSize[],
+  zoom: number,
+  dpr: number,
+  viewportWidth: number,
+  only?: number
+): { pages: PageLayout[]; totalWidth: number; totalHeight: number } {
+  const dpi = dpiBucket(dpiForZoom(zoom, dpr));
+  const indices =
+    only === undefined
+      ? pageSizes.map((_, index) => index)
+      : pageSizes[only]
+        ? [only]
+        : [];
+
+  const pages: PageLayout[] = [];
+  let top = CONTENT_PAD_Y;
+  let widest = 0;
+
+  for (const index of indices) {
+    const device = pageDeviceSize(pageSizes[index], dpi);
+    const w = device[0] / dpr;
+    const h = device[1] / dpr;
+    widest = Math.max(widest, w);
+    pages.push({ page: index, device, dpi, w, h, x: 0, y: top });
+    top += h + PAGE_GAP_CSS;
+  }
+
+  const totalWidth = Math.max(viewportWidth, widest + CONTENT_PAD_X * 2);
+  for (const page of pages) {
+    page.x = CONTENT_PAD_X + Math.max(0, (totalWidth - CONTENT_PAD_X * 2 - page.w) / 2);
+  }
+
+  const totalHeight = pages.length
+    ? pages[pages.length - 1].y + pages[pages.length - 1].h + CONTENT_PAD_Y
+    : CONTENT_PAD_Y * 2;
+
+  return { pages, totalWidth, totalHeight };
 }
 
 /** Integer CSS boundary of a tile column/row, so neighbours share an edge. */

@@ -76,6 +76,8 @@ export const reader = $state({
   page: 0,
   zoom: 1,
   fitMode: true,
+  /** Continuous scrolling (default) vs one page at a time. */
+  continuous: true,
   query: '',
   hits: [] as SearchHit[],
   searching: false,

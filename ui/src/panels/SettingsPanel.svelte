@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, setTheme } from '../lib/state.svelte';
+  import { app, reader, setTheme } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
 
   /** Settings are UI-only until the engine port exposes cache options. */
@@ -7,6 +7,13 @@
 </script>
 
 <div class="body">
+  <h3>阅读模式</h3>
+  <div class="seg">
+    <button class:active={reader.continuous} onclick={() => (reader.continuous = true)}>连续滚动</button>
+    <button class:active={!reader.continuous} onclick={() => (reader.continuous = false)}>单页</button>
+  </div>
+  <p class="note">连续滚动为默认；单页模式一屏一页，可用底部页码切换。</p>
+
   <h3>{strings.theme}</h3>
   <div class="seg">
     <button class:active={app.theme === 'light'} onclick={() => setTheme('light')}>

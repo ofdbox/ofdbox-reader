@@ -17,17 +17,7 @@
     toggleTheme
   } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
-  import {
-    clampZoom,
-    dpiBucket,
-    dpiForZoom,
-    fitWidthZoom,
-    pageDeviceSize,
-    tileGrid,
-    tileRect,
-    TILE_PX
-  } from '../lib/geometry';
-  import type { PageSize } from '../lib/geometry';
+  import { clampZoom, fitWidthZoom, pageLayouts, tileGrid, tileRect } from '../lib/geometry';
   import type { ReaderPort, TileKey, TileSlot } from '../lib/port';
 
   interface Props {
@@ -38,27 +28,39 @@
 
   const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
 
+  /** Tiles mounted beyond the viewport, in CSS px, so scrolling does not show holes. */
+  const TILE_MARGIN = 320;
+
+  /** One page of the column plus the tiles currently mounted for it. */
+  interface PageTiles {
+    page: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    slots: TileSlot[];
+  }
+
   let stage = $state<HTMLElement | null>(null);
   let viewport = $state({ w: 390, h: 640 });
-  let mounted = $state<TileSlot[]>([]);
+  let mounted = $state<PageTiles[]>([]);
 
   const doc = $derived(reader.doc);
   const count = $derived(doc?.pageCount ?? 0);
   const pageIndex = $derived(count > 0 ? Math.min(reader.page, count - 1) : 0);
-  const pageMm: PageSize = $derived(
-    doc && doc.pageSizesMm.length > 0
-      ? doc.pageSizesMm[Math.min(pageIndex, doc.pageSizesMm.length - 1)]
-      : [210, 297]
-  );
   const zoom = $derived(reader.zoom);
-  const dpi = $derived(dpiBucket(dpiForZoom(zoom, dpr)));
-  const device: PageSize = $derived(pageDeviceSize(pageMm, dpi));
-  const grid = $derived(tileGrid(device));
-  const pageCss = $derived({ w: device[0] / dpr, h: device[1] / dpr });
-  const contentW = $derived(Math.max(viewport.w, pageCss.w + 24));
-  const contentH = $derived(Math.max(viewport.h, pageCss.h + 24));
-  const pageX = $derived((contentW - pageCss.w) / 2);
-  const pageY = $derived((contentH - pageCss.h) / 2);
+
+  // Continuous mode lays out every page; single-page mode only the current one.
+  const layout = $derived(
+    pageLayouts(
+      doc?.pageSizesMm ?? [],
+      zoom,
+      dpr,
+      viewport.w,
+      reader.continuous ? undefined : pageIndex
+    )
+  );
+  const dpi = $derived(layout.pages[0]?.dpi ?? 0);
   const progress = $derived(count > 0 ? (pageIndex + 1) / count : 0);
 
   // ---------------------------------------------------------------- tile cache
@@ -81,15 +83,15 @@
 
   function trimBitmaps(): void {
     let bytes = 0;
-    const wanted = new Set(mounted.map((slot) => keyId(slot.key)));
-    const keys = [...bitmaps.keys()];
-    for (const key of keys) {
+    const wanted = new Set(mounted.flatMap((page) => page.slots.map((slot) => keyId(slot.key))));
+    for (const key of [...bitmaps.keys()]) {
       const bitmap = bitmaps.get(key);
-      bytes += (bitmap?.width ?? 0) * (bitmap?.height ?? 0) * 4;
+      const size = (bitmap?.width ?? 0) * (bitmap?.height ?? 0) * 4;
+      bytes += size;
       if (bytes > TILE_BUDGET_BYTES && !wanted.has(key)) {
         bitmap?.close();
         bitmaps.delete(key);
-        bytes -= (bitmap?.width ?? 0) * (bitmap?.height ?? 0) * 4;
+        bytes -= size;
       }
     }
   }
@@ -148,34 +150,28 @@
       return;
     }
     const el = stage;
-    const scrollX = el ? el.scrollLeft : 0;
     const scrollY = el ? el.scrollTop : 0;
-    const viewX0 = scrollX - pageX;
-    const viewY0 = scrollY - pageY;
-    const viewX1 = viewX0 + viewport.w;
-    const viewY1 = viewY0 + viewport.h;
+    const top = scrollY - TILE_MARGIN;
+    const bottom = scrollY + viewport.h + TILE_MARGIN;
 
-    if (viewX1 <= 0 || viewY1 <= 0 || viewX0 >= pageCss.w || viewY0 >= pageCss.h) {
-      mounted = [];
-      return;
-    }
-
-    const col0 = Math.max(0, Math.floor((viewX0 * dpr) / TILE_PX) - 1);
-    const col1 = Math.min(grid.cols - 1, Math.floor((viewX1 * dpr) / TILE_PX) + 1);
-    const row0 = Math.max(0, Math.floor((viewY0 * dpr) / TILE_PX) - 1);
-    const row1 = Math.min(grid.rows - 1, Math.floor((viewY1 * dpr) / TILE_PX) + 1);
-
-    const slots: TileSlot[] = [];
-    for (let row = row0; row <= row1; row += 1) {
-      for (let col = col0; col <= col1; col += 1) {
-        slots.push({
-          key: { page: pageIndex, dpi, col, row },
-          ...tileRect(device, dpr, col, row)
-        });
+    const pages: PageTiles[] = [];
+    for (const page of layout.pages) {
+      if (page.y + page.h < top || page.y > bottom) continue;
+      const { cols, rows } = tileGrid(page.device);
+      const slots: TileSlot[] = [];
+      for (let row = 0; row < rows; row += 1) {
+        for (let col = 0; col < cols; col += 1) {
+          const rect = tileRect(page.device, dpr, col, row);
+          const tileTop = page.y + rect.y;
+          if (tileTop + rect.h < top || tileTop > bottom) continue;
+          slots.push({ key: { page: page.page, dpi: page.dpi, col, row }, ...rect });
+        }
       }
+      if (slots.length === 0) continue;
+      pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
+      for (const slot of slots) requestTile(slot.key);
     }
-    mounted = slots;
-    for (const slot of slots) requestTile(slot.key);
+    mounted = pages;
   }
 
   let frame = 0;
@@ -190,9 +186,7 @@
   let lastDpi = 0;
 
   $effect(() => {
-    // Re-run when the tile grid, the page or the viewport changes.
-    void pageIndex;
-    void dpi;
+    void layout;
     void viewport.w;
     void viewport.h;
     if (lastDpi !== dpi) {
@@ -221,59 +215,68 @@
 
   // ------------------------------------------------------------------ actions
 
-  function goTo(page: number): void {
-    if (!doc) return;
-    reader.page = Math.max(0, Math.min(doc.pageCount - 1, page));
-    if (stage) stage.scrollTo({ top: 0, behavior: 'auto' });
-    centerScroll();
+  /** Page whose slot contains the viewport centre (continuous mode). */
+  function pageAtCentre(scrollY: number): number {
+    const probe = scrollY + viewport.h / 2;
+    let current = layout.pages[0]?.page ?? 0;
+    for (const page of layout.pages) {
+      if (page.y <= probe) current = page.page;
+      else break;
+    }
+    return current;
+  }
+
+  function handleScroll(): void {
+    if (reader.continuous) {
+      const next = pageAtCentre(stage?.scrollTop ?? 0);
+      if (next !== reader.page) reader.page = next;
+    }
     scheduleSync();
   }
 
-  /** Keep the page horizontally centred after a zoom or page change. */
-  function centerScroll(): void {
-    const el = stage;
-    if (!el) return;
-    el.scrollLeft = Math.max(0, (contentW - viewport.w) / 2);
+  function goTo(page: number): void {
+    if (!doc) return;
+    const target = Math.max(0, Math.min(doc.pageCount - 1, page));
+    reader.page = target;
+    if (!reader.continuous) {
+      stage?.scrollTo({ top: 0, left: 0 });
+      scheduleSync();
+      return;
+    }
+    const slot = layout.pages.find((entry) => entry.page === target);
+    if (slot && stage) stage.scrollTo({ top: Math.max(0, slot.y - 8), left: stage.scrollLeft });
+    scheduleSync();
+  }
+
+  /** Keep the current page's top edge in view after a zoom change. */
+  function anchorAfterZoom(): void {
+    requestAnimationFrame(() => {
+      const el = stage;
+      if (!el) return;
+      const slot = layout.pages.find((entry) => entry.page === reader.page);
+      el.scrollTop = slot ? Math.max(0, slot.y - 8) : 0;
+      el.scrollLeft = Math.max(0, (layout.totalWidth - viewport.w) / 2);
+      scheduleSync();
+    });
   }
 
   function zoomBy(factor: number): void {
     reader.fitMode = false;
     reader.zoom = clampZoom(reader.zoom * factor);
-    requestAnimationFrame(centerScroll);
+    anchorAfterZoom();
   }
 
   function resetFit(): void {
     if (!doc) return;
     reader.fitMode = true;
     reader.zoom = fitWidthZoom(viewport.w, doc.pageSizesMm);
-    requestAnimationFrame(centerScroll);
+    anchorAfterZoom();
   }
 
-  // Touch gestures: double tap toggles fit <-> 2x, a horizontal swipe turns the page
-  // while the page has no horizontal scroll extent.
-  let pressStart: { id: number; x: number; y: number } | null = null;
+  // Double tap toggles fit <-> 2x.
   let lastTap = 0;
-
-  function onStagePointerDown(event: PointerEvent): void {
-    if (event.pointerType !== 'touch') return;
-    pressStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
-  }
-
   function onStagePointerUp(event: PointerEvent): void {
     if (event.pointerType !== 'touch') return;
-    const start = pressStart;
-    pressStart = null;
-
-    if (start && start.id === event.pointerId) {
-      const dx = event.clientX - start.x;
-      const dy = event.clientY - start.y;
-      if (Math.abs(dx) > 60 && Math.abs(dy) < 40 && pageCss.w <= viewport.w + 1) {
-        lastTap = 0;
-        goTo(pageIndex + (dx < 0 ? 1 : -1));
-        return;
-      }
-    }
-
     const now = Date.now();
     if (now - lastTap < 280) {
       lastTap = 0;
@@ -283,7 +286,7 @@
       } else {
         resetFit();
       }
-      requestAnimationFrame(centerScroll);
+      anchorAfterZoom();
       return;
     }
     lastTap = now;
@@ -337,23 +340,24 @@
 <main
   class="stage"
   bind:this={stage}
-  onscroll={scheduleSync}
-  onpointerdown={onStagePointerDown}
+  onscroll={handleScroll}
   onpointerup={onStagePointerUp}
 >
-  <div class="content" style="width:{contentW}px;height:{contentH}px">
-    <div
-      class="page"
-      style="left:{pageX}px;top:{pageY}px;width:{pageCss.w}px;height:{pageCss.h}px"
-    >
-      {#each mounted as slot (keyId(slot.key))}
-        <canvas
-          use:tileCanvas={slot}
-          class="tile"
-          style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
-        ></canvas>
-      {/each}
-    </div>
+  <div class="content" style="width:{layout.totalWidth}px;height:{layout.totalHeight}px">
+    {#each mounted as page (page.page)}
+      <div
+        class="page"
+        style="left:{page.x}px;top:{page.y}px;width:{page.w}px;height:{page.h}px"
+      >
+        {#each page.slots as slot (keyId(slot.key))}
+          <canvas
+            use:tileCanvas={slot}
+            class="tile"
+            style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
+          ></canvas>
+        {/each}
+      </div>
+    {/each}
   </div>
 </main>
 

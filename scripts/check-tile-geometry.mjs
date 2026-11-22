@@ -97,6 +97,61 @@ for (const page of PAGES) {
   }
 }
 
+// --- document column (continuous mode) -----------------------------------------------------
+
+const { pageLayouts, PAGE_GAP_CSS, CONTENT_PAD_X, CONTENT_PAD_Y, dpiForZoom } = geometry;
+
+{
+  const sizes = [
+    [210, 297],
+    [420, 297],
+    [210, 297]
+  ];
+  const column = pageLayouts(sizes, 0.5, 2, 390);
+  assertColumn(column.pages.length === 3, `column has 3 pages, got ${column.pages.length}`);
+  assertColumn(column.pages[0].y === CONTENT_PAD_Y, `first page at top padding, got ${column.pages[0].y}`);
+  for (let index = 1; index < column.pages.length; index += 1) {
+    const previous = column.pages[index - 1];
+    const page = column.pages[index];
+    const expected = previous.y + previous.h + PAGE_GAP_CSS;
+    assertColumn(
+      Math.abs(page.y - expected) < 0.01,
+      `gap before page ${index}: got ${page.y}, want ${expected}`
+    );
+  }
+  const last = column.pages[column.pages.length - 1];
+  assertColumn(
+    Math.abs(column.totalHeight - (last.y + last.h + CONTENT_PAD_Y)) < 0.01,
+    `total height ${column.totalHeight} vs ${last.y + last.h + CONTENT_PAD_Y}`
+  );
+  for (const page of column.pages) {
+    const expectedLeft =
+      CONTENT_PAD_X + Math.max(0, (column.totalWidth - CONTENT_PAD_X * 2 - page.w) / 2);
+    assertColumn(
+      Math.abs(page.x - expectedLeft) < 0.01,
+      `page ${page.page} centred at ${page.x}, want ${expectedLeft}`
+    );
+    assertColumn(
+      Math.abs(page.y + page.h) <= column.totalHeight,
+      `page ${page.page} fits the column`
+    );
+  }
+
+  const single = pageLayouts(sizes, 0.5, 2, 390, 1);
+  assertColumn(single.pages.length === 1 && single.pages[0].page === 1, 'single mode keeps one page');
+  assertColumn(
+    Math.abs(single.pages[0].dpi - dpiBucket(dpiForZoom(0.5, 2))) < 0.5,
+    'column dpi matches the zoom bucket'
+  );
+}
+
+function assertColumn(condition, message) {
+  if (!condition) {
+    console.error(`FAIL: ${message}`);
+    process.exit(1);
+  }
+}
+
 console.log(
   `tile geometry: ${cases} cases, worst canvas/bitmap mismatch ${worstScale.toFixed(1)} device px, worst origin error ${worstRect.toFixed(2)}px`
 );
