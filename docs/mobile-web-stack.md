@@ -59,6 +59,12 @@ browse/search/more/settings sheets) running on a mock Canvas 2D engine, so the p
 pipeline, zoom, page turns and sheets can be reviewed before the engine lands. Next: the wasm
 port (phase 1), then the native engine crate and the Tauri shell (phase 3).
 
+Phase 1 progress (2026-11-23): `crates/ofdbox-reader-wasm` builds for `wasm32-unknown-unknown`
+(`cargo build --release`, 4m10s) and `wasm-bindgen` emits the glue into `ui/src/engine/pkg`
+(gitignored). Measured with thin LTO and no `wasm-opt`: **5.03 MB** wasm, **1.70 MB** gzip, 20 KB
+JS glue. `ofdbox-reader-view` and `ofdbox-reader-core` also check cleanly for wasm32. The UI
+adapter is `ui/src/engine/wasm-port.ts`; `scripts/build-wasm.ps1` reproduces the artifact.
+
 ## 3. Architecture
 
 One UI, two shells, two engine ports, one engine core.
@@ -577,6 +583,10 @@ Baselines from the existing docs: CPU tile 4-8 ms warm on desktop, 13-15 ms per 
 
 Measurement harness: a `ui/bench/` page that opens a sample from `样例库/` and reports timings
 through `stats()`, plus Chrome DevTools tracing on the Android device (`chrome://inspect`).
+
+Measured so far (2026-11-23, thin LTO, no `wasm-opt`): the browser engine is 5.03 MB of wasm
+(1.70 MB gzip) plus 20 KB of glue, i.e. inside the bundle gate above; the final build adds fat LTO
+and `wasm-opt -Oz`, which should land closer to 4 MB / 1.5 MB.
 
 ## 10. Risks
 

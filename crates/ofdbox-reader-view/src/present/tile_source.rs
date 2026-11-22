@@ -225,27 +225,40 @@ impl TileSource {
         Ok(RenderedFrame { plan, tiles })
     }
 
+    /// RGBA of one tile; returns `None` when `generation` does not match (content is stale).
+    ///
+    /// This is the encoded-free sibling of [`Self::tile_png`]: a host that uploads pixels
+    /// directly (the wasm presenter and any caller that owns its own transport) skips the
+    /// PNG step and reads `TileImage::data`.
+    pub fn tile_rgba(
+        &mut self,
+        key: TileKey,
+        generation: u64,
+    ) -> Result<Option<Arc<TileImage>>, TileSourceError> {
+        if generation != self.core.generation() {
+            return Ok(None);
+        }
+        if let Some(image) = self.cache.get(key) {
+            return Ok(Some(image));
+        }
+        let Some(view) = self.core.tile_view(key) else {
+            return Ok(None);
+        };
+        self.touch_page(key.page);
+        let scene = self.core.scene(key.page as usize)?;
+        let image = Arc::new(self.rasterizer.rasterize_scene(&scene, &view)?);
+        self.cache.insert(key, Arc::clone(&image));
+        Ok(Some(image))
+    }
+
     /// PNG of one tile; returns `None` when `generation` does not match (content is stale).
     pub fn tile_png(
         &mut self,
         key: TileKey,
         generation: u64,
     ) -> Result<Option<Vec<u8>>, TileSourceError> {
-        if generation != self.core.generation() {
+        let Some(image) = self.tile_rgba(key, generation)? else {
             return Ok(None);
-        }
-        let image = match self.cache.get(key) {
-            Some(image) => image,
-            None => {
-                let Some(view) = self.core.tile_view(key) else {
-                    return Ok(None);
-                };
-                self.touch_page(key.page);
-                let scene = self.core.scene(key.page as usize)?;
-                let image = Arc::new(self.rasterizer.rasterize_scene(&scene, &view)?);
-                self.cache.insert(key, Arc::clone(&image));
-                image
-            }
         };
         Ok(Some(encode_png(&image)?))
     }

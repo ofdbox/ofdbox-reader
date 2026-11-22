@@ -71,9 +71,17 @@ mounts **one canvas per visible tile** inside the page box and draws the bitmap 
 const port: ReaderPort = new MockPort();
 ```
 
-The wasm port (`crates/ofdbox-reader-wasm`) and the Tauri port implement the same
-interface, so switching is a one-line change plus the transport wiring described in
-`docs/mobile-web-stack.md` §3.2.
+The wasm port lives in `src/engine/wasm-port.ts` and implements the same interface on top of the
+generated glue. Build the engine once:
+
+```powershell
+# from ofdbox-reader/
+pwsh scripts/build-wasm.ps1        # wasm-bindgen glue into ui/src/engine/pkg (gitignored)
+```
+
+Then swap the line for `await createWasmPort()` in an async bootstrapped `App.svelte` (or keep the
+mock as the default and gate the wasm engine behind `?engine=wasm` while the tile pipeline is being
+measured).
 
 ## Known gaps (tracked in the plan)
 

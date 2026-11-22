@@ -1,0 +1,22 @@
+[package]
+name = "ofdbox-reader-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "OFDBox Reader engine port for the browser: wasm-bindgen over the display core"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ofdbox-folio.workspace = true
+ofdbox-reader-view.workspace = true
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3", features = ["console"] }
