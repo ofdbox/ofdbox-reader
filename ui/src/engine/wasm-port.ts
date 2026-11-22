@@ -34,7 +34,7 @@ interface RawDocInfo extends DocInfo {
 
 /** The wasm-bindgen surface implemented in `crates/ofdbox-reader-wasm`. */
 interface WasmEngine {
-  open(name: string, bytes: Uint8Array): RawDocInfo;
+  open(name: string, bytes: Uint8Array, password?: string): RawDocInfo;
   pageCount(): number;
   generation(): number;
   tile(page: number, dpi: number, col: number, row: number, generation: number): BitmapPayload | undefined;
@@ -59,8 +59,23 @@ export interface WasmPortOptions {
   moduleOrPath?: string;
 }
 
-function toBitmap(payload: BitmapPayload): Promise<ImageBitmap> {
-  const { data, width, height } = payload;
+function toPortError(error: unknown): PortError {
+  if (error && typeof error === 'object') {
+    const record = error as { code?: string; message?: string };
+    if (
+      record.code === 'password' ||
+      record.code === 'password-invalid' ||
+      record.code === 'format' ||
+      record.code === 'engine'
+    ) {
+      return new PortError(record.message ?? '打开失败', record.code);
+    }
+    if (typeof record.message === 'string') return new PortError(record.message, 'engine');
+  }
+  return new PortError(String(error), 'engine');
+}
+
+function toBitmap(payload: BitmapPayload): Promise<ImageBitmap> {  const { data, width, height } = payload;
   const expected = width * height * 4;
   if (data.byteLength !== expected) {
     return Promise.reject(new PortError('tile payload size mismatch', 'engine'));
@@ -92,8 +107,13 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
   return {
     kind: 'wasm',
 
-    async open({ name, bytes }) {
-      const info = engine.open(name, new Uint8Array(bytes));
+    async open({ name, bytes, password }) {
+      let info: RawDocInfo;
+      try {
+        info = engine.open(name, new Uint8Array(bytes), password);
+      } catch (error) {
+        throw toPortError(error);
+      }
       generation = engine.generation();
       return {
         name: info.name,

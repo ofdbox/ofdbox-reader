@@ -95,9 +95,16 @@ export interface ReaderPort {
 export class PortError extends Error {
   constructor(
     message: string,
-    readonly code: 'password' | 'format' | 'engine' | 'unsupported'
+    readonly code: 'password' | 'password-invalid' | 'format' | 'engine' | 'unsupported'
   ) {
     super(message);
     this.name = 'PortError';
   }
+}
+
+/** Whether an error means the document needs a (different) password. */
+export function isPasswordError(error: unknown): error is PortError {
+  return (
+    error instanceof PortError && (error.code === 'password' || error.code === 'password-invalid')
+  );
 }

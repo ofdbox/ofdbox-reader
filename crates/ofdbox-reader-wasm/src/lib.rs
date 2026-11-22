@@ -16,7 +16,7 @@
 //! ```
 
 use js_sys::{Array, Object, Reflect, Uint8Array};
-use ofdbox_reader_view::TileSource;
+use ofdbox_reader_view::{TileSource, TileSourceError};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 
@@ -90,39 +90,45 @@ impl Engine {
     }
 
     /// Open a document from bytes; returns the `DocInfo` object.
+    ///
+    /// `password` unlocks encrypted documents; the error thrown for a document that needs one
+    /// carries `code = "password"` (or `"password-invalid"` when it was wrong).
     #[wasm_bindgen]
-    pub fn open(&mut self, name: String, bytes: &[u8]) -> Result<JsValue, JsValue> {
+    pub fn open(
+        &mut self,
+        name: String,
+        bytes: &[u8],
+        password: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let password = password.as_deref();
         let count = if is_markdown(&name) {
             let hints = ofdbox_reader_view::OpenHints {
                 format: Some(ofdbox_reader_view::SourceFormat::Markdown),
                 base_dir: None,
             };
-            if self.fonts.is_empty() {
-                self.source
-                    .open_bytes_with_hints(bytes.to_vec(), hints)
-                    .map_err(|error| js_error(error))?
-            } else {
-                self.source
-                    .open_bytes_with_hints_and_fonts(
-                        bytes.to_vec(),
-                        hints,
-                        self.fonts.clone(),
-                        self.fallback.clone(),
-                    )
-                    .map_err(|error| js_error(error))?
-            }
-        } else if self.fonts.is_empty() {
             self.source
-                .open_bytes(bytes.to_vec())
-                .map_err(|error| js_error(error))?
-        } else {
-            self.source
-                .open_bytes_with_fonts(
+                .open_bytes_with_hints_and_fonts(
                     bytes.to_vec(),
+                    password,
+                    hints,
                     self.fonts.clone(),
                     self.fallback.clone(),
                 )
-                .map_err(|error| js_error(error))?
+                .map_err(open_error)?
+        } else if self.fonts.is_empty() && password.is_none() {
+            self.source
+                .open_bytes(bytes.to_vec())
+                .map_err(open_error)?
+        } else {
+            self.source
+                .open_bytes_with_hints_and_fonts(
+                    bytes.to_vec(),
+                    password,
+                    ofdbox_reader_view::OpenHints::default(),
+                    self.fonts.clone(),
+                    self.fallback.clone(),
+                )
+                .map_err(open_error)?
         };
         let info = Object::new();
         set(&info, "name", JsValue::from_str(&name));
@@ -310,4 +316,19 @@ fn set(object: &Object, key: &str, value: JsValue) {
 
 fn js_error(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
+}
+
+/// Structured open error: `{ code, message }`, so the UI can tell a locked document from a
+/// broken one instead of matching on message text.
+fn open_error(error: TileSourceError) -> JsValue {
+    let code = match &error {
+        TileSourceError::View(view) if view.is_password_required() => "password",
+        TileSourceError::View(view) if view.is_password_incorrect() => "password-invalid",
+        TileSourceError::View(_) => "format",
+        _ => "engine",
+    };
+    let object = Object::new();
+    set(&object, "code", JsValue::from_str(code));
+    set(&object, "message", JsValue::from_str(&error.to_string()));
+    object.into()
 }

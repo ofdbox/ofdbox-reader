@@ -1,11 +1,13 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
   import Sheet from '../components/Sheet.svelte';
+  import PasswordSheet from '../components/PasswordSheet.svelte';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
   import { app, addRecent, clearRecents, loadBookmarks, reader, recents, showToast } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
   import { formatOpenedAt, folderOf } from '../lib/format';
   import { ensureCjkFonts, needsCjkFonts } from '../lib/fonts';
+  import { isPasswordError } from '../lib/port';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -16,9 +18,32 @@
 
   let picker = $state<HTMLInputElement | null>(null);
   let busy = $state(false);
+  /** File waiting for a password, and whether the last attempt was rejected. */
+  let locked = $state<File | null>(null);
+  let passwordOpen = $state(false);
+  let passwordWrong = $state(false);
 
   function pick(): void {
     picker?.click();
+  }
+
+  /** Open one file and switch to the reader; throws PortError for the caller to classify. */
+  async function openFile(file: File, password?: string): Promise<void> {
+    const bytes = await file.arrayBuffer();
+    const info = await port.open({ name: file.name, bytes, password });
+    reader.doc = info;
+    reader.page = 0;
+    reader.fitMode = true;
+    reader.query = '';
+    reader.hits = [];
+    loadBookmarks();
+    addRecent({
+      name: file.name,
+      dir: folderOf((file as File & { path?: string }).path ?? file.name),
+      path: (file as File & { path?: string }).path ?? file.name,
+      size: file.size
+    });
+    app.screen = 'reader';
   }
 
   async function onPicked(event: Event): Promise<void> {
@@ -35,26 +60,45 @@
           showToast('字体加载失败，排版可能不完整');
         }
       }
-      const bytes = await file.arrayBuffer();
-      const info = await port.open({ name: file.name, bytes });
-      reader.doc = info;
-      reader.page = 0;
-      reader.fitMode = true;
-      reader.query = '';
-      reader.hits = [];
-      loadBookmarks();
-      addRecent({
-        name: file.name,
-        dir: folderOf((file as File & { path?: string }).path ?? file.name),
-        path: (file as File & { path?: string }).path ?? file.name,
-        size: file.size
-      });
-      app.screen = 'reader';
+      await openFile(file);
     } catch (error) {
-      showToast(error instanceof Error ? error.message : strings.loadFailed);
+      if (isPasswordError(error)) {
+        locked = file;
+        passwordWrong = error.code === 'password-invalid';
+        passwordOpen = true;
+      } else {
+        showToast(error instanceof Error ? error.message : strings.loadFailed);
+      }
     } finally {
       busy = false;
     }
+  }
+
+  async function submitPassword(password: string): Promise<void> {
+    if (!locked) return;
+    busy = true;
+    passwordWrong = false;
+    try {
+      await openFile(locked, password);
+      passwordOpen = false;
+      locked = null;
+    } catch (error) {
+      if (isPasswordError(error)) {
+        passwordWrong = true;
+      } else {
+        passwordOpen = false;
+        locked = null;
+        showToast(error instanceof Error ? error.message : strings.loadFailed);
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  function cancelPassword(): void {
+    passwordOpen = false;
+    locked = null;
+    passwordWrong = false;
   }
 
   async function openRecent(path: string, name: string, size: number): Promise<void> {
@@ -131,6 +175,14 @@
 <Sheet open={app.sheet === 'settings'} onClose={() => (app.sheet = null)}>
   <SettingsPanel />
 </Sheet>
+
+<PasswordSheet
+  open={passwordOpen}
+  wrong={passwordWrong}
+  {busy}
+  onSubmit={submitPassword}
+  onCancel={cancelPassword}
+/>
 
 <style>
   .head {

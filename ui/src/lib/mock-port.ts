@@ -64,6 +64,13 @@ export class MockPort implements ReaderPort {
     if (!input.bytes || input.bytes.byteLength === 0) {
       throw new PortError('文件为空或无法读取', 'format');
     }
+    // Simulate a locked document so the password flow can be exercised without a real
+    // encrypted sample: any name containing 加密/secret/locked asks for the password 1234.
+    if (/加密|secret|locked/i.test(input.name) && input.password !== '1234') {
+      throw input.password
+        ? new PortError('密码不正确', 'password-invalid')
+        : new PortError('需要打开密码', 'password');
+    }
     this.opened = true;
     this.pageCanvases.clear();
     return {
