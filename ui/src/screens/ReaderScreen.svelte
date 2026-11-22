@@ -273,29 +273,60 @@
     scheduleSync();
   }
 
-  /** Keep the current page's top edge in view after a zoom change. */
-  function anchorAfterZoom(): void {
+  /** A point of a page kept under a fixed viewport position across a zoom change. */
+  interface ZoomAnchor {
+    page: number;
+    /** Position inside the page, 0..1. */
+    fx: number;
+    fy: number;
+    /** Viewport position to keep it at (CSS px from the stage's top-left). */
+    viewX: number;
+    viewY: number;
+  }
+
+  /** Capture the page point currently under (viewX, viewY) of the stage. */
+  function captureAnchor(viewX: number, viewY: number): ZoomAnchor | null {
+    const el = stage;
+    if (!el || layout.pages.length === 0) return null;
+    const x = el.scrollLeft + viewX;
+    const y = el.scrollTop + viewY;
+    const page =
+      layout.pages.find(
+        (entry) => y >= entry.y && y <= entry.y + entry.h && x >= entry.x && x <= entry.x + entry.w
+      ) ?? layout.pages.find((entry) => y >= entry.y && y <= entry.y + entry.h);
+    if (!page) return null;
+    return {
+      page: page.page,
+      fx: Math.min(1, Math.max(0, (x - page.x) / page.w)),
+      fy: Math.min(1, Math.max(0, (y - page.y) / page.h)),
+      viewX,
+      viewY
+    };
+  }
+
+  /** Put the anchored page point back under the same viewport position after a zoom. */
+  function applyAnchor(anchor: ZoomAnchor): void {
     requestAnimationFrame(() => {
       const el = stage;
       if (!el) return;
-      const slot = layout.pages.find((entry) => entry.page === reader.page);
-      el.scrollTop = slot ? Math.max(0, slot.y - 8) : 0;
-      el.scrollLeft = Math.max(0, (layout.totalWidth - viewport.w) / 2);
+      const page = layout.pages.find((entry) => entry.page === anchor.page);
+      if (!page) return;
+      el.scrollLeft = Math.max(0, page.x + anchor.fx * page.w - anchor.viewX);
+      el.scrollTop = Math.max(0, page.y + anchor.fy * page.h - anchor.viewY);
       scheduleSync();
     });
   }
 
-  function zoomBy(factor: number): void {
-    reader.fitMode = false;
-    reader.zoom = clampZoom(reader.zoom * factor);
-    anchorAfterZoom();
+  /** Change zoom while keeping the page point under the viewport centre in place. */
+  function zoomTo(nextZoom: number): void {
+    const anchor = captureAnchor(viewport.w / 2, viewport.h / 2);
+    reader.zoom = clampZoom(nextZoom);
+    if (anchor) applyAnchor(anchor);
   }
 
-  function resetFit(): void {
-    if (!doc) return;
-    reader.fitMode = true;
-    reader.zoom = fitWidthZoom(viewport.w, doc.pageSizesMm);
-    anchorAfterZoom();
+  function zoomBy(factor: number): void {
+    reader.fitMode = false;
+    zoomTo(reader.zoom * factor);
   }
 
   // Double tap toggles fit <-> 2x; pinch scales linearly and only commits on release.
@@ -305,6 +336,7 @@
   let pinchStartDistance = 0;
   let pinchStartZoom = $state(1);
   let pinchFocus = $state({ x: 0, y: 0 });
+  let pinchAnchor: ZoomAnchor | null = null;
   let pinching = $state(false);
   let previewScale = $state(1);
 
@@ -349,6 +381,7 @@
         x: (el.scrollLeft + midX - rect.left) / reader.zoom,
         y: (el.scrollTop + midY - rect.top) / reader.zoom
       };
+      pinchAnchor = captureAnchor(midX - rect.left, midY - rect.top);
       pinching = true;
       previewScale = 1;
     }
@@ -389,8 +422,11 @@
       if (Math.abs(ratio - 1) > 0.02) {
         reader.fitMode = false;
         reader.zoom = clampZoom(pinchStartZoom * ratio);
-        commitPinchScroll(ratio);
+        // Keep the pinched point under the fingers: the content must not jump while the
+        // new DPI bucket renders, it only sharpens.
+        if (pinchAnchor) applyAnchor(pinchAnchor);
       }
+      pinchAnchor = null;
       lastTap = 0;
       return;
     }
@@ -401,32 +437,15 @@
     const now = Date.now();
     if (now - lastTap < 280) {
       lastTap = 0;
-      if (reader.fitMode) {
-        reader.fitMode = false;
-        reader.zoom = clampZoom(reader.zoom * 2);
+      reader.fitMode = !reader.fitMode;
+      if (reader.fitMode && doc) {
+        zoomTo(fitWidthZoom(viewport.w, doc.pageSizesMm));
       } else {
-        resetFit();
+        zoomTo(reader.zoom * 2);
       }
-      anchorAfterZoom();
       return;
     }
     lastTap = now;
-  }
-
-  /** Keep the pinched point under the fingers after the zoom commits. */
-  function commitPinchScroll(ratio: number): void {
-    requestAnimationFrame(() => {
-      const el = stage;
-      if (!el) return;
-      const focusX = pinchFocus.x * reader.zoom;
-      const focusY = pinchFocus.y * reader.zoom;
-      const midX = viewport.w / 2;
-      const midY = viewport.h / 2;
-      el.scrollLeft = Math.max(0, focusX - midX);
-      el.scrollTop = Math.max(0, focusY - midY);
-      void ratio;
-      scheduleSync();
-    });
   }
 
   function handleMore(action: MoreAction): void {
