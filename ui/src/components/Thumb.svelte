@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { enqueueThumbnail } from '../lib/thumbnail-queue';
+  import { ThumbnailCancelled, thumbnails } from '../lib/thumbnail-scheduler';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -7,9 +7,11 @@
     page: number;
     width: number;
     height: number;
+    /** Higher renders first; the current page passes 1. */
+    priority?: number;
   }
 
-  const { port, page, width, height }: Props = $props();
+  const { port, page, width, height, priority = 0 }: Props = $props();
 
   let canvas = $state<HTMLCanvasElement | null>(null);
 
@@ -19,10 +21,11 @@
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     el.width = Math.round(width * dpr);
     el.height = Math.round(height * dpr);
+    const key = `${page}@${el.width}`;
     let cancelled = false;
-    // One render at a time: the engine is synchronous, so a whole screen of thumbnails
-    // would otherwise block the main thread for hundreds of milliseconds.
-    enqueueThumbnail(() => port.thumbnail({ page, widthPx: el.width }))
+
+    thumbnails
+      .request(key, () => port.thumbnail({ page, widthPx: el.width }), priority)
       .then((bmp) => {
         if (cancelled) {
           bmp.close();
@@ -37,11 +40,15 @@
         ctx.drawImage(bmp, (el.width - w) / 2, (el.height - h) / 2, w, h);
         bmp.close();
       })
-      .catch(() => {
-        /* thumbnail is decorative; failures are silent */
+      .catch((error: unknown) => {
+        if (!(error instanceof ThumbnailCancelled)) {
+          /* thumbnail is decorative; real failures stay silent too */
+        }
       });
+
     return () => {
       cancelled = true;
+      thumbnails.cancel(key);
     };
   });
 </script>

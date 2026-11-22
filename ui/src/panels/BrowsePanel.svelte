@@ -112,7 +112,7 @@
         >
           <span class="frame" class:current={page === current}>
             {#if visible.has(page)}
-              <Thumb {port} {page} width={92} height={130} />
+              <Thumb {port} {page} width={92} height={130} priority={page === current ? 1 : 0} />
             {:else}
               <span class="placeholder">{page + 1}</span>
             {/if}
