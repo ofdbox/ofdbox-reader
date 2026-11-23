@@ -250,7 +250,8 @@
   .grid {
     display: grid;
     grid-template-columns: repeat(var(--thumb-cols, 3), 1fr);
-    gap: 12px;
+    column-gap: 16px;
+    row-gap: 12px;
   }
 
   .cell {
@@ -268,7 +269,7 @@
     align-items: center;
     justify-content: center;
     width: 100%;
-    height: 148px;
+    height: var(--thumb-frame-h, 148px);
     overflow: hidden;
     background: var(--bg);
     border: 1px solid var(--border);
@@ -287,7 +288,7 @@
   }
 
   .cap {
-    font-size: 9.5px;
+    font-size: 10px;
     color: var(--muted-2);
   }
 

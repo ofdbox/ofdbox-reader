@@ -17,6 +17,7 @@
   --bg: #ffffff;
   --stage: #eceef2;
   --surface-2: #f7f8fa;
+  --bar: #fbfbfc;
   --hairline: #edeff3;
   --border: #e4e7ed;
   --surface: #ffffff;
@@ -64,6 +65,7 @@
   --bg: #14171c;
   --stage: #0d1015;
   --surface-2: #1b1f26;
+  --bar: #13161a;
   --hairline: #242a33;
   --border: #2b323d;
   --surface: #171b21;
@@ -213,3 +215,4 @@ button {
     transition-duration: 0.01ms !important;
   }
 }
+

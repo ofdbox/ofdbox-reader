@@ -39,9 +39,9 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    height: 44px;
-    padding: 0 6px;
+    gap: 4px;
+    height: 46px;
+    padding: 0 8px;
     border-radius: var(--r-pill);
     background: var(--bg);
     box-shadow: var(--shadow-pill);
@@ -82,17 +82,16 @@
   }
 
   .label.page {
-    width: 64px;
+    width: 86px;
   }
 
   .label.zoom {
-    width: 42px;
+    width: 46px;
   }
 
   .divider {
     width: 1px;
-    height: 18px;
-    margin: 0 4px;
+    height: 20px;
     background: var(--hairline);
   }
 </style>

@@ -92,7 +92,7 @@
     railSearch
       ? '搜索'
       : app.browseTab === 'thumbs'
-        ? `页面 ${count}`
+        ? '页面'
         : app.browseTab === 'outline'
           ? '目录'
           : '书签'
@@ -739,23 +739,27 @@
 
 {#if shell === 'desktop'}
   <header class="titlebar" data-tauri-drag-region>
-    <span class="tb-logo"><Icon name="file" size={12} /></span>
-    <span class="tb-brand">OFDBox Reader</span>
-    {#if doc}
-      <span class="tb-div"></span>
-      <span class="tb-doc" title={doc.name}>{doc.name}</span>
-    {/if}
+    <div class="tb-left">
+      <span class="tb-logo"><Icon name="file" size={13} /></span>
+      <span class="tb-brand">OFDBox Reader</span>
+      {#if doc}
+        <span class="tb-sep">|</span>
+        <span class="tb-doc" title={doc.name}>{doc.name}</span>
+      {/if}
+    </div>
     <span class="tb-grow"></span>
     {#if isTauri()}
-      <button class="win" onclick={() => void windowAction('minimize')} aria-label="最小化">
-        <Icon name="minus" size={14} />
-      </button>
-      <button class="win" onclick={() => void windowAction('maximize')} aria-label="最大化">
-        <Icon name="expand" size={12} />
-      </button>
-      <button class="win close" onclick={() => void windowAction('close')} aria-label="关闭">
-        <Icon name="x" size={14} />
-      </button>
+      <div class="win-group">
+        <button class="win" onclick={() => void windowAction('minimize')} aria-label="最小化">
+          <Icon name="minus" size={14} />
+        </button>
+        <button class="win" onclick={() => void windowAction('maximize')} aria-label="最大化">
+          <Icon name="expand" size={12} />
+        </button>
+        <button class="win close" onclick={() => void windowAction('close')} aria-label="关闭">
+          <Icon name="x" size={14} />
+        </button>
+      </div>
     {/if}
   </header>
 
@@ -789,7 +793,7 @@
           disabled={pageIndex <= 0}
           aria-label="上一页"><Icon name="chevron-left" size={16} /></button
         >
-        <span class="g-value mono">{pageIndex + 1} / {count}</span>
+        <span class="g-value page mono">{pageIndex + 1}<em>/ {count}</em></span>
         <button
           class="g"
           onclick={() => goTo(pageIndex + 1)}
@@ -806,7 +810,7 @@
         <button class="g" onclick={() => zoomBy(1 / 1.25)} aria-label="缩小">
           <Icon name="minus" size={15} />
         </button>
-        <span class="g-value mono">{Math.round(zoom * 100)}%</span>
+        <span class="g-value zoom mono">{Math.round(zoom * 100)}%</span>
         <button class="g" onclick={() => zoomBy(1.25)} aria-label="放大">
           <Icon name="plus" size={15} />
         </button>
@@ -910,7 +914,9 @@
     {#if !app.railHidden}
       <section class="panel">
         <header class="panel-head">
-          <span class="panel-title">{panelTitle}</span>
+          <span class="panel-title"
+            >{panelTitle}{#if !railSearch && app.browseTab === 'thumbs'}<em>{count}</em>{/if}</span
+          >
           <button class="round small" onclick={() => (app.railHidden = true)} aria-label="收起面板">
             <Icon name={railSearch ? 'x' : 'chevron-left'} size={14} />
           </button>
@@ -924,8 +930,8 @@
               current={pageIndex}
               onPick={goTo}
               bare
-              thumbWidth={150}
-              thumbHeight={212}
+              thumbWidth={120}
+              thumbHeight={170}
             />
           {/if}
         </div>
@@ -1024,25 +1030,35 @@
 
 <style>
   /* ---------------------------------------------------------------- desktop shell */
+  /* Sizes come from design/ofdbox-reader-desktop (node n12): title 40, command 56,
+     status 28, buttons 34/28, rail 56, panel 288. */
 
   .titlebar {
     display: flex;
     align-items: center;
-    gap: 8px;
-    height: 32px;
-    padding: 0 4px 0 12px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
+    height: 40px;
+    padding: 0 0 0 14px;
+    gap: 10px;
+    background: var(--bar);
+    border-bottom: 1px solid var(--hairline);
     user-select: none;
+  }
+
+  .tb-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 40px;
+    min-width: 0;
   }
 
   .tb-logo {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
     background: var(--brand);
     color: #fff;
   }
@@ -1053,11 +1069,9 @@
     color: var(--ink);
   }
 
-  .tb-div {
-    width: 1px;
-    height: 14px;
-    margin: 0 6px;
-    background: var(--border-2);
+  .tb-sep {
+    font-size: 11px;
+    color: #c9ced8;
   }
 
   .tb-doc {
@@ -1073,17 +1087,23 @@
     flex: 1 1 auto;
   }
 
+  .win-group {
+    display: flex;
+    align-items: center;
+  }
+
   .win {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 44px;
-    height: 32px;
+    height: 44px;
+    border-radius: 8px;
     color: var(--muted);
   }
 
   .win:hover {
-    background: var(--hover);
+    background: var(--surface-2);
     color: var(--ink);
   }
 
@@ -1096,29 +1116,33 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    height: 64px;
+    gap: 12px;
+    height: 56px;
     padding: 0 16px;
-    border-bottom: 1px solid var(--border);
     background: var(--bg);
+    border-bottom: 1px solid var(--border);
   }
 
   .tb-side {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
+  }
+
+  .tb-side.right {
+    gap: 4px;
   }
 
   .primary {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 40px;
-    padding: 0 16px;
-    border-radius: 10px;
+    gap: 7px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 8px;
     background: var(--brand);
     color: #fff;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 600;
   }
 
@@ -1130,43 +1154,47 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    color: var(--ink);
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    color: var(--muted);
   }
 
   .round:hover {
-    background: var(--hover);
+    background: var(--surface-2);
+    color: var(--ink);
   }
 
   .round.small {
     width: 28px;
     height: 28px;
+    border-radius: 6px;
   }
 
   .vdiv {
     width: 1px;
-    height: 24px;
-    margin: 0 4px;
+    height: 22px;
     background: var(--border);
   }
 
   .tools {
     display: flex;
+    align-items: center;
     gap: 2px;
-    padding: 3px;
-    border-radius: 10px;
-    background: var(--surface-2);
+    height: 32px;
+    padding: 0 3px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
   }
 
   .tool {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 8px;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
     color: var(--muted);
   }
 
@@ -1185,9 +1213,11 @@
   .group {
     display: flex;
     align-items: center;
-    height: 40px;
+    gap: 2px;
+    height: 34px;
+    padding: 0 2px;
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 8px;
     background: var(--bg);
   }
 
@@ -1195,15 +1225,14 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 36px;
-    height: 38px;
-    padding: 0 6px;
-    border-radius: 10px;
-    color: var(--ink);
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    color: var(--muted);
   }
 
   .g:hover:not(:disabled) {
-    background: var(--hover);
+    background: var(--surface-2);
   }
 
   .g:disabled {
@@ -1212,29 +1241,51 @@
   }
 
   .g-value {
-    min-width: 52px;
-    font-size: 13px;
-    text-align: center;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 30px;
+    font-size: 12px;
     color: var(--ink);
   }
 
-  .mono {
-    font-variant-numeric: tabular-nums;
+  .g-value.page {
+    width: 80px;
+    gap: 4px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .g-value.page em {
+    font-style: normal;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted-2);
+  }
+
+  .g-value.zoom {
+    width: 54px;
+    font-weight: 500;
   }
 
   .preset {
-    gap: 6px;
-    padding: 0 10px;
-    border-right: 1px solid var(--border);
-    border-radius: 10px 0 0 10px;
-    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    width: auto;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: var(--surface-2);
     color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
   }
 
   .zoom-menu {
     position: absolute;
-    top: 46px;
-    left: 60px;
+    top: 48px;
+    left: 50%;
     z-index: 40;
     min-width: 180px;
     padding: 6px;
@@ -1242,6 +1293,7 @@
     border-radius: 10px;
     background: var(--bg);
     box-shadow: var(--shadow-page);
+    transform: translateX(-50%);
   }
 
   .zoom-menu button {
@@ -1255,29 +1307,28 @@
   }
 
   .zoom-menu button:hover {
-    background: var(--hover);
+    background: var(--surface-2);
   }
 
   .cont-label {
-    font-size: 12px;
+    font-size: 11px;
     color: var(--muted);
   }
 
   .switch {
     position: relative;
-    width: 40px;
-    height: 22px;
-    border-radius: 999px;
+    width: 32px;
+    height: 18px;
+    padding: 2px;
+    border-radius: 9px;
     background: var(--track);
     transition: background 140ms ease;
   }
 
   .switch span {
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 16px;
-    height: 16px;
+    display: block;
+    width: 14px;
+    height: 14px;
     border-radius: 50%;
     background: #fff;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
@@ -1289,20 +1340,19 @@
   }
 
   .switch.on span {
-    transform: translateX(18px);
+    transform: translateX(14px);
   }
 
   .engine {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    height: 24px;
-    padding: 0 9px;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
     border-radius: 999px;
     background: var(--surface-2);
     font-size: 10px;
     font-weight: 600;
-    letter-spacing: 0.02em;
     color: var(--muted);
   }
 
@@ -1310,7 +1360,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #22c55e;
+    background: #12a150;
   }
 
   .work {
@@ -1325,19 +1375,19 @@
     align-items: center;
     gap: 4px;
     width: 56px;
-    padding: 8px 0;
+    padding: 12px 0;
+    background: var(--surface-2);
     border-right: 1px solid var(--border);
-    background: var(--bg);
   }
 
   .rail-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    color: var(--muted);
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    color: var(--muted-2);
   }
 
   .rail-btn:hover {
@@ -1357,34 +1407,44 @@
   .panel {
     display: flex;
     flex-direction: column;
-    width: 400px;
-    min-width: 300px;
-    max-width: 480px;
-    border-right: 1px solid var(--border);
+    width: 288px;
+    min-width: 240px;
     background: var(--bg);
+    border-right: 1px solid var(--border);
   }
 
   .panel-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     height: 56px;
     padding: 0 16px;
-    border-bottom: 1px solid var(--hairline);
   }
 
   .panel-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
     font-size: 14px;
     font-weight: 600;
     color: var(--ink);
+  }
+
+  .panel-title em {
+    font-style: normal;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted-2);
   }
 
   .panel-body {
     flex: 1 1 auto;
     min-height: 0;
     overflow: hidden;
-    /* The desktop panel is roomier than a phone sheet: two larger thumbnails per row. */
+    /* Two columns of 120x170 inside a 288px panel, as in the design. */
     --thumb-cols: 2;
+    --thumb-frame-h: 170px;
   }
 
   .stage-wrap {
@@ -1406,21 +1466,24 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
-    height: 30px;
+    gap: 10px;
+    height: 28px;
     padding: 0 16px;
-    border-top: 1px solid var(--border);
-    background: var(--bg);
+    background: var(--bar);
+    border-top: 1px solid var(--hairline);
     font-size: 11px;
     color: var(--muted-2);
   }
 
-  .sb-center {
-    flex: 1 1 auto;
+  .sb-left,
+  .sb-center,
+  .sb-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     overflow: hidden;
-    text-align: center;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    text-overflow: ellipsis;
   }
 
   .stage {
