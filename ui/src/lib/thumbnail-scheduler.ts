@@ -134,3 +134,42 @@ export class ThumbnailScheduler {
 
 /** Shared scheduler: thumbnails are small and independent, one queue is enough. */
 export const thumbnails = new ThumbnailScheduler();
+
+/**
+ * Rendered thumbnail cache.
+ *
+ * Cells mount and unmount as the panel scrolls, and cancelling their queued work made some
+ * thumbnails never render. Renders are completed regardless and kept here (small LRU), so a
+ * remount paints instantly instead of queueing again.
+ */
+const CACHE_LIMIT = 32;
+const cache = new Map<string, ImageBitmap>();
+
+export function cachedThumbnail(key: string): ImageBitmap | undefined {
+  const bitmap = cache.get(key);
+  if (bitmap) {
+    // Refresh the LRU position.
+    cache.delete(key);
+    cache.set(key, bitmap);
+  }
+  return bitmap;
+}
+
+export function storeThumbnail(key: string, bitmap: ImageBitmap): void {
+  const existing = cache.get(key);
+  if (existing && existing !== bitmap) existing.close();
+  cache.delete(key);
+  cache.set(key, bitmap);
+  while (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next();
+    if (oldest.done) break;
+    const evicted = cache.get(oldest.value);
+    cache.delete(oldest.value);
+    evicted?.close();
+  }
+}
+
+export function clearThumbnailCache(): void {
+  for (const bitmap of cache.values()) bitmap.close();
+  cache.clear();
+}

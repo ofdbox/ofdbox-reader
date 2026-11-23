@@ -2,6 +2,7 @@
   import Icon from '../lib/Icon.svelte';
   import Thumb from '../components/Thumb.svelte';
   import { app, reader } from '../lib/state.svelte';
+  import { clearThumbnailCache } from '../lib/thumbnail-scheduler';
   import type { BrowseTab } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
   import type { OutlineItem, ReaderPort } from '../lib/port';
@@ -27,6 +28,14 @@
   }: Props = $props();
 
   const doc = $derived(reader.doc);
+  /** Cache key for thumbnails: a new document (or a reload) invalidates the previous ones. */
+  const thumbVersion = $derived(`${doc?.name ?? ''}:${reader.reloadToken}`);
+
+  // Drop the previous document's thumbnails instead of letting them occupy the LRU.
+  $effect(() => {
+    void thumbVersion;
+    clearThumbnailCache();
+  });
   const pages = $derived(doc ? Array.from({ length: doc.pageCount }, (_, index) => index) : []);
 
   let outline = $state<OutlineItem[]>([]);
@@ -129,6 +138,7 @@
                 {page}
                 width={thumbWidth}
                 height={thumbHeight}
+                version={thumbVersion}
                 priority={page === current ? 1 : 0}
               />
             {:else}

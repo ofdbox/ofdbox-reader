@@ -176,7 +176,9 @@ fn status_response(status: StatusCode) -> Response<Cow<'static, [u8]>> {
 /// Route one protocol request to the engine.
 fn respond(engine: &EngineHandle, uri: &str) -> Response<Cow<'static, [u8]>> {
     let response = route(engine, uri);
-    if std::env::var_os("OFDBOX_PROTOCOL_LOG").is_some() {
+    if std::env::var_os("OFDBOX_PROTOCOL_LOG").is_some()
+        && (response.status() != StatusCode::OK || uri.contains("/thumb/"))
+    {
         eprintln!("[protocol] {} -> {}", truncate(uri), response.status());
     }
     response
