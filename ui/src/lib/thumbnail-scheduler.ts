@@ -27,8 +27,21 @@ interface ThumbnailTask {
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
-    else setTimeout(resolve, 0);
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    // A hidden or occluded webview throttles (or pauses) rAF, which would stall the whole
+    // queue while tiles keep rendering; the timer guarantees progress either way.
+    const timer = setTimeout(done, 50);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        done();
+      });
+    }
   });
 }
 

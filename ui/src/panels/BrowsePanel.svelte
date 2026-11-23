@@ -47,7 +47,9 @@
     const current = reader.doc;
     if (current === lastDoc) return;
     lastDoc = current;
-    visiblePages = [];
+    // Seed the first rows so the grid paints immediately; the observer adjusts from here.
+    const total = current?.pageCount ?? 0;
+    visiblePages = Array.from({ length: Math.min(12, total) }, (_, index) => index);
     if (body) body.scrollTop = 0;
   });
   const pages = $derived(doc ? Array.from({ length: doc.pageCount }, (_, index) => index) : []);
