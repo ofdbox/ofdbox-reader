@@ -87,6 +87,9 @@ fn png_response(bytes: Vec<u8>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .header(header::CONTENT_TYPE, "image/png")
         .header(header::CACHE_CONTROL, "no-store")
+        // The WebView origin (`http://tauri.localhost`) differs from the protocol origin, so
+        // the fetch is cross-origin: without this header the browser drops every tile.
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(Cow::Owned(bytes))
         .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR))
 }
@@ -94,12 +97,26 @@ fn png_response(bytes: Vec<u8>) -> Response<Cow<'static, [u8]>> {
 fn status_response(status: StatusCode) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(Cow::Borrowed(&[][..]))
         .expect("static response")
 }
 
 /// Route one protocol request to the engine.
 fn respond(engine: &EngineHandle, uri: &str) -> Response<Cow<'static, [u8]>> {
+    let response = route(engine, uri);
+    if std::env::var_os("OFDBOX_PROTOCOL_LOG").is_some() {
+        eprintln!("[protocol] {} -> {}", truncate(uri), response.status());
+    }
+    response
+}
+
+fn truncate(uri: &str) -> &str {
+    const MAX: usize = 120;
+    if uri.len() <= MAX { uri } else { &uri[..MAX] }
+}
+
+fn route(engine: &EngineHandle, uri: &str) -> Response<Cow<'static, [u8]>> {
     if let Some((key, generation)) = parse_tile_uri(uri) {
         return match engine.tile_png(key.page, key.dpi, key.col, key.row, generation) {
             Ok(Some(png)) => png_response(png),
@@ -146,6 +163,51 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { engine })
+        .setup(|app| {
+            // The mobile shell is designed for a phone-shaped viewport; size the window like one
+            // and keep it inside that range instead of relying on the config being rebuilt.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(360.0, 640.0)));
+                let _ = window.set_max_size(Some(tauri::LogicalSize::new(480.0, 1000.0)));
+                let _ = window.set_size(tauri::LogicalSize::new(420.0, 900.0));
+                let _ = window.center();
+                let size = window.inner_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
+                let scale = window.scale_factor().unwrap_or(1.0);
+                eprintln!("[ofdbox] window inner={size:?} scale={scale}");
+            }
+            // `OFDBOX_SELFTEST_DOC=<path>` opens a document and exercises the protocol in-process,
+            // so a blank page can be attributed to the engine, the transport or the UI.
+            if let Some(path) = std::env::var_os("OFDBOX_SELFTEST_DOC") {
+                let state = app.state::<AppState>();
+                match state.engine.open_path(std::path::Path::new(&path), None) {
+                    Ok(info) => eprintln!(
+                        "[selftest] opened {} pages={} page0={:?}",
+                        info.name,
+                        info.page_count,
+                        info.page_sizes_mm.first()
+                    ),
+                    Err(error) => eprintln!("[selftest] open failed: {error}"),
+                }
+                let generation = state.engine.generation();
+                let uri = format!("http://ofdbox.localhost/tile/0/96/0/0.png?g={generation}");
+                let response = respond(&state.engine, &uri);
+                eprintln!(
+                    "[selftest] {} -> {} bytes={}",
+                    uri,
+                    response.status(),
+                    response.body().len()
+                );
+                let thumb = format!("http://ofdbox.localhost/thumb/0.png?w=184");
+                let response = respond(&state.engine, &thumb);
+                eprintln!(
+                    "[selftest] {} -> {} bytes={}",
+                    thumb,
+                    response.status(),
+                    response.body().len()
+                );
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             open_document,
             close_document,

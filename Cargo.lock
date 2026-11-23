@@ -4909,6 +4909,7 @@ dependencies = [
  "ofdbox-folio",
  "ofdbox-reader-view",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

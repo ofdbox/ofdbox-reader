@@ -121,13 +121,21 @@ body {
     padding: 24px 0;
   }
 
-  .app-shell {
+  .app-shell:not([data-embedded='true']) {
     height: 100%;
     max-height: 900px;
     border: 1px solid var(--border-2);
     border-radius: 26px;
     box-shadow: 0 18px 48px rgba(11, 18, 32, 0.14);
   }
+}
+
+/* Inside the Tauri shell the window *is* the phone: fill it, no device frame. */
+.app-shell[data-embedded='true'] {
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
 }
 
 button {

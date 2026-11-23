@@ -59,6 +59,18 @@ browse/search/more/settings sheets) running on a mock Canvas 2D engine, so the p
 pipeline, zoom, page turns and sheets can be reviewed before the engine lands. Next: the wasm
 port (phase 1), then the native engine crate and the Tauri shell (phase 3).
 
+Phase 3 progress (2026-11-23): the Tauri 2 shell runs on Windows with the native engine.
+`crates/ofdbox-reader-engine` moves the display core onto a document thread (`EngineHandle`,
+`Send + Sync`, typed requests) because `TileSource` is `!Send`; `src-tauri` exposes
+open/close/search/stats/generation commands plus the `ofdbox://` protocol serving
+`/tile/{page}/{dpi}/{col}/{row}.png` and `/thumb/{page}.png`. The protocol responses need
+`Access-Control-Allow-Origin` - the WebView origin differs from the protocol origin, and without
+it every tile fetch is dropped and pages render blank. The window opens at a phone shape
+(420x900 logical, 360-480 x 640-1000 clamp) and the shell fills it (`data-embedded`); `open_path`
+opens through the Tauri dialog, and the three CJK subsets are embedded with `include_bytes!`.
+`OFDBOX_SELFTEST_DOC=<path>` exercises open + protocol in-process and
+`cargo run -p ofdbox-reader-engine --example selftest -- <file>` does the same without a window.
+
 Phase 1 progress (2026-11-23): `crates/ofdbox-reader-wasm` builds for `wasm32-unknown-unknown`
 (`cargo build --release`, 4m10s) and `wasm-bindgen` emits the glue into `ui/src/engine/pkg`
 (gitignored). Measured with thin LTO and no `wasm-opt`: **5.03 MB** wasm, **1.70 MB** gzip, 20 KB

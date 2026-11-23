@@ -79,6 +79,14 @@ impl EngineError {
     }
 }
 
+impl std::fmt::Display for EngineError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for EngineError {}
+
 struct State {
     source: TileSource,
     fonts: Vec<(String, Arc<[u8]>)>,
