@@ -31,6 +31,7 @@
     tileGrid,
     tileRect
   } from '../lib/geometry';
+  import type { PageLayout } from '../lib/geometry';
   import type { ReaderPort, TileKey, TileSlot } from '../lib/port';
 
   interface Props {
@@ -139,6 +140,10 @@
   let generation = 0;
   const bitmaps = new Map<string, ImageBitmap>();
   const inflight = new Set<string>();
+  /** Settled promises of in-flight tile requests, so callers can await a prefetch. */
+  const inflightPromises = new Map<string, Promise<void>>();
+  /** Bumped by every jump so a slow prefetch cannot scroll to a stale page. */
+  let jumpToken = 0;
   const canvases = new Map<string, HTMLCanvasElement>();
 
   const keyId = (key: TileKey): string => `${key.page}/${key.dpi}/${key.col}/${key.row}`;
@@ -148,6 +153,7 @@
     for (const bitmap of bitmaps.values()) bitmap.close();
     bitmaps.clear();
     inflight.clear();
+    inflightPromises.clear();
     // Canvases are reused across documents when the tile key is identical (same page and DPI),
     // so the old pixels have to be wiped here; the new tiles repaint them.
     for (const canvas of canvases.values()) {
@@ -180,12 +186,14 @@
     ctx.drawImage(bitmap, 0, 0);
   }
 
-  function requestTile(key: TileKey): void {
+  function requestTile(key: TileKey): Promise<void> {
     const id = keyId(key);
-    if (bitmaps.has(id) || inflight.has(id)) return;
+    const pending = inflightPromises.get(id);
+    if (pending) return pending;
+    if (bitmaps.has(id) || inflight.has(id)) return Promise.resolve();
     inflight.add(id);
     const at = generation;
-    port
+    const promise = port
       .tile(key)
       .then((bitmap) => {
         inflight.delete(id);
@@ -200,7 +208,36 @@
       })
       .catch(() => {
         inflight.delete(id);
+      })
+      .finally(() => {
+        inflightPromises.delete(id);
       });
+    inflightPromises.set(id, promise);
+    return promise;
+  }
+
+  /**
+   * Load the tiles a page shows at its top before jumping there.
+   *
+   * Scrolling first would paint blank canvases until the engine answers; loading first lets the
+   * canvases paint from the cache as soon as they mount. The wait is bounded, so a slow page
+   * still scrolls.
+   */
+  async function prefetchPageTop(slot: PageLayout): Promise<void> {
+    const { cols, rows } = tileGrid(slot.device);
+    const budget = viewport.h + 200;
+    const jobs: Promise<void>[] = [];
+    for (let row = 0; row < rows; row += 1) {
+      if (tileRect(slot.device, dpr, 0, row).y > budget) break;
+      for (let col = 0; col < cols; col += 1) {
+        jobs.push(requestTile({ page: slot.page, dpi: slot.dpi, col, row }));
+      }
+    }
+    if (jobs.length === 0) return;
+    await Promise.race([
+      Promise.allSettled(jobs),
+      new Promise((resolve) => setTimeout(resolve, 220))
+    ]);
   }
 
   /**
@@ -361,8 +398,19 @@
       return;
     }
     const slot = layout.pages.find((entry) => entry.page === target);
-    if (slot && stage) stage.scrollTo({ top: Math.max(0, slot.y - 8), left: stage.scrollLeft });
-    scheduleSync();
+    if (!slot || !stage) {
+      scheduleSync();
+      return;
+    }
+    // Load the destination's first tiles first, so the scroll lands on painted canvases instead
+    // of flashing a blank page. A token keeps rapid clicks from scrolling to stale targets.
+    const top = Math.max(0, slot.y - 8);
+    const token = ++jumpToken;
+    void prefetchPageTop(slot).then(() => {
+      if (token !== jumpToken) return;
+      stage?.scrollTo({ top, left: stage.scrollLeft });
+      scheduleSync();
+    });
   }
 
   /** A point of a page kept under a fixed viewport position across a zoom change. */
