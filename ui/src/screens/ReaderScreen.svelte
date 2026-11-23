@@ -6,7 +6,10 @@
   import BrowsePanel from '../panels/BrowsePanel.svelte';
   import SearchPanel from '../panels/SearchPanel.svelte';
   import MorePanel from '../panels/MorePanel.svelte';
+  import MenuBar from '../components/MenuBar.svelte';
+  import type { Menu } from '../lib/menu';
   import type { MoreAction } from '../lib/more-actions';
+  import { isTauri } from '../lib/engine-select';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
   import {
     app,
@@ -446,10 +449,14 @@
     }
   }
 
-  /** Desktop shortcuts: page navigation and zoom without touching the toolbar. */
-  $effect(() => {
+  /** Desktop shortcuts: page navigation and zoom without touching the toolbar. */  $effect(() => {
     if (shell !== 'desktop') return;
     const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') {
+        openFromMenu();
+        event.preventDefault();
+        return;
+      }
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -522,6 +529,102 @@
     void port.close();
   }
 
+  /** Menus live in the desktop shell; the mobile one keeps its top bar and sheets. */
+  function openFromMenu(): void {
+    app.screen = 'home';
+    // The home screen mounts on the next tick and then listens for this.
+    setTimeout(() => window.dispatchEvent(new CustomEvent('ofdbox:open')), 80);
+  }
+
+  async function quitApp(): Promise<void> {
+    if (isTauri()) {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().close();
+      return;
+    }
+    window.close();
+  }
+
+  const menus = $derived<Menu[]>([
+    {
+      label: '文件',
+      items: [
+        { label: '打开…', shortcut: 'Ctrl+O', action: openFromMenu },
+        { label: '返回首页', separated: true, action: closeReader },
+        {
+          label: '关闭文档',
+          action: () => {
+            void port.close();
+            app.screen = 'home';
+          }
+        },
+        { label: '退出', shortcut: 'Alt+F4', separated: true, action: () => void quitApp() }
+      ]
+    },
+    {
+      label: '视图',
+      items: [
+        {
+          label: '双页',
+          checked: reader.spread,
+          action: () => (reader.spread = !reader.spread)
+        },
+        {
+          label: '连续滚动',
+          checked: reader.continuous,
+          action: () => (reader.continuous = !reader.continuous)
+        },
+        {
+          label: '自适应宽度',
+          separated: true,
+          action: () => {
+            reader.fitMode = true;
+            zoomTo(fitWidthZoom(viewport.w, doc?.pageSizesMm ?? []));
+          }
+        },
+        {
+          label: '适合页面',
+          action: () => {
+            reader.fitMode = false;
+            zoomTo(fitPageZoom(viewport, doc?.pageSizesMm ?? []));
+          }
+        },
+        {
+          label: '实际大小',
+          shortcut: '100%',
+          action: () => {
+            reader.fitMode = false;
+            zoomTo(1);
+          }
+        },
+        { label: '放大', shortcut: '+', action: () => zoomBy(1.25) },
+        { label: '缩小', shortcut: '-', action: () => zoomBy(1 / 1.25) },
+        {
+          label: '夜间模式',
+          checked: app.theme === 'dark',
+          separated: true,
+          action: () => toggleTheme()
+        },
+        {
+          label: '显示侧栏',
+          checked: !app.railHidden,
+          action: () => (app.railHidden = !app.railHidden)
+        }
+      ]
+    },
+    {
+      label: '帮助',
+      items: [
+        {
+          label: '快捷键',
+          action: () =>
+            showToast('←/→ 翻页 · +/- 缩放 · Home/End 首末页 · Esc 关闭菜单')
+        },
+        { label: '关于', action: () => showToast('OFDBox Reader 0.1.0 · folio 渲染引擎') }
+      ]
+    }
+  ]);
+
   /** Keep the platform from page-zooming under a two-finger gesture. */
   function blockNativePinch(node: HTMLElement) {
     const handler = (event: TouchEvent) => {
@@ -577,30 +680,42 @@
 
 {#if shell === 'desktop'}
   <div class="desktop">
-    <aside class="rail">
-      <div class="rail-head">
-        <button class="rail-back" onclick={closeReader} aria-label="返回">←</button>
-        <span class="rail-title" title={doc?.name ?? ''}>{doc?.name ?? strings.appName}</span>
-        <button
-          class="rail-back"
-          class:active={railSearch}
-          onclick={() => (railSearch = !railSearch)}
-          aria-label="搜索">⌕</button
-        >
-      </div>
-      <div class="rail-body">
-        {#if railSearch}
-          <SearchPanel {port} onBack={() => (railSearch = false)} onPick={goTo} />
-        {:else}
-          <BrowsePanel {port} current={pageIndex} onPick={goTo} />
-        {/if}
-      </div>
-    </aside>
+    <MenuBar {menus} />
+    <div class="desktop-body">
+      {#if !app.railHidden}
+        <aside class="rail">
+          <div class="rail-head">
+            <button class="rail-back" onclick={closeReader} aria-label="返回">←</button>
+            <span class="rail-title" title={doc?.name ?? ''}
+              >{doc?.name ?? strings.appName}</span
+            >
+            <button
+              class="rail-back"
+              class:active={railSearch}
+              onclick={() => (railSearch = !railSearch)}
+              aria-label="搜索">⌕</button
+            >
+          </div>
+          <div class="rail-body">
+            {#if railSearch}
+              <SearchPanel {port} onBack={() => (railSearch = false)} onPick={goTo} />
+            {:else}
+              <BrowsePanel {port} current={pageIndex} onPick={goTo} />
+            {/if}
+          </div>
+        </aside>
+      {/if}
 
-    <section class="desk-main">
+      <section class="desk-main">
       <header class="desk-bar">
         <span class="desk-name" title={doc?.name ?? ''}>{doc?.name ?? strings.appName}</span>
         <div class="desk-tools">
+          <button
+            class:on={!app.railHidden}
+            onclick={() => (app.railHidden = !app.railHidden)}
+            title="显示或隐藏侧栏">面板</button
+          >
+          <span class="sep"></span>
           <button onclick={() => goTo(pageIndex - 1)} disabled={pageIndex <= 0}>上一页</button>
           <span class="desk-page">{pageIndex + 1} / {count}</span>
           <button onclick={() => goTo(pageIndex + 1)} disabled={pageIndex >= count - 1}>
@@ -648,6 +763,7 @@
         <span>{Math.round(progress * 100)}%</span>
       </footer>
     </section>
+    </div>
   </div>
 {:else}
   <TopBar
@@ -705,6 +821,13 @@
   /* ---------------------------------------------------------------- desktop shell */
 
   .desktop {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .desktop-body {
     display: flex;
     flex: 1 1 auto;
     min-height: 0;

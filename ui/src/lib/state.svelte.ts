@@ -68,7 +68,9 @@ export const app = $state({
   sheet: null as SheetKind,
   browseTab: 'thumbs' as BrowseTab,
   theme: loadTheme(),
-  toast: '' as string
+  toast: '' as string,
+  /** Desktop: hide the left rail for a distraction-free read. */
+  railHidden: false
 });
 
 export const reader = $state({

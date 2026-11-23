@@ -127,7 +127,12 @@
 
   // Tauri intercepts HTML5 drags (dragDropEnabled), so files arrive through its own event.
   onMount(() => {
-    if (!port.openPath) return;
+    // The desktop menu's 打开… switches to this screen and then asks for the picker.
+    const onOpenRequest = () => pick();
+    window.addEventListener('ofdbox:open', onOpenRequest);
+    if (!port.openPath) {
+      return () => window.removeEventListener('ofdbox:open', onOpenRequest);
+    }
     let dispose: (() => void) | undefined;
     let cancelled = false;
     void import('@tauri-apps/api/webview').then(async ({ getCurrentWebview }) => {
@@ -156,6 +161,7 @@
     return () => {
       cancelled = true;
       dispose?.();
+      window.removeEventListener('ofdbox:open', onOpenRequest);
     };
   });
 
