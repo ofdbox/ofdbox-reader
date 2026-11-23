@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import HomeScreen from './screens/HomeScreen.svelte';
   import ReaderScreen from './screens/ReaderScreen.svelte';
-  import { app, reader } from './lib/state.svelte';
+  import { app, reader, setTheme } from './lib/state.svelte';
   import { isTauri } from './lib/engine-select';
   import type { ReaderPort } from './lib/port';
 
@@ -33,6 +33,10 @@
     const params = new URLSearchParams(location.search);
     if (params.get('spread') === '1') reader.spread = true;
     if (params.get('sheet') === 'settings') app.sheet = 'settings';
+    if (params.get('theme') === 'dark' || params.get('theme') === 'light') {
+      setTheme(params.get('theme') as 'dark' | 'light');
+      document.documentElement.dataset.theme = app.theme;
+    }
     if (params.get('screen') === 'reader' && app.screen === 'home') {
       void port
         .open({ name: '预览文档.ofd', bytes: new ArrayBuffer(1) })

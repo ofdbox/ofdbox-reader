@@ -793,7 +793,7 @@
           disabled={pageIndex <= 0}
           aria-label="上一页"><Icon name="chevron-left" size={16} /></button
         >
-        <span class="g-value page mono">{pageIndex + 1}<em>/ {count}</em></span>
+        <span class="g-value pg mono">{pageIndex + 1}<em>/ {count}</em></span>
         <button
           class="g"
           onclick={() => goTo(pageIndex + 1)}
@@ -810,7 +810,7 @@
         <button class="g" onclick={() => zoomBy(1 / 1.25)} aria-label="缩小">
           <Icon name="minus" size={15} />
         </button>
-        <span class="g-value zoom mono">{Math.round(zoom * 100)}%</span>
+        <span class="g-value zm mono">{Math.round(zoom * 100)}%</span>
         <button class="g" onclick={() => zoomBy(1.25)} aria-label="放大">
           <Icon name="plus" size={15} />
         </button>
@@ -1035,6 +1035,7 @@
 
   .titlebar {
     display: flex;
+    flex: none;
     align-items: center;
     height: 40px;
     padding: 0 0 0 14px;
@@ -1114,6 +1115,7 @@
 
   .toolbar {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
@@ -1249,21 +1251,21 @@
     color: var(--ink);
   }
 
-  .g-value.page {
+  .g-value.pg {
     width: 80px;
     gap: 4px;
     font-size: 13px;
     font-weight: 600;
   }
 
-  .g-value.page em {
+  .g-value.pg em {
     font-style: normal;
     font-size: 12px;
     font-weight: 400;
     color: var(--muted-2);
   }
 
-  .g-value.zoom {
+  .g-value.zm {
     width: 54px;
     font-weight: 500;
   }
@@ -1367,6 +1369,7 @@
     display: flex;
     flex: 1 1 auto;
     min-height: 0;
+    overflow: hidden;
   }
 
   .icon-rail {
@@ -1464,6 +1467,7 @@
 
   .statusbar {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
