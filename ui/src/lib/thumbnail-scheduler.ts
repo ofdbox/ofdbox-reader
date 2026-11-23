@@ -119,7 +119,8 @@ export class ThumbnailScheduler {
           const current = this.queue[best];
           if (
             task.priority > current.priority ||
-            (task.priority === current.priority && task.seq > current.seq)
+            // Equal priority keeps request order, so the top of the viewport renders first.
+            (task.priority === current.priority && task.seq < current.seq)
           ) {
             best = index;
           }

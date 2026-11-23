@@ -68,6 +68,8 @@
   /** Columns and row pitch of the grid, measured from the rendered cells. */
   let cols = 2;
   let rowHeight = 190;
+  /** First page of the visible window; thumbnails render top-down from here. */
+  let visibleStart = $state(0);
 
   function measureGrid(): void {
     const grid = body?.querySelector('.grid') as HTMLElement | null;
@@ -93,6 +95,7 @@
     const firstRow = Math.max(0, Math.floor(body.scrollTop / rowHeight) - 1);
     const lastRow = Math.ceil((body.scrollTop + body.clientHeight) / rowHeight) + 1;
     const start = firstRow * cols;
+    visibleStart = start;
     const end = Math.min(pages.length, (lastRow + 1) * cols);
     if (start >= end) return;
     const wanted = new Set(visiblePages);
@@ -157,6 +160,7 @@
   ];
 </script>
 
+<div class="panel-root">
 <div class="tabs" class:hidden={bare}>
   {#each tabs as tab (tab.id)}
     <button
@@ -188,7 +192,8 @@
                 width={thumbWidth}
                 height={thumbHeight}
                 version={thumbVersion}
-                priority={page === current ? 1 : 0}
+                priority={(page === current ? 2000 : 0) +
+                  Math.max(0, 1000 - Math.abs(page - visibleStart))}
               />
             {:else}
               <span class="placeholder">{page + 1}</span>
@@ -231,6 +236,7 @@
       {/each}
     </ul>
   {/if}
+</div>
 </div>
 
 <style>
@@ -275,8 +281,16 @@
     color: var(--muted-2);
   }
 
+  .panel-root {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+
   .body {
     flex: 1 1 auto;
+    min-height: 0;
     overflow: auto;
     padding: 6px 16px calc(16px + var(--inset-bottom));
     -webkit-overflow-scrolling: touch;
