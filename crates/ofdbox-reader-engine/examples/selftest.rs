@@ -33,8 +33,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let started = Instant::now();
+    let backend = std::env::args().nth(2).unwrap_or_else(|| "cpu".to_owned());
+    engine.set_backend(&backend)?;
+    println!("requested backend: {backend}");
     let info = engine.open_path(Path::new(&path), None)?;
     let open_ms = started.elapsed().as_secs_f64() * 1000.0;
+    println!("engine render options: {:?}", engine.render_options());
     println!(
         "open: {} pages={} page0={:?} missing_fonts={} outline={} ({open_ms:.1} ms)",
         info.name,
@@ -53,6 +57,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match &tile {
         Some(png) => println!("tile: {} bytes, png={} ({tile_ms:.1} ms)", png.len(), is_png(png)),
         None => println!("tile: None (stale generation or out of range)"),
+    }
+
+    // Second-page tiles at three DPIs: the first tile pays scene build, the rest are steady state.
+    for dpi in [96u32, 144, 192] {
+        let generation = engine.generation();
+        let started = Instant::now();
+        let mut bytes = 0;
+        let mut count = 0;
+        for col in 0..3u32 {
+            for row in 0..3u32 {
+                if let Some(png) = engine.tile_png(1, dpi, col, row, generation)? {
+                    bytes += png.len();
+                    count += 1;
+                }
+            }
+        }
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "dpi={dpi:>3} png tiles={count} bytes={bytes} total={elapsed:.1} ms per-tile={:.1} ms",
+            elapsed / count.max(1) as f64
+        );
+    }
+
+    // Cold comparison: each pass changes the compaction level, which clears the tile cache.
+    for (label, level) in [("rgba", CompactLevel::Off), ("png", CompactLevel::Safe)] {
+        engine.set_compact_level(level);
+        let generation = engine.generation();
+        let started = Instant::now();
+        let mut bytes = 0;
+        let mut count = 0;
+        for col in 0..3u32 {
+            for row in 0..3u32 {
+                if label == "rgba" {
+                    if let Some(tile) = engine.tile_rgba(1, 96, col, row, generation)? {
+                        bytes += tile.data.len();
+                        count += 1;
+                    }
+                } else if let Some(png) = engine.tile_png(1, 96, col, row, generation)? {
+                    bytes += png.len();
+                    count += 1;
+                }
+            }
+        }
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "cold {label:>4} dpi=96 tiles={count} bytes={bytes} total={elapsed:.1} ms per-tile={:.1} ms",
+            elapsed / count.max(1) as f64
+        );
     }
 
     let thumb = engine.thumbnail_png(0, 200)?;

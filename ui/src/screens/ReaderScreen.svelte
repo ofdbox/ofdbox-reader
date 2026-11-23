@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import TopBar from '../components/TopBar.svelte';
   import Icon from '../lib/Icon.svelte';
   import PagePill from '../components/PagePill.svelte';
@@ -16,6 +16,7 @@
     app,
     isBookmarked,
     reader,
+    settings,
     showToast,
     toggleBookmark,
     toggleTheme
@@ -66,6 +67,35 @@
   let handTool = $state(false);
   /** Desktop toolbar: the zoom preset dropdown. */
   let zoomMenu = $state(false);
+  /** Real rasterizer behind the engine; the toolbar chip must not claim GPU blindly. */
+  const initialEngineKind = untrack(
+    (): 'cpu' | 'gpu' | 'wasm' | 'mock' =>
+      port.kind === 'mock' ? 'mock' : port.kind === 'wasm' ? 'wasm' : 'cpu'
+  );
+  let engineKind = $state<'cpu' | 'gpu' | 'wasm' | 'mock'>(initialEngineKind);
+  const engineBadge = $derived(
+    engineKind === 'gpu' ? 'GPU' : engineKind === 'wasm' ? 'WASM' : engineKind === 'mock' ? 'MOCK' : 'CPU'
+  );
+
+  /** Ask the engine which rasterizer it actually uses (the toolbar chip shows it). */
+  function refreshEngineKind(): void {
+    const query = port.renderOptions;
+    if (!query) return;
+    void query
+      .call(port)
+      .then((options) => {
+        engineKind = options.backend === 'gpu' ? 'gpu' : 'cpu';
+      })
+      .catch(() => {
+        /* keep the previous label */
+      });
+  }
+
+  $effect(() => {
+    void reader.reloadToken;
+    void settings.backend;
+    refreshEngineKind();
+  });
 
   const doc = $derived(reader.doc);
   const count = $derived(doc?.pageCount ?? 0);
@@ -861,7 +891,9 @@
         }}
         aria-label="搜索"><Icon name="search" size={16} /></button
       >
-      <span class="engine"><i></i>{port.kind === 'native' ? 'GPU' : port.kind.toUpperCase()}</span>
+      <span class="engine" title={engineKind === 'gpu' ? 'GPU 光栅化' : 'CPU 光栅化'}
+        ><i></i>{engineBadge}</span
+      >
       <button class="round" onclick={() => (app.sheet = 'settings')} aria-label="设置">
         <Icon name="settings" size={16} />
       </button>

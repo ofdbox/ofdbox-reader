@@ -110,8 +110,23 @@ export async function createNativePort(): Promise<ReaderPort> {
     },
 
     async tile(key: TileKey) {
-      const url = `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}`;
-      return fetchBitmap(url);
+      // Raw RGBA: the shell copies the cached tile out and the WebView wraps it in an ImageData,
+      // which is about twice as fast as encoding and decoding PNG for every tile.
+      const url = `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}&fmt=rgba`;
+      const response = await fetch(url);
+      if (response.status === 204) throw new PortError('stale tile', 'engine');
+      if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+      const width = Number(response.headers.get('x-tile-width'));
+      const height = Number(response.headers.get('x-tile-height'));
+      const buffer = await response.arrayBuffer();
+      if (!width || !height || buffer.byteLength !== width * height * 4) {
+        // Older shells answer PNG for every request; decode that instead of failing.
+        return fetchBitmap(
+          `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}`
+        );
+      }
+      const image = new ImageData(new Uint8ClampedArray(buffer), width, height);
+      return createImageBitmap(image);
     },
 
     async thumbnail({ page, widthPx }) {

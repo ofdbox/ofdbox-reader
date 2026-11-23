@@ -249,7 +249,26 @@ impl Engine {
             .map_err(|error| EngineError::new("engine", error.to_string()))
     }
 
-    /// PNG of a page thumbnail whose longest edge is `max_dimension` device pixels.
+    /// Raw RGBA8 pixels of one tile, or `None` when the key is out of range or stale.
+    ///
+    /// The shell can serve these directly and skip the PNG encode plus the WebView's decode.
+    pub fn tile_rgba(
+        &self,
+        page: u32,
+        dpi: u32,
+        col: u32,
+        row: u32,
+        generation: u64,
+    ) -> Result<Option<TileImage>, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let key = TileKey::new(page as usize, dpi, col, row);
+        state
+            .source
+            .tile_rgba(key, generation)
+            .map(|image| image.as_deref().cloned())
+            .map_err(|error| EngineError::new("engine", error.to_string()))
+    }
+
     pub fn thumbnail_png(&self, page: usize, max_dimension: u32) -> Result<Vec<u8>, EngineError> {
         let mut state = self.state.lock().expect("engine state");
         let image: TileImage = state
@@ -336,6 +355,14 @@ enum Request {
         row: u32,
         generation: u64,
         reply: Sender<Result<Option<Vec<u8>>, EngineError>>,
+    },
+    TileRgba {
+        page: u32,
+        dpi: u32,
+        col: u32,
+        row: u32,
+        generation: u64,
+        reply: Sender<Result<Option<TileImage>, EngineError>>,
     },
     Thumbnail {
         page: usize,
@@ -519,6 +546,26 @@ impl EngineHandle {
         .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
     }
 
+    /// Raw RGBA tile bytes (see `Engine::tile_rgba`).
+    pub fn tile_rgba(
+        &self,
+        page: u32,
+        dpi: u32,
+        col: u32,
+        row: u32,
+        generation: u64,
+    ) -> Result<Option<TileImage>, EngineError> {
+        self.call(|reply| Request::TileRgba {
+            page,
+            dpi,
+            col,
+            row,
+            generation,
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
     /// PNG thumbnail bytes.
     pub fn thumbnail_png(&self, page: usize, width: u32) -> Result<Vec<u8>, EngineError> {
         self.call(|reply| Request::Thumbnail {
@@ -596,6 +643,16 @@ fn worker(engine: Engine, rx: Receiver<Request>) {
                 reply,
             } => {
                 let _ = reply.send(engine.tile_png(page, dpi, col, row, generation));
+            }
+            Request::TileRgba {
+                page,
+                dpi,
+                col,
+                row,
+                generation,
+                reply,
+            } => {
+                let _ = reply.send(engine.tile_rgba(page, dpi, col, row, generation));
             }
             Request::Thumbnail { page, width, reply } => {
                 let _ = reply.send(engine.thumbnail_png(page, width));

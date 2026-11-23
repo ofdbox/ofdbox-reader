@@ -165,6 +165,22 @@ fn png_response(bytes: Vec<u8>) -> Response<Cow<'static, [u8]>> {
         .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
+/// Raw RGBA8 tile: the WebView paints it directly, skipping PNG encode and decode (~2x faster).
+fn rgba_response(width: u32, height: u32, bytes: Vec<u8>) -> Response<Cow<'static, [u8]>> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "x-tile-width, x-tile-height",
+        )
+        .header("x-tile-width", width)
+        .header("x-tile-height", height)
+        .body(Cow::Owned(bytes))
+        .unwrap_or_else(|_| status_response(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
 fn status_response(status: StatusCode) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .status(status)
@@ -191,6 +207,13 @@ fn truncate(uri: &str) -> &str {
 
 fn route(engine: &EngineHandle, uri: &str) -> Response<Cow<'static, [u8]>> {
     if let Some((key, generation)) = parse_tile_uri(uri) {
+        if uri.contains("fmt=rgba") {
+            return match engine.tile_rgba(key.page, key.dpi, key.col, key.row, generation) {
+                Ok(Some(image)) => rgba_response(image.width, image.height, image.data),
+                Ok(None) => status_response(StatusCode::NO_CONTENT),
+                Err(_) => status_response(StatusCode::INTERNAL_SERVER_ERROR),
+            };
+        }
         return match engine.tile_png(key.page, key.dpi, key.col, key.row, generation) {
             Ok(Some(png)) => png_response(png),
             // Stale generation or a key outside the page: nothing to draw yet.

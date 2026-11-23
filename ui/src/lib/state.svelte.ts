@@ -82,7 +82,7 @@ export type RenderBackend = 'gpu' | 'cpu';
 
 export const settings = $state({
   compression: 'safe' as CompressionLevel,
-  backend: 'gpu' as RenderBackend
+  backend: 'cpu' as RenderBackend
 });
 
 export const reader = $state({
