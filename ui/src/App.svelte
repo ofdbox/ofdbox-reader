@@ -32,6 +32,7 @@
     // Visual smoke tests open a mock document directly: `?screen=reader`.
     const params = new URLSearchParams(location.search);
     if (params.get('spread') === '1') reader.spread = true;
+    if (params.get('sheet') === 'settings') app.sheet = 'settings';
     if (params.get('screen') === 'reader' && app.screen === 'home') {
       void port
         .open({ name: '预览文档.ofd', bytes: new ArrayBuffer(1) })

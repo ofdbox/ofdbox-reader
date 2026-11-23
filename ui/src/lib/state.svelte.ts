@@ -73,6 +73,18 @@ export const app = $state({
   railHidden: false
 });
 
+/**
+ * Render settings from the desktop dialog. The engine port does not expose them yet, so they are
+ * kept here (and persisted) until the pipeline can apply them to the next document.
+ */
+export type CompressionLevel = 'off' | 'safe' | 'balanced' | 'aggressive';
+export type RenderBackend = 'gpu' | 'cpu';
+
+export const settings = $state({
+  compression: 'safe' as CompressionLevel,
+  backend: 'gpu' as RenderBackend
+});
+
 export const reader = $state({
   doc: null as DocInfo | null,
   page: 0,

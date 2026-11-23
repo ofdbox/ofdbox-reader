@@ -7,6 +7,8 @@
   import BrowsePanel from '../panels/BrowsePanel.svelte';
   import SearchPanel from '../panels/SearchPanel.svelte';
   import MorePanel from '../panels/MorePanel.svelte';
+  import Dialog from '../components/Dialog.svelte';
+  import RenderSettingsDialog from '../panels/RenderSettingsDialog.svelte';
   import type { MoreAction } from '../lib/more-actions';
   import { isTauri } from '../lib/engine-select';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
@@ -781,9 +783,6 @@
       <button class="round" onclick={() => toggleTheme()} aria-label="主题">
         <Icon name={app.theme === 'dark' ? 'sun' : 'moon'} size={16} />
       </button>
-      <button class="round" onclick={() => (app.sheet = 'more')} aria-label="更多">
-        <Icon name="more" size={16} />
-      </button>
     </div>
   </div>
 
@@ -902,34 +901,45 @@
   <div class="progress"><span class="fill" style="width:{progress * 100}%"></span></div>
 {/if}
 
-<Sheet open={app.sheet === 'browse'} onClose={() => (app.sheet = null)}>
-  <BrowsePanel {port} current={pageIndex} onPick={goTo} />
-</Sheet>
+{#if shell === 'mobile'}
+  <Sheet open={app.sheet === 'browse'} onClose={() => (app.sheet = null)}>
+    <BrowsePanel {port} current={pageIndex} onPick={goTo} />
+  </Sheet>
 
-<Sheet open={app.sheet === 'search'} full onClose={() => (app.sheet = null)}>
-  <SearchPanel
-    {port}
-    onBack={() => (app.sheet = null)}
-    onPick={(page) => {
-      goTo(page);
-      app.sheet = null;
-    }}
-  />
-</Sheet>
+  <Sheet open={app.sheet === 'search'} full onClose={() => (app.sheet = null)}>
+    <SearchPanel
+      {port}
+      onBack={() => (app.sheet = null)}
+      onPick={(page) => {
+        goTo(page);
+        app.sheet = null;
+      }}
+    />
+  </Sheet>
 
-<Sheet open={app.sheet === 'more'} onClose={() => (app.sheet = null)}>
-  <MorePanel
-    page={pageIndex + 1}
-    {count}
-    {zoom}
-    night={app.theme === 'dark'}
-    onAction={handleMore}
-  />
-</Sheet>
+  <Sheet open={app.sheet === 'more'} onClose={() => (app.sheet = null)}>
+    <MorePanel
+      page={pageIndex + 1}
+      {count}
+      {zoom}
+      night={app.theme === 'dark'}
+      onAction={handleMore}
+    />
+  </Sheet>
 
-<Sheet open={app.sheet === 'settings'} onClose={() => (app.sheet = null)}>
-  <SettingsPanel />
-</Sheet>
+  <Sheet open={app.sheet === 'settings'} onClose={() => (app.sheet = null)}>
+    <SettingsPanel />
+  </Sheet>
+{:else}
+  <Dialog
+    open={app.sheet === 'settings'}
+    title="渲染设置"
+    hint="更改后将重新渲染当前页面"
+    onClose={() => (app.sheet = null)}
+  >
+    <RenderSettingsDialog onClose={() => (app.sheet = null)} />
+  </Dialog>
+{/if}
 
 <style>
   /* ---------------------------------------------------------------- desktop shell */
