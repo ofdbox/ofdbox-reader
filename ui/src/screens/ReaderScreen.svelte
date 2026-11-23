@@ -148,6 +148,12 @@
     for (const bitmap of bitmaps.values()) bitmap.close();
     bitmaps.clear();
     inflight.clear();
+    // Canvases are reused across documents when the tile key is identical (same page and DPI),
+    // so the old pixels have to be wiped here; the new tiles repaint them.
+    for (const canvas of canvases.values()) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
   }
 
   function trimBitmaps(): void {
@@ -197,16 +203,35 @@
       });
   }
 
-  /** Svelte action: bind a tile canvas to the cache entry of its slot. */
-  function tileCanvas(canvas: HTMLCanvasElement, slot: TileSlot) {
-    const id = keyId(slot.key);
-    canvases.set(id, canvas);
-    const bitmap = findBitmap(slot.key);
-    if (bitmap) drawTile(canvas, bitmap);
-    // Always ask for the exact DPI: the fallback above is a scaled copy of a neighbouring
-    // bucket, replaced as soon as the sharp tile lands.
-    if (!bitmaps.has(id)) requestTile(slot.key);
+  /**
+   * Svelte action: bind a tile canvas to the cache entry of its slot.
+   *
+   * Actions run once on mount, but a new document reuses the same canvas element when the tile
+   * key matches (same page, DPI and tile index), so the slot change has to be handled by
+   * `update` — otherwise the canvas keeps the previous document's pixels.
+   */
+  function tileCanvas(canvas: HTMLCanvasElement, initial: TileSlot) {
+    let id = keyId(initial.key);
+
+    const attach = (slot: TileSlot) => {
+      const nextId = keyId(slot.key);
+      if (nextId !== id) {
+        canvases.delete(id);
+        id = nextId;
+        const ctx = canvas.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      canvases.set(id, canvas);
+      const bitmap = findBitmap(slot.key);
+      if (bitmap) drawTile(canvas, bitmap);
+      // Always ask for the exact DPI: the fallback above is a scaled copy of a neighbouring
+      // bucket, replaced as soon as the sharp tile lands.
+      if (!bitmaps.has(id)) requestTile(slot.key);
+    };
+
+    attach(initial);
     return {
+      update: attach,
       destroy() {
         canvases.delete(id);
       }
