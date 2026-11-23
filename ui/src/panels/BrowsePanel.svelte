@@ -65,51 +65,47 @@
 
   const visible = $derived(new Set(visiblePages));
 
-  /** Columns and row pitch of the grid, measured from the rendered cells. */
-  let cols = 2;
-  let rowHeight = 190;
-  /** First page of the visible window; thumbnails render top-down from here. */
+  /**
+   * The grid's columns and row pitch are not assumed: the window is computed from the real
+   * offset of every cell, because a measured column count disagreed with the CSS at some panel
+   * widths and skipped every other page.
+   */
   let visibleStart = $state(0);
 
-  function measureGrid(): void {
-    const grid = body?.querySelector('.grid') as HTMLElement | null;
-    const cell = grid?.firstElementChild as HTMLElement | null;
-    if (!grid || !cell) return;
-    const style = getComputedStyle(grid);
-    const gapX = parseFloat(style.columnGap) || 16;
-    const gapY = parseFloat(style.rowGap) || 12;
-    rowHeight = cell.offsetHeight + gapY;
-    cols = Math.max(1, Math.floor((grid.clientWidth + gapX) / (cell.offsetWidth + gapX)) || 1);
-  }
-
-  /**
-   * Window the grid from the scroll offset.
-   *
-   * The IntersectionObserver reported every one of the 1658 cells as intersecting (the grid
-   * uses content-visibility, so its cells have no stable box until painted), which queued 120
-   * thumbnails at once and overflowed the scheduler. Row arithmetic is deterministic.
-   */
   function syncVisibleRange(): void {
     if (!body || pages.length === 0) return;
-    measureGrid();
-    const firstRow = Math.max(0, Math.floor(body.scrollTop / rowHeight) - 1);
-    const lastRow = Math.ceil((body.scrollTop + body.clientHeight) / rowHeight) + 1;
-    const start = firstRow * cols;
-    visibleStart = start;
-    const end = Math.min(pages.length, (lastRow + 1) * cols);
-    if (start >= end) return;
+    const grid = body.querySelector('.grid') as HTMLElement | null;
+    if (!grid) return;
+
+    const top = body.scrollTop;
+    const height = body.clientHeight;
+    // One screen of margin above and below, so the next rows are ready before they scroll in.
+    const margin = height;
     const wanted = new Set(visiblePages);
-    for (let page = start; page < end; page += 1) wanted.add(page);
+    let first = Number.POSITIVE_INFINITY;
+
+    for (const node of Array.from(grid.children) as HTMLElement[]) {
+      const page = Number(node.dataset.page ?? '-1');
+      if (page < 0) continue;
+      const cellTop = node.offsetTop;
+      const cellBottom = cellTop + node.offsetHeight;
+      if (cellBottom < top - margin || cellTop > top + height + margin) continue;
+      wanted.add(page);
+      if (page < first) first = page;
+    }
+    if (!Number.isFinite(first)) return;
+    visibleStart = first;
+
     let next = [...wanted].sort((a, b) => a - b);
     if (next.length > 150) {
       next = next
-        .filter((page) => Math.abs(page - current) <= 90)
+        .filter((page) => Math.abs(page - first) <= 90)
         .slice(0, 150)
         .sort((a, b) => a - b);
     }
     if (next.length !== visiblePages.length) {
       visiblePages = next;
-      uiLog(`panel visible -> ${visiblePages.length} (rows ${firstRow}-${lastRow})`);
+      uiLog(`panel visible -> ${visiblePages.length} (from page ${first + 1})`);
     }
   }
 
@@ -181,6 +177,7 @@
       {#each pages as page (page)}
         <button
           class="cell"
+          data-page={page}
           onclick={() => onPick(page)}
           aria-label={`第 ${page + 1} 页`}
         >
