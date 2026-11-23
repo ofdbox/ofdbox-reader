@@ -141,6 +141,13 @@ fn render_options(state: State<'_, AppState>) -> ofdbox_reader_engine::RenderOpt
     state.engine.render_options()
 }
 
+/// Frontend diagnostics: lets the WebView report UI state to the shell's stderr, which is the
+/// only channel available when a headless probe cannot attach to the WebView.
+#[tauri::command]
+fn frontend_log(message: String) {
+    eprintln!("[ui] {message}");
+}
+
 /// Base URL the WebView must use for the custom protocol.
 ///
 /// Windows and Android intercept custom schemes as `http://<scheme>.localhost`; macOS and Linux
@@ -319,7 +326,8 @@ pub fn run() {
             engine_generation,
             set_render_options,
             render_options,
-            protocol_base
+            protocol_base,
+            frontend_log
         ])
         .register_uri_scheme_protocol("ofdbox", |ctx, request| {
             let state = ctx.app_handle().state::<AppState>();

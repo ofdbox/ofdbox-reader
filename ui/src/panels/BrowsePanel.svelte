@@ -3,6 +3,7 @@
   import Thumb from '../components/Thumb.svelte';
   import { app, reader } from '../lib/state.svelte';
   import { clearThumbnailCache } from '../lib/thumbnail-scheduler';
+  import { uiLog } from '../lib/ui-log';
   import type { BrowseTab } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
   import type { OutlineItem, ReaderPort } from '../lib/port';
@@ -51,6 +52,7 @@
     const total = current?.pageCount ?? 0;
     visiblePages = Array.from({ length: Math.min(12, total) }, (_, index) => index);
     if (body) body.scrollTop = 0;
+    uiLog(`panel doc=${current?.name ?? ''} pages=${total} seed=${visiblePages.length}`);
   });
   const pages = $derived(doc ? Array.from({ length: doc.pageCount }, (_, index) => index) : []);
 
@@ -65,19 +67,33 @@
 
   const visible = $derived(new Set(visiblePages));
 
+  /** Keep the mounted set bounded: drop the pages furthest from the one being read. */
+  function pruneVisible(anchor: number): void {
+    if (visiblePages.length <= 150) return;
+    const kept = [...visiblePages]
+      .sort((a, b) => Math.abs(a - anchor) - Math.abs(b - anchor))
+      .slice(0, 120)
+      .sort((a, b) => a - b);
+    visiblePages = kept;
+  }
+
   $effect(() => {
     const root = body;
     if (!root || typeof IntersectionObserver === 'undefined') return;
     const io = new IntersectionObserver(
       (entries) => {
-        const next = new Set(visiblePages);
+        // Add-only: removing on the way out made the set churn while the grid settled, and a
+        // cell that was un-observed once never requested its thumbnail again.
+        const additions: number[] = [];
         for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
           const page = Number((entry.target as HTMLElement).dataset.page ?? '-1');
-          if (page < 0) continue;
-          if (entry.isIntersecting) next.add(page);
-          else next.delete(page);
+          if (page >= 0 && !visiblePages.includes(page)) additions.push(page);
         }
-        visiblePages = [...next].sort((a, b) => a - b);
+        if (additions.length === 0) return;
+        visiblePages = [...visiblePages, ...additions].sort((a, b) => a - b);
+        pruneVisible(current);
+        uiLog(`panel +${additions.length} visible -> ${visiblePages.length}`);
       },
       { root, rootMargin: '240px 0px' }
     );
@@ -263,7 +279,7 @@
     gap: 6px;
     /* Let the browser skip layout/paint for rows that are far off-screen. */
     content-visibility: auto;
-    contain-intrinsic-size: 104px 168px;
+    contain-intrinsic-size: auto 190px;
   }
 
   .frame {

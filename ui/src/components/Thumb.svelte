@@ -6,6 +6,7 @@
     storeThumbnail,
     thumbnails
   } from '../lib/thumbnail-scheduler';
+  import { uiLog } from '../lib/ui-log';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -66,6 +67,7 @@
         })
         .catch((error: unknown) => {
           if (cancelled || error instanceof ThumbnailCancelled) return;
+          uiLog("thumb " + page + " failed: " + String(error));
           // One retry: a thumbnail can fail while the engine is busy with a page render.
           if (attempt === 0) setTimeout(() => !cancelled && load(1), 250);
         });
