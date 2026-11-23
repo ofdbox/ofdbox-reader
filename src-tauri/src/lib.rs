@@ -1,4 +1,4 @@
-﻿//! OFDBox Reader shell: Tauri 2 commands and the `ofdbox://` pixel transport.
+//! OFDBox Reader shell: Tauri 2 commands and the `ofdbox://` pixel transport.
 //!
 //! The UI never receives document bytes from the shell. It asks for metadata through
 //! commands and for pixels through the custom protocol:
@@ -115,10 +115,13 @@ fn engine_generation(state: State<'_, AppState>) -> u64 {
     state.engine.generation()
 }
 
-/// Base URL the WebView must use for the custom protocol (platform specific).
+/// Base URL the WebView must use for the custom protocol.
+///
+/// Windows and Android intercept custom schemes as `http://<scheme>.localhost`; macOS and Linux
+/// serve them natively as `<scheme>://localhost`.
 #[tauri::command]
 fn protocol_base() -> &'static str {
-    if cfg!(windows) {
+    if cfg!(windows) || cfg!(target_os = "android") {
         "http://ofdbox.localhost"
     } else {
         "ofdbox://localhost"
@@ -193,6 +196,10 @@ fn parse_thumb_uri(uri: &str) -> Option<(usize, u32)> {
 }
 
 /// Start the reader window.
+///
+/// The mobile attribute exports this as the entry point the Android/iOS runtime calls; without it
+/// the linker treats the whole app as dead code and the library links almost empty.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let engine = EngineHandle::spawn(None);
     engine.set_fonts(
@@ -207,8 +214,9 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(AppState { engine })
         .setup(|app| {
-            // The mobile shell is designed for a phone-shaped viewport; size the window like one
-            // and keep it inside that range instead of relying on the config being rebuilt.
+            // The mobile shell is designed for a phone-shaped viewport; on desktop the window
+            // is sized like one (mobile ignores window metrics entirely).
+            #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(360.0, 640.0)));
                 let _ = window.set_max_size(Some(tauri::LogicalSize::new(480.0, 1000.0)));

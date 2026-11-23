@@ -41,6 +41,7 @@ $progs = "$env:LOCALAPPDATA\Programs"
 $env:JAVA_HOME  = "$progs\jdk17"                    # Temurin 17
 $env:ANDROID_HOME = "$progs\android-sdk"
 $env:NDK_HOME   = "$progs\android-sdk\ndk\27.0.12077973"
+$env:CARGO_PROFILE_DEV_DEBUG = "0"                  # a debug .so with DWARF is ~430 MB
 
 cd src-tauri
 cargo tauri android build --debug --apk --target aarch64   # APK under gen/android/app/build/outputs
@@ -50,6 +51,23 @@ cargo tauri android dev                                    # device/emulator wit
 Documents are opened by URI: `tauri-plugin-fs` resolves Android `content://` URIs to a file
 descriptor inside Rust (`read_document`), because Tauri's IPC cannot carry raw bodies on Android.
 `minSdk` is 24; `compileSdk`/`targetSdk` come from the generated Gradle project.
+
+Windows notes (no Developer Mode / admin token on the build machine):
+
+- `cargo-mobile2` creates the `jniLibs` link with `std::os::windows::fs::symlink_file`, which needs
+  `SeCreateSymbolicLinkPrivilege`. Without it the build stops with "Creation symbolic link is not
+  allowed". A locally patched `cargo-mobile2` (copy instead of symlink) is installed outside the
+  repository; enable Developer Mode to use the stock CLI instead.
+- If the CLI stalls while packaging, the APK can be produced directly, since the staged files are
+  what Gradle needs:
+  ```powershell
+  # stage what `tauri android build` would stage
+  Copy-Item ui\dist\* src-tauri\gen\android\app\src\main\assets\ -Recurse -Force
+  cd src-tauri\gen\android
+  .\gradlew.bat assembleDebug -PtargetList=aarch64 -x rustBuildArm64Debug --no-daemon
+  ```
+- The wasm engine (`5 MB`) is still bundled because the UI imports it lazily; exclude it from the
+  APK once the native port is the only target.
 
 `?engine=wasm` boots the real engine instead of the mock (build it first with
 `pwsh scripts/build-wasm.ps1`, which needs the wasm32 target and `wasm-bindgen`):
