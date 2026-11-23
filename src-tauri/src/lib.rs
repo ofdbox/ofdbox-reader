@@ -1,21 +1,22 @@
-//! OFDBox Reader shell: Tauri 2 commands and the `ofdbox://` pixel transport.
+﻿//! OFDBox Reader shell: Tauri 2 commands and the `ofdbox://` pixel transport.
 //!
 //! The UI never receives document bytes from the shell. It asks for metadata through
 //! commands and for pixels through the custom protocol:
 //!
-//! - `GET {base}/tile/{page}/{dpi}/{col}/{row}.png?g={generation}` → PNG tile
-//! - `GET {base}/thumb/{page}.png?w={width}` → PNG thumbnail
+//! - `GET {base}/tile/{page}/{dpi}/{col}/{row}.png?g={generation}` 鈫?PNG tile
+//! - `GET {base}/thumb/{page}.png?w={width}` 鈫?PNG thumbnail
 //!
 //! `base` is platform specific; the UI asks [`protocol_base`] once at startup. All engine work
 //! happens on the document thread behind [`EngineHandle`].
 
 use std::borrow::Cow;
-use std::path::Path;
+
 
 use ofdbox_reader_engine::{DocInfo, EngineError, EngineHandle, EngineStats, SearchHit};
 use ofdbox_reader_view::parse_tile_uri;
 use tauri::http::{Response, StatusCode, header};
 use tauri::{Manager, State};
+use tauri_plugin_fs::{FilePath, FsExt, OpenOptions as FsOpenOptions};
 
 /// Fonts bundled with the app (Noto GB2312 subsets, SIL OFL 1.1; see ui/public/fonts/OFL.txt).
 const FONTS: &[(&str, &[u8])] = &[
@@ -38,16 +39,57 @@ struct AppState {
     engine: EngineHandle,
 }
 
+/// Read a document from a filesystem path or from an Android `content://` URI.
+///
+/// Tauri's IPC cannot carry raw bodies on Android, so the bytes are read inside the shell:
+/// `tauri-plugin-fs` resolves a content URI to a file descriptor through the platform API.
+fn read_document(app: &tauri::AppHandle, path: &str) -> std::io::Result<Vec<u8>> {
+    if path.starts_with("content://") || path.starts_with("file://") {
+        let file_path: FilePath = path.parse().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid document URI")
+        })?;
+        let mut options = FsOpenOptions::new();
+        options.read(true);
+        let mut file = app.fs().open(file_path, options.clone())?;
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        file.read_to_end(&mut bytes)?;
+        return Ok(bytes);
+    }
+    std::fs::read(path)
+}
+
+/// File name to show for a path or URI.
+fn document_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    let last = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("document")
+        .to_owned();
+    // Android SAF URIs end in a numeric document id; keep a readable fallback for those.
+    if last.chars().all(|character| character.is_ascii_digit()) || last.is_empty() {
+        "document".to_owned()
+    } else {
+        last
+    }
+}
+
 #[tauri::command]
 async fn open_document(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     path: String,
     password: Option<String>,
 ) -> Result<DocInfo, EngineError> {
     let engine = state.engine.clone();
-    tauri::async_runtime::spawn_blocking(move || engine.open_path(Path::new(&path), password))
-        .await
-        .map_err(|error| EngineError::new("engine", error.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes =
+            read_document(&app, &path).map_err(|error| EngineError::new("io", error.to_string()))?;
+        engine.open_bytes(&document_name(&path), bytes, password)
+    })
+    .await
+    .map_err(|error| EngineError::new("engine", error.to_string()))?
 }
 
 #[tauri::command]
@@ -162,6 +204,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .manage(AppState { engine })
         .setup(|app| {
             // The mobile shell is designed for a phone-shaped viewport; size the window like one
