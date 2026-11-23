@@ -84,6 +84,18 @@ artifact exists.
 
 ## Layout
 
+One component set serves both shells, chosen by width in `App.svelte` (`matchMedia(min-width:
+900px)`):
+
+| Width | Shell |
+|---|---|
+| < 900px | Phone: `TopBar`, bottom `PagePill`, sheets. Inside Tauri the window fills the frame. |
+| ≥ 900px | Desktop: left rail (outline / thumbnails / bookmarks / search), toolbar with page and zoom controls, status bar, keyboard shortcuts. |
+
+Desktop keys: `←`/`PageUp` previous page, `→`/`PageDown` next page, `+`/`-` zoom, `Home`/`End`
+first/last page. The Tauri window opens at 1280×860 (min 420×560), so shrinking it falls back to
+the phone layout. `?screen=reader` opens a mock document for visual checks without a file.
+
 ```text
 src/
   main.ts               mount point

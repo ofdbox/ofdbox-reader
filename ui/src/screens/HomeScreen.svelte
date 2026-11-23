@@ -12,9 +12,11 @@
 
   interface Props {
     port: ReaderPort;
+    /** Desktop layout: the hero and the recent list sit side by side. */
+    wide?: boolean;
   }
 
-  const { port }: Props = $props();
+  const { port, wide = false }: Props = $props();
 
   let picker = $state<HTMLInputElement | null>(null);
   let busy = $state(false);
@@ -173,7 +175,7 @@
   </button>
 </header>
 
-<div class="body">
+<div class="body" class:wide>
   <section class="hero">
     <span class="big-mark"><Icon name="file" size={30} /></span>
     <h2>{strings.homeTitle}</h2>
@@ -262,6 +264,33 @@
     overflow: auto;
     padding: 16px 20px 0;
     -webkit-overflow-scrolling: touch;
+  }
+
+  /* Desktop: hero and recents side by side, centred in a readable column. */
+  .body.wide {
+    display: grid;
+    grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
+    gap: 48px;
+    align-items: start;
+    width: 100%;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 40px 40px 0;
+    box-sizing: border-box;
+  }
+
+  .body.wide .hero {
+    align-items: flex-start;
+    padding-top: 8px;
+    text-align: left;
+  }
+
+  .body.wide .hero p {
+    text-align: left;
+  }
+
+  .body.wide .open-btn {
+    align-self: stretch;
   }
 
   .hero {

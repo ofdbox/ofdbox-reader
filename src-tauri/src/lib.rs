@@ -218,9 +218,10 @@ pub fn run() {
             // is sized like one (mobile ignores window metrics entirely).
             #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_min_size(Some(tauri::LogicalSize::new(360.0, 640.0)));
-                let _ = window.set_max_size(Some(tauri::LogicalSize::new(480.0, 1000.0)));
-                let _ = window.set_size(tauri::LogicalSize::new(420.0, 900.0));
+                // Responsive: narrow windows keep the phone shell, wide ones switch to the
+                // desktop layout, so only a sane minimum is enforced here.
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(420.0, 560.0)));
+                let _ = window.set_size(tauri::LogicalSize::new(1280.0, 860.0));
                 let _ = window.center();
                 let size = window.inner_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
                 let scale = window.scale_factor().unwrap_or(1.0);

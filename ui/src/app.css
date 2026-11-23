@@ -19,6 +19,8 @@
   --surface-2: #f7f8fa;
   --hairline: #edeff3;
   --border: #e4e7ed;
+  --surface: #ffffff;
+  --hover: #f1f3f7;
   --border-2: #d5dae3;
   --track: #e1e5ec;
   --track-2: #e4e7ed;
@@ -64,6 +66,8 @@
   --surface-2: #1b1f26;
   --hairline: #242a33;
   --border: #2b323d;
+  --surface: #171b21;
+  --hover: #22272f;
   --border-2: #333b48;
   --track: #2b323d;
   --track-2: #333b48;
@@ -136,6 +140,22 @@ body {
   border: 0;
   border-radius: 0;
   box-shadow: none;
+}
+
+/* Desktop layout: the window is the application, not a phone preview. */
+@media (min-width: 900px) {
+  #app {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .app-shell:not([data-embedded='true']) {
+    max-width: none;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 
 button {

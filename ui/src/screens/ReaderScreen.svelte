@@ -22,9 +22,11 @@
 
   interface Props {
     port: ReaderPort;
+    /** `desktop` renders the sidebar/toolbar shell; `mobile` keeps the phone chrome. */
+    shell?: 'mobile' | 'desktop';
   }
 
-  const { port }: Props = $props();
+  const { port, shell = 'mobile' }: Props = $props();
 
   const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
 
@@ -44,6 +46,8 @@
   let stage = $state<HTMLElement | null>(null);
   let viewport = $state({ w: 390, h: 640 });
   let mounted = $state<PageTiles[]>([]);
+  /** Desktop rail: whether the search tab is showing instead of the outline/thumbnails. */
+  let railSearch = $state(false);
 
   const doc = $derived(reader.doc);
   const count = $derived(doc?.pageCount ?? 0);
@@ -427,6 +431,46 @@
     }
   }
 
+  /** Desktop shortcuts: page navigation and zoom without touching the toolbar. */
+  $effect(() => {
+    if (shell !== 'desktop') return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || target?.isContentEditable) return;
+      switch (event.key) {
+        case 'ArrowLeft':
+        case 'PageUp':
+          goTo(pageIndex - 1);
+          break;
+        case 'ArrowRight':
+        case 'PageDown':
+          goTo(pageIndex + 1);
+          break;
+        case '+':
+        case '=':
+          zoomBy(1.25);
+          break;
+        case '-':
+        case '_':
+          zoomBy(1 / 1.25);
+          break;
+        case 'Home':
+          goTo(0);
+          break;
+        case 'End':
+          goTo(count - 1);
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   function handleMore(action: MoreAction): void {
     switch (action) {
       case 'outline':
@@ -477,63 +521,122 @@
   }
 </script>
 
-<TopBar
-  title={doc?.name ?? strings.appName}
-  onBack={closeReader}
-  onSearch={() => (app.sheet = 'search')}
-  onMore={() => (app.sheet = 'more')}
-/>
-<div class="hairline"></div>
-
-<main
-  class="stage"
-  class:pannable={canPan}
-  class:dragging
-  bind:this={stage}
-  use:blockNativePinch
-  onscroll={handleScroll}
-  onpointerdown={onStagePointerDown}
-  onpointermove={onStagePointerMove}
-  onpointerup={endPointer}
-  onpointercancel={endPointer}
->
-  <div
-    class="content"
-    style="width:{layout.totalWidth}px;height:{layout.totalHeight}px;transform:{pinching
-      ? `scale(${previewScale})`
-      : 'none'};transform-origin:{pinching
-      ? `${pinchFocus.x * pinchStartZoom}px ${pinchFocus.y * pinchStartZoom}px`
-      : '0 0'}"
+{#snippet stageView()}
+  <main
+    class="stage"
+    class:pannable={canPan}
+    class:dragging
+    bind:this={stage}
+    use:blockNativePinch
+    onscroll={handleScroll}
+    onpointerdown={onStagePointerDown}
+    onpointermove={onStagePointerMove}
+    onpointerup={endPointer}
+    onpointercancel={endPointer}
   >
-    {#each mounted as page (page.page)}
-      <div
-        class="page"
-        style="left:{page.x}px;top:{page.y}px;width:{page.w}px;height:{page.h}px"
-      >
-        {#each page.slots as slot (keyId(slot.key))}
-          <canvas
-            use:tileCanvas={slot}
-            class="tile"
-            style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
-          ></canvas>
-        {/each}
-      </div>
-    {/each}
-  </div>
-</main>
+    <div
+      class="content"
+      style="width:{layout.totalWidth}px;height:{layout.totalHeight}px;transform:{pinching
+        ? `scale(${previewScale})`
+        : 'none'};transform-origin:{pinching
+        ? `${pinchFocus.x * pinchStartZoom}px ${pinchFocus.y * pinchStartZoom}px`
+        : '0 0'}"
+    >
+      {#each mounted as page (page.page)}
+        <div
+          class="page"
+          style="left:{page.x}px;top:{page.y}px;width:{page.w}px;height:{page.h}px"
+        >
+          {#each page.slots as slot (keyId(slot.key))}
+            <canvas
+              use:tileCanvas={slot}
+              class="tile"
+              style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
+            ></canvas>
+          {/each}
+        </div>
+      {/each}
+    </div>
+  </main>
+{/snippet}
 
-<div class="pill-row">
-  <PagePill
-    page={pageIndex + 1}
-    {count}
-    {zoom}
-    onPrev={() => goTo(pageIndex - 1)}
-    onNext={() => goTo(pageIndex + 1)}
-    onZoomOut={() => zoomBy(1 / 1.25)}
-    onZoomIn={() => zoomBy(1.25)}
+{#if shell === 'desktop'}
+  <div class="desktop">
+    <aside class="rail">
+      <div class="rail-head">
+        <button class="rail-back" onclick={closeReader} aria-label="返回">←</button>
+        <span class="rail-title" title={doc?.name ?? ''}>{doc?.name ?? strings.appName}</span>
+        <button
+          class="rail-back"
+          class:active={railSearch}
+          onclick={() => (railSearch = !railSearch)}
+          aria-label="搜索">⌕</button
+        >
+      </div>
+      <div class="rail-body">
+        {#if railSearch}
+          <SearchPanel {port} onBack={() => (railSearch = false)} onPick={goTo} />
+        {:else}
+          <BrowsePanel {port} current={pageIndex} onPick={goTo} />
+        {/if}
+      </div>
+    </aside>
+
+    <section class="desk-main">
+      <header class="desk-bar">
+        <span class="desk-name" title={doc?.name ?? ''}>{doc?.name ?? strings.appName}</span>
+        <div class="desk-tools">
+          <button onclick={() => goTo(pageIndex - 1)} disabled={pageIndex <= 0}>上一页</button>
+          <span class="desk-page">{pageIndex + 1} / {count}</span>
+          <button onclick={() => goTo(pageIndex + 1)} disabled={pageIndex >= count - 1}>
+            下一页
+          </button>
+          <span class="sep"></span>
+          <button onclick={() => zoomBy(1 / 1.25)} aria-label="缩小">−</button>
+          <span class="desk-zoom">{Math.round(zoom * 100)}%</span>
+          <button onclick={() => zoomBy(1.25)} aria-label="放大">+</button>
+          <button
+            onclick={() => {
+              reader.fitMode = true;
+              reader.zoom = fitWidthZoom(viewport.w, doc?.pageSizesMm ?? []);
+            }}>自适应</button
+          >
+          <span class="sep"></span>
+          <button onclick={() => (reader.continuous = !reader.continuous)}>
+            {reader.continuous ? '连续滚动' : '单页'}
+          </button>
+          <button onclick={toggleTheme}>{app.theme === 'dark' ? '日间' : '夜间'}</button>
+        </div>
+      </header>
+      {@render stageView()}
+      <footer class="desk-status">
+        <span>第 {pageIndex + 1} 页 / 共 {count} 页</span>
+        <span>{Math.round(progress * 100)}%</span>
+      </footer>
+    </section>
+  </div>
+{:else}
+  <TopBar
+    title={doc?.name ?? strings.appName}
+    onBack={closeReader}
+    onSearch={() => (app.sheet = 'search')}
+    onMore={() => (app.sheet = 'more')}
   />
-</div>
-<div class="progress"><span class="fill" style="width:{progress * 100}%"></span></div>
+  <div class="hairline"></div>
+  {@render stageView()}
+  <div class="pill-row">
+    <PagePill
+      page={pageIndex + 1}
+      {count}
+      {zoom}
+      onPrev={() => goTo(pageIndex - 1)}
+      onNext={() => goTo(pageIndex + 1)}
+      onZoomOut={() => zoomBy(1 / 1.25)}
+      onZoomIn={() => zoomBy(1.25)}
+    />
+  </div>
+  <div class="progress"><span class="fill" style="width:{progress * 100}%"></span></div>
+{/if}
 
 <Sheet open={app.sheet === 'browse'} onClose={() => (app.sheet = null)}>
   <BrowsePanel {port} current={pageIndex} onPick={goTo} />
@@ -565,6 +668,140 @@
 </Sheet>
 
 <style>
+  /* ---------------------------------------------------------------- desktop shell */
+
+  .desktop {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .rail {
+    display: flex;
+    flex-direction: column;
+    width: 300px;
+    min-width: 260px;
+    max-width: 340px;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .rail-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 52px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .rail-back {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    font-size: 16px;
+    color: var(--muted);
+  }
+
+  .rail-back:hover,
+  .rail-back.active {
+    background: var(--hover);
+    color: var(--ink);
+  }
+
+  .rail-title {
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rail-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .desk-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--stage);
+  }
+
+  .desk-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    height: 52px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .desk-name {
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .desk-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .desk-tools button {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: var(--ink);
+  }
+
+  .desk-tools button:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .desk-tools button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  .desk-page,
+  .desk-zoom {
+    min-width: 56px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    color: var(--muted-2);
+  }
+
+  .desk-tools .sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 4px;
+    background: var(--border);
+  }
+
+  .desk-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 28px;
+    padding: 0 16px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--muted-2);
+    background: var(--surface);
+  }
+
   .stage {
     position: relative;
     flex: 1 1 auto;
