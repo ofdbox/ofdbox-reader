@@ -115,6 +115,32 @@ fn engine_generation(state: State<'_, AppState>) -> u64 {
     state.engine.generation()
 }
 
+/// Apply the render settings dialog: compaction changes the scene immediately (the returned
+/// generation tells the UI to reload its tiles); the backend applies to the next document.
+#[tauri::command]
+fn set_render_options(
+    state: State<'_, AppState>,
+    compact: String,
+    backend: String,
+) -> Result<f64, EngineError> {
+    use ofdbox_reader_view::CompactLevel;
+    let level = match compact.as_str() {
+        "off" => CompactLevel::Off,
+        "balanced" => CompactLevel::Balanced,
+        "aggressive" => CompactLevel::Aggressive,
+        _ => CompactLevel::Safe,
+    };
+    let applied = state.engine.set_backend(&backend)?;
+    eprintln!("[ofdbox] render backend for the next document: {applied}");
+    let generation = state.engine.set_compact_level(level);
+    Ok(generation as f64)
+}
+
+#[tauri::command]
+fn render_options(state: State<'_, AppState>) -> ofdbox_reader_engine::RenderOptionsInfo {
+    state.engine.render_options()
+}
+
 /// Base URL the WebView must use for the custom protocol.
 ///
 /// Windows and Android intercept custom schemes as `http://<scheme>.localhost`; macOS and Linux
@@ -266,6 +292,8 @@ pub fn run() {
             search,
             engine_stats,
             engine_generation,
+            set_render_options,
+            render_options,
             protocol_base
         ])
         .register_uri_scheme_protocol("ofdbox", |ctx, request| {

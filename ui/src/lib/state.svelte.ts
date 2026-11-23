@@ -94,6 +94,8 @@ export const reader = $state({
   continuous: true,
   /** Desktop two-page spread. */
   spread: false,
+  /** Bumped when the engine content changes without a new document (e.g. compaction). */
+  reloadToken: 0,
   query: '',
   hits: [] as SearchHit[],
   searching: false,

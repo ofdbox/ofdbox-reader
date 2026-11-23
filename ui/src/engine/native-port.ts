@@ -9,7 +9,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { PortError } from '../lib/port';
-import type { DocInfo, OutlineItem, ReaderPort, SearchHit, TileKey } from '../lib/port';
+import type {
+  DocInfo,
+  OutlineItem,
+  ReaderPort,
+  RenderOptionsInput,
+  RenderOptionsState,
+  SearchHit,
+  TileKey
+} from '../lib/port';
 
 interface RawDocInfo {
   name: string;
@@ -127,6 +135,27 @@ export async function createNativePort(): Promise<ReaderPort> {
 
     async outline() {
       return outline;
+    },
+
+    /** Compaction applies immediately; the backend is picked up by the next document. */
+    async setRenderOptions(options: RenderOptionsInput): Promise<RenderOptionsState> {
+      try {
+        await invoke<number>('set_render_options', {
+          compact: options.compact,
+          backend: options.backend
+        });
+      } catch (error) {
+        throw toPortError(error);
+      }
+      generation = await invoke<number>('engine_generation');
+      return { compact: options.compact, backend: options.backend };
+    },
+
+    async renderOptions(): Promise<RenderOptionsState> {
+      const info = await invoke<{ compact: RenderOptionsState['compact']; backend: RenderOptionsState['backend'] }>(
+        'render_options'
+      );
+      return { compact: info.compact, backend: info.backend };
     },
 
     async close() {

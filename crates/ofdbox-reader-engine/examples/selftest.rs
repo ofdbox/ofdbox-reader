@@ -58,6 +58,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let thumb = engine.thumbnail_png(0, 200)?;
     println!("thumbnail: {} bytes, png={}", thumb.len(), is_png(&thumb));
 
+    // Compaction presets: the generation bumps and the rasterized bytes change per level.
+    use ofdbox_reader_view::CompactLevel;
+    for (name, level) in [
+        ("off", CompactLevel::Off),
+        ("safe", CompactLevel::Safe),
+        ("balanced", CompactLevel::Balanced),
+        ("aggressive", CompactLevel::Aggressive),
+    ] {
+        let generation = engine.set_compact_level(level);
+        let started = Instant::now();
+        let tile = engine.tile_png(0, 96, 0, 0, generation)?;
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "compact={name:>10} generation={generation} tile={} bytes ({elapsed:.1} ms)",
+            tile.map(|png| png.len()).unwrap_or(0)
+        );
+    }
+
     let hits = engine.search("通知")?;
     println!("search: {} pages, {} rects", hits.len(), hits.iter().map(|h| h.count).sum::<usize>());
     println!("stats: {:?}", engine.stats());

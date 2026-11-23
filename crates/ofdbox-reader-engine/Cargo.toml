@@ -10,7 +10,8 @@ description = "OFDBox Reader native engine port: a serialized document session f
 
 [dependencies]
 ofdbox-folio.workspace = true
-ofdbox-reader-view.workspace = true
+# The shell can switch to folio's wgpu rasterizer; the desktop app uses the same feature.
+ofdbox-reader-view = { workspace = true, features = ["wgpu27"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

@@ -267,16 +267,19 @@
   }
 
   let lastDoc: unknown = null;
+  let lastReload = 0;
 
   $effect(() => {
     void layout;
     void viewport.w;
     void viewport.h;
+    void reader.reloadToken;
     // A new document invalidates every cached tile; a zoom only changes the DPI bucket, and
     // the old buckets stay cached so the canvases can show a scaled copy until the sharp
     // tiles arrive (no blank page while a pinch settles).
-    if (lastDoc !== reader.doc) {
+    if (lastDoc !== reader.doc || lastReload !== reader.reloadToken) {
       lastDoc = reader.doc;
+      lastReload = reader.reloadToken;
       dropBitmaps();
     }
     syncTiles();
@@ -934,10 +937,10 @@
   <Dialog
     open={app.sheet === 'settings'}
     title="渲染设置"
-    hint="更改后将重新渲染当前页面"
+    hint="压缩级别立即生效；渲染后端在下一次打开文档时生效"
     onClose={() => (app.sheet = null)}
   >
-    <RenderSettingsDialog onClose={() => (app.sheet = null)} />
+    <RenderSettingsDialog {port} onClose={() => (app.sheet = null)} />
   </Dialog>
 {/if}
 

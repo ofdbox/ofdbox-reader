@@ -7,7 +7,16 @@
  */
 
 import { PortError } from '../lib/port';
-import type { DocInfo, FontFaceInput, OutlineItem, ReaderPort, SearchHit, TileKey } from '../lib/port';
+import type {
+  DocInfo,
+  FontFaceInput,
+  OutlineItem,
+  ReaderPort,
+  RenderOptionsInput,
+  RenderOptionsState,
+  SearchHit,
+  TileKey
+} from '../lib/port';
 
 interface BitmapPayload {
   width: number;
@@ -43,6 +52,8 @@ interface WasmEngine {
   outline(): RawOutline[];
   search(query: string): RawHit[];
   setFonts(fonts: { name: string; bytes: Uint8Array }[]): void;
+  setCompactLevel(level: string): number;
+  backend(): string;
   stats(): unknown;
   close(): void;
 }
@@ -148,6 +159,16 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
       engine.setFonts(
         fonts.map((font) => ({ name: font.name, bytes: new Uint8Array(font.bytes) }))
       );
+    },
+
+    /** The wasm build only has the CPU rasterizer; compaction applies immediately. */
+    async setRenderOptions(options: RenderOptionsInput): Promise<RenderOptionsState> {
+      generation = engine.setCompactLevel(options.compact);
+      return { compact: options.compact, backend: 'cpu' };
+    },
+
+    async renderOptions(): Promise<RenderOptionsState> {
+      return { compact: 'safe', backend: 'cpu' };
     },
 
     async outline() {

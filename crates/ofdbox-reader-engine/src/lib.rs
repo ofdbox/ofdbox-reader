@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use ofdbox_reader_view::{TileImage, TileKey, TileSource, encode_png};
+use ofdbox_reader_view::{BackendKind, CompactLevel, TileImage, TileKey, TileSource, encode_png};
 use serde::Serialize;
 
 /// Default tile cache budget in MiB.
@@ -91,6 +91,21 @@ struct State {
     source: TileSource,
     fonts: Vec<(String, Arc<[u8]>)>,
     fallback: Option<Arc<[u8]>>,
+    /// Scene compaction preset, applied to the next document and live changes.
+    compact: CompactLevel,
+    /// Rasterizer for the next document (`with_wgpu` when available).
+    backend: BackendKind,
+}
+
+/// Build the rasterizer for a backend, falling back to the CPU path when wgpu is unavailable.
+fn build_source(budget_bytes: usize, backend: BackendKind) -> TileSource {
+    if backend == BackendKind::Wgpu {
+        match TileSource::with_wgpu(budget_bytes) {
+            Ok(source) => return source,
+            Err(error) => eprintln!("[engine] wgpu backend unavailable, using CPU: {error}"),
+        }
+    }
+    TileSource::new(budget_bytes)
 }
 
 /// The native engine: open a document, serve metadata and rasterized tiles.
@@ -110,9 +125,42 @@ impl Engine {
                 source: TileSource::new(budget_bytes),
                 fonts: Vec::new(),
                 fallback: None,
+                compact: CompactLevel::Safe,
+                backend: BackendKind::Cpu,
             }),
             budget_bytes,
         }
+    }
+
+    /// Scene compaction preset: clears the tile cache and bumps the generation, because the
+    /// scene the tiles are rasterized from changes.
+    pub fn set_compact_level(&self, level: CompactLevel) -> u64 {
+        let mut state = self.state.lock().expect("engine state");
+        state.compact = level;
+        state.source.set_compact_level(level);
+        let generation = state.source.core().generation() + 1;
+        state.source.set_generation(generation);
+        generation
+    }
+
+    /// Rasterizer for the *next* document: switching backend rebuilds the source, so it needs a
+    /// reopen (the shell keeps the path or bytes).
+    pub fn set_backend(&self, backend: BackendKind) {
+        let mut state = self.state.lock().expect("engine state");
+        state.backend = backend;
+    }
+
+    /// Backend in use (`cpu` | `gpu`).
+    pub fn backend(&self) -> &'static str {
+        match self.state.lock().expect("engine state").backend {
+            BackendKind::Cpu => "cpu",
+            BackendKind::Wgpu => "gpu",
+        }
+    }
+
+    /// Compaction preset in use.
+    pub fn compact_level(&self) -> CompactLevel {
+        self.state.lock().expect("engine state").compact
     }
 
     /// Register local faces for documents whose fonts are neither embedded nor resolvable.
@@ -151,6 +199,12 @@ impl Engine {
         };
         let fonts = state.fonts.clone();
         let fallback = state.fallback.clone();
+        // A new document gets a fresh rasterizer for the selected backend and the compaction
+        // preset from the settings dialog.
+        let backend = state.backend;
+        let compact = state.compact;
+        state.source = build_source(self.budget_bytes, backend);
+        state.source.set_compact_level(compact);
         let count = state
             .source
             .open_bytes_with_hints_and_fonts(bytes, password.as_deref(), hints, fonts, fallback)
@@ -304,8 +358,40 @@ enum Request {
     SetFonts {
         fonts: Vec<(String, Vec<u8>)>,
     },
+    SetCompactLevel {
+        level: CompactLevel,
+        reply: Sender<u64>,
+    },
+    SetBackend {
+        backend: BackendKind,
+        reply: Sender<Result<String, EngineError>>,
+    },
+    RenderOptions {
+        reply: Sender<RenderOptionsInfo>,
+    },
     Close,
     Shutdown,
+}
+
+/// Current render settings, reported to the UI.
+#[derive(Clone, Debug, Serialize)]
+pub struct RenderOptionsInfo {
+    pub compact: &'static str,
+    pub backend: &'static str,
+}
+
+impl RenderOptionsInfo {
+    fn new(compact: CompactLevel, backend: &'static str) -> Self {
+        Self {
+            compact: match compact {
+                CompactLevel::Off => "off",
+                CompactLevel::Safe => "safe",
+                CompactLevel::Balanced => "balanced",
+                CompactLevel::Aggressive => "aggressive",
+            },
+            backend,
+        }
+    }
 }
 
 struct Inner {
@@ -359,6 +445,28 @@ impl EngineHandle {
     /// Register bundled fonts (see [`Engine::set_fonts`]).
     pub fn set_fonts(&self, fonts: Vec<(String, Vec<u8>)>) {
         let _ = self.inner.tx.send(Request::SetFonts { fonts });
+    }
+
+    /// Change the scene compaction preset; returns the new content generation.
+    pub fn set_compact_level(&self, level: CompactLevel) -> u64 {
+        self.call(|reply| Request::SetCompactLevel { level, reply })
+            .unwrap_or(0)
+    }
+
+    /// Choose the rasterizer for the next document (`"gpu"` falls back to CPU when unavailable).
+    pub fn set_backend(&self, backend: &str) -> Result<String, EngineError> {
+        let backend = match backend {
+            "gpu" => BackendKind::Wgpu,
+            _ => BackendKind::Cpu,
+        };
+        self.call(|reply| Request::SetBackend { backend, reply })
+            .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
+    /// Current render settings.
+    pub fn render_options(&self) -> RenderOptionsInfo {
+        self.call(|reply| Request::RenderOptions { reply })
+            .unwrap_or_else(|| RenderOptionsInfo::new(CompactLevel::Safe, "cpu"))
     }
 
     /// Open a document from bytes.
@@ -505,6 +613,16 @@ fn worker(engine: Engine, rx: Receiver<Request>) {
                 let _ = reply.send(engine.generation());
             }
             Request::SetFonts { fonts } => engine.set_fonts(fonts),
+            Request::SetCompactLevel { level, reply } => {
+                let _ = reply.send(engine.set_compact_level(level));
+            }
+            Request::SetBackend { backend, reply } => {
+                engine.set_backend(backend);
+                let _ = reply.send(Ok(engine.backend().to_owned()));
+            }
+            Request::RenderOptions { reply } => {
+                let _ = reply.send(RenderOptionsInfo::new(engine.compact_level(), engine.backend()));
+            }
             Request::Close => engine.close(),
             Request::Shutdown => break,
         }

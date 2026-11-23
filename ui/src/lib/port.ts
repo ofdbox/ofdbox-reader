@@ -9,6 +9,19 @@
 import type { PageSize } from './geometry';
 
 /** Rendering tile identity; must stay in sync with `TileKey` in Rust. */
+export type CompactLevel = 'off' | 'safe' | 'balanced' | 'aggressive';
+export type RasterBackend = 'cpu' | 'gpu';
+
+export interface RenderOptionsInput {
+  compact: CompactLevel;
+  backend: RasterBackend;
+}
+
+export interface RenderOptionsState {
+  compact: CompactLevel;
+  backend: RasterBackend;
+}
+
 export interface TileKey {
   page: number;
   dpi: number;
@@ -82,6 +95,13 @@ export interface ReaderPort {
    * Implementations that provide it let the home screen use the native file dialog.
    */
   openPath?(path: string, password?: string): Promise<DocInfo>;
+  /**
+   * Apply scene compaction and rasterizer backend. Compaction takes effect immediately and the
+   * caller must reload its tiles; the backend applies to the next document.
+   */
+  setRenderOptions?(options: RenderOptionsInput): Promise<RenderOptionsState>;
+  /** Current render settings, when the port exposes them. */
+  renderOptions?(): Promise<RenderOptionsState>;
   /** Render one tile; the returned bitmap is owned by the caller. */
   tile(key: TileKey): Promise<ImageBitmap>;
   thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;

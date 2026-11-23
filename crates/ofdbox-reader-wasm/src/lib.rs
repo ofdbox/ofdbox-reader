@@ -167,6 +167,25 @@ impl Engine {
         self.source.core().generation() as f64
     }
 
+    /// Scene compaction preset (`off` | `safe` | `balanced` | `aggressive`).
+    ///
+    /// Compaction changes the scene the tiles are rasterized from, so the tile cache is cleared
+    /// and the content generation bumped; the caller must reload its tiles.
+    #[wasm_bindgen(js_name = setCompactLevel)]
+    pub fn set_compact_level(&mut self, level: &str) -> Result<f64, JsValue> {
+        let compact = parse_compact_level(level)?;
+        self.source.set_compact_level(compact);
+        let generation = self.source.core().generation() + 1;
+        self.source.set_generation(generation);
+        Ok(generation as f64)
+    }
+
+    /// Rendering backend; the wasm build only ships the CPU rasterizer.
+    #[wasm_bindgen(js_name = backend)]
+    pub fn backend(&self) -> String {
+        "cpu".to_owned()
+    }
+
     /// RGBA8 pixels of one tile, or `null` when the tile is out of range or stale.
     #[wasm_bindgen]
     pub fn tile(
@@ -314,8 +333,18 @@ fn set(object: &Object, key: &str, value: JsValue) {
     let _ = Reflect::set(object, &JsValue::from_str(key), &value);
 }
 
-fn js_error(error: impl std::fmt::Display) -> JsValue {
-    JsValue::from_str(&error.to_string())
+fn parse_compact_level(level: &str) -> Result<ofdbox_reader_view::CompactLevel, JsValue> {
+    use ofdbox_reader_view::CompactLevel;
+    match level {
+        "off" => Ok(CompactLevel::Off),
+        "safe" => Ok(CompactLevel::Safe),
+        "balanced" => Ok(CompactLevel::Balanced),
+        "aggressive" => Ok(CompactLevel::Aggressive),
+        other => Err(js_error(format!("unknown compact level: {other}"))),
+    }
+}
+
+fn js_error(error: impl std::fmt::Display) -> JsValue {    JsValue::from_str(&error.to_string())
 }
 
 /// Structured open error: `{ code, message }`, so the UI can tell a locked document from a

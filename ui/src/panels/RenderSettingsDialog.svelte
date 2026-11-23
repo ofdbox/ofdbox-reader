@@ -1,13 +1,16 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from '../lib/Icon.svelte';
-  import { app, setTheme, settings } from '../lib/state.svelte';
+  import { app, reader, setTheme, settings, showToast } from '../lib/state.svelte';
   import type { CompressionLevel, RenderBackend } from '../lib/state.svelte';
+  import type { ReaderPort } from '../lib/port';
 
   interface Props {
+    port: ReaderPort;
     onClose: () => void;
   }
 
-  const { onClose }: Props = $props();
+  const { port, onClose }: Props = $props();
 
   const levels: { id: CompressionLevel; name: string; hint: string }[] = [
     { id: 'off', name: '关闭压缩', hint: '兼容性最好，绘制最慢' },
@@ -25,11 +28,44 @@
   let backend = $state<RenderBackend>(settings.backend);
   let theme = $state<'light' | 'dark'>(app.theme);
 
+  // The engine is the source of truth: it may be running a different preset than the last visit.
+  onMount(() => {
+    void port
+      .renderOptions?.()
+      .then((current) => {
+        compression = current.compact;
+        backend = current.backend;
+        settings.compression = current.compact;
+        settings.backend = current.backend;
+      })
+      .catch(() => {
+        /* keep the stored values */
+      });
+  });
+
   function save(): void {
     settings.compression = compression;
     settings.backend = backend;
     if (theme !== app.theme) setTheme(theme);
     onClose();
+    if (!port.setRenderOptions) {
+      showToast('当前引擎不支持渲染设置');
+      return;
+    }
+    void port
+      .setRenderOptions({ compact: compression, backend })
+      .then((applied) => {
+        settings.compression = applied.compact;
+        settings.backend = applied.backend;
+        if (applied.backend !== backend) {
+          showToast('该引擎仅支持 CPU 渲染');
+        }
+        // Compaction changes the scene: reload the tiles already on screen.
+        reader.reloadToken += 1;
+      })
+      .catch((error: unknown) => {
+        showToast(error instanceof Error ? error.message : '渲染设置未能应用');
+      });
   }
 
   function restore(): void {
@@ -78,7 +114,7 @@
   </div>
 </section>
 
-<p class="note">渲染后端与压缩级别会在引擎端口支持后应用于新打开的文档；界面主题立即生效。</p>
+<p class="note">压缩级别会重建场景缓存并立即重新渲染当前页面；渲染后端在下一次打开文档时生效。</p>
 
 <div class="actions">
   <button class="ghost" onclick={restore}>
