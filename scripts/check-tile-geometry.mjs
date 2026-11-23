@@ -145,6 +145,43 @@ const { pageLayouts, PAGE_GAP_CSS, CONTENT_PAD_X, CONTENT_PAD_Y, dpiForZoom } = 
   );
 }
 
+// --- two-page spread (desktop) --------------------------------------------------------------
+
+{
+  const { spreadLayouts, PAGE_GAP_CSS: gap, CONTENT_PAD_Y: padY } = geometry;
+  const sizes = [
+    [210, 297],
+    [210, 297],
+    [420, 297],
+    [210, 297]
+  ];
+  const spread = spreadLayouts(sizes, 0.5, 2, 1440);
+  assertColumn(spread.pages.length === 4, `spread keeps every page, got ${spread.pages.length}`);
+  assertColumn(spread.pages[0].y === padY, `spread starts at the top padding, got ${spread.pages[0].y}`);
+  assertColumn(
+    Math.abs(spread.pages[1].x - (spread.pages[0].x + spread.pages[0].w + gap)) < 0.01,
+    'second page sits right of the first with the gap'
+  );
+  assertColumn(spread.pages[1].y === spread.pages[0].y, 'a pair shares its top edge');
+  const pairHeight = Math.max(spread.pages[0].h, spread.pages[1].h);
+  assertColumn(
+    Math.abs(spread.pages[2].y - (spread.pages[0].y + pairHeight + gap)) < 0.01,
+    'the next pair starts below the taller page'
+  );
+  // A landscape page next to a portrait one still shares the row; the pair is centred as a unit.
+  const pairWidth = spread.pages[2].w + gap + spread.pages[3].w;
+  const pairLeft = spread.pages[2].x;
+  const pairRight = spread.pages[3].x + spread.pages[3].w;
+  assertColumn(
+    Math.abs(pairRight - pairLeft - pairWidth) < 0.01,
+    'pair width covers both pages and the gap'
+  );
+  assertColumn(
+    Math.abs((pairLeft + pairRight) / 2 - spread.totalWidth / 2) < 0.01,
+    'the pair is centred in the column'
+  );
+}
+
 function assertColumn(condition, message) {
   if (!condition) {
     console.error(`FAIL: ${message}`);

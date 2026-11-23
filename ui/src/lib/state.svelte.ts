@@ -78,6 +78,8 @@ export const reader = $state({
   fitMode: true,
   /** Continuous scrolling (default) vs one page at a time. */
   continuous: true,
+  /** Desktop two-page spread. */
+  spread: false,
   query: '',
   hits: [] as SearchHit[],
   searching: false,

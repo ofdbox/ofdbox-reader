@@ -17,7 +17,16 @@
     toggleTheme
   } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
-  import { clampZoom, fitWidthZoom, pageLayouts, tileGrid, tileRect } from '../lib/geometry';
+  import {
+    clampZoom,
+    fitPageZoom,
+    fitSpreadZoom,
+    fitWidthZoom,
+    pageLayouts,
+    spreadLayouts,
+    tileGrid,
+    tileRect
+  } from '../lib/geometry';
   import type { ReaderPort, TileKey, TileSlot } from '../lib/port';
 
   interface Props {
@@ -54,15 +63,18 @@
   const pageIndex = $derived(count > 0 ? Math.min(reader.page, count - 1) : 0);
   const zoom = $derived(reader.zoom);
 
-  // Continuous mode lays out every page; single-page mode only the current one.
+  // Continuous mode lays out every page; single-page mode only the current one. The desktop
+  // shell can pair pages into spreads, which keeps the same column semantics.
   const layout = $derived(
-    pageLayouts(
-      doc?.pageSizesMm ?? [],
-      zoom,
-      dpr,
-      viewport.w,
-      reader.continuous ? undefined : pageIndex
-    )
+    shell === 'desktop' && reader.spread && reader.continuous
+      ? spreadLayouts(doc?.pageSizesMm ?? [], zoom, dpr, viewport.w)
+      : pageLayouts(
+          doc?.pageSizesMm ?? [],
+          zoom,
+          dpr,
+          viewport.w,
+          reader.continuous ? undefined : pageIndex
+        )
   );
   const progress = $derived(count > 0 ? (pageIndex + 1) / count : 0);
 
@@ -227,7 +239,10 @@
 
   $effect(() => {
     if (!doc || !reader.fitMode) return;
-    reader.zoom = fitWidthZoom(viewport.w, doc.pageSizesMm);
+    reader.zoom =
+      reader.spread && reader.continuous
+        ? fitSpreadZoom(viewport.w, doc.pageSizesMm)
+        : fitWidthZoom(viewport.w, doc.pageSizesMm);
   });
 
   onMount(() => {
@@ -598,10 +613,29 @@
           <button
             onclick={() => {
               reader.fitMode = true;
-              reader.zoom = fitWidthZoom(viewport.w, doc?.pageSizesMm ?? []);
-            }}>自适应</button
+              zoomTo(
+                reader.spread && reader.continuous
+                  ? fitSpreadZoom(viewport.w, doc?.pageSizesMm ?? [])
+                  : fitWidthZoom(viewport.w, doc?.pageSizesMm ?? [])
+              );
+            }}>自适应宽度</button
+          >
+          <button
+            onclick={() => {
+              reader.fitMode = false;
+              zoomTo(fitPageZoom(viewport, doc?.pageSizesMm ?? []));
+            }}>适合页面</button
+          >
+          <button
+            onclick={() => {
+              reader.fitMode = false;
+              zoomTo(1);
+            }}>实际大小</button
           >
           <span class="sep"></span>
+          <button class:on={reader.spread} onclick={() => (reader.spread = !reader.spread)}>
+            双页
+          </button>
           <button onclick={() => (reader.continuous = !reader.continuous)}>
             {reader.continuous ? '连续滚动' : '单页'}
           </button>
@@ -773,6 +807,12 @@
   .desk-tools button:disabled {
     opacity: 0.4;
     cursor: default;
+  }
+
+  .desk-tools button.on {
+    background: var(--brand-soft);
+    color: var(--brand);
+    font-weight: 600;
   }
 
   .desk-page,

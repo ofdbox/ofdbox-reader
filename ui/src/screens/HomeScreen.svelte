@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import Icon from '../lib/Icon.svelte';
   import Sheet from '../components/Sheet.svelte';
   import PasswordSheet from '../components/PasswordSheet.svelte';
@@ -86,6 +87,11 @@
     const file = input.files?.[0];
     input.value = '';
     if (!file) return;
+    await openPickedFile(file);
+  }
+
+  /** Shared open path for the picker, drag and drop, and the native dialog. */
+  async function openPickedFile(file: File): Promise<void> {
     busy = true;
     try {
       if (needsCjkFonts(file.name)) {
@@ -108,6 +114,50 @@
       busy = false;
     }
   }
+
+  function onDragOver(event: DragEvent): void {
+    event.preventDefault();
+  }
+
+  function onDrop(event: DragEvent): void {
+    event.preventDefault();
+    const file = event.dataTransfer?.files?.[0];
+    if (file) void openPickedFile(file);
+  }
+
+  // Tauri intercepts HTML5 drags (dragDropEnabled), so files arrive through its own event.
+  onMount(() => {
+    if (!port.openPath) return;
+    let dispose: (() => void) | undefined;
+    let cancelled = false;
+    void import('@tauri-apps/api/webview').then(async ({ getCurrentWebview }) => {
+      const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+        if (event.payload.type !== 'drop') return;
+        const path = event.payload.paths[0];
+        if (!path) return;
+        busy = true;
+        openPath(path)
+          .catch((error: unknown) => {
+            if (isPasswordError(error)) {
+              locked = { path };
+              passwordWrong = error.code === 'password-invalid';
+              passwordOpen = true;
+            } else {
+              showToast(error instanceof Error ? error.message : strings.loadFailed);
+            }
+          })
+          .finally(() => {
+            busy = false;
+          });
+      });
+      if (cancelled) unlisten();
+      else dispose = unlisten;
+    });
+    return () => {
+      cancelled = true;
+      dispose?.();
+    };
+  });
 
   async function submitPassword(password: string): Promise<void> {
     if (!locked) return;
@@ -175,7 +225,14 @@
   </button>
 </header>
 
-<div class="body" class:wide>
+<div
+  class="body"
+  class:wide
+  role="region"
+  aria-label="文档列表与拖放区"
+  ondragover={onDragOver}
+  ondrop={onDrop}
+>
   <section class="hero">
     <span class="big-mark"><Icon name="file" size={30} /></span>
     <h2>{strings.homeTitle}</h2>

@@ -94,7 +94,13 @@ One component set serves both shells, chosen by width in `App.svelte` (`matchMed
 
 Desktop keys: `←`/`PageUp` previous page, `→`/`PageDown` next page, `+`/`-` zoom, `Home`/`End`
 first/last page. The Tauri window opens at 1280×860 (min 420×560), so shrinking it falls back to
-the phone layout. `?screen=reader` opens a mock document for visual checks without a file.
+the phone layout. `?screen=reader` opens a mock document for visual checks without a file and
+`&spread=1` starts in the two-page spread.
+
+Desktop-only controls: **双页** (two-page spread, pairs centred and fit as a unit),
+**自适应宽度** (fit pair when spreading), **适合页面** (fit viewport height), **实际大小** (100%).
+Documents can also be dropped onto the home screen; in the Tauri shell files arrive through the
+native drag-drop event and are opened by path, in the browser through the HTML5 drop event.
 
 ```text
 src/

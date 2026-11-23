@@ -138,6 +138,87 @@ export function pageLayouts(
   return { pages, totalWidth, totalHeight };
 }
 
+/** Zoom that fits the tallest page inside the viewport height (desktop "fit page"). */
+export function fitPageZoom(viewport: { w: number; h: number }, pages: PageSize[]): number {
+  const tallest = pages.reduce((max, page) => Math.max(max, page[1]), 0);
+  if (!(tallest > 0) || !(viewport.h > 0)) return 1;
+  const available = viewport.h - CONTENT_PAD_Y * 2 - FIT_SLACK;
+  return clampZoom(available / (tallest * PX_PER_MM));
+}
+
+/** Zoom that fits a two-page spread (both pages plus the gap) inside the viewport width. */
+export function fitSpreadZoom(viewportWidth: number, pages: PageSize[]): number {
+  const widest = pages.reduce((max, page) => Math.max(max, page[0]), 0);
+  if (!(widest > 0) || !(viewportWidth > 0)) return 1;
+  const pairWidthMm = widest * 2 + PAGE_GAP_CSS / PX_PER_MM;
+  const available = viewportWidth - CONTENT_PAD_X * 2 - FIT_SLACK;
+  return clampZoom(available / (pairWidthMm * PX_PER_MM));
+}
+
+/**
+ * Two-page spread: pages are laid out in pairs, side by side and centred as a unit.
+ *
+ * Mirrors the continuous column otherwise, so page lookup, zoom anchoring and tile mounting
+ * behave the same; only the slot positions differ.
+ */
+export function spreadLayouts(
+  pageSizes: PageSize[],
+  zoom: number,
+  dpr: number,
+  viewportWidth: number
+): { pages: PageLayout[]; totalWidth: number; totalHeight: number } {
+  const dpi = dpiBucket(dpiForZoom(zoom, dpr));
+  const pages: PageLayout[] = [];
+  if (pageSizes.length === 0) {
+    return {
+      pages,
+      totalWidth: Math.max(viewportWidth, 1),
+      totalHeight: CONTENT_PAD_Y * 2
+    };
+  }
+
+  const sizes = pageSizes.map((page) => {
+    const device = pageDeviceSize(page, dpi);
+    return { device, w: device[0] / dpr, h: device[1] / dpr };
+  });
+
+  let widestPair = 0;
+  for (let index = 0; index < sizes.length; index += 2) {
+    const left = sizes[index];
+    const right = sizes[index + 1];
+    widestPair = Math.max(widestPair, right ? left.w + PAGE_GAP_CSS + right.w : left.w);
+  }
+
+  const totalWidth = Math.max(viewportWidth, widestPair + CONTENT_PAD_X * 2);
+  let top = CONTENT_PAD_Y;
+
+  for (let index = 0; index < sizes.length; index += 2) {
+    const left = sizes[index];
+    const right = sizes[index + 1];
+    const pairWidth = right ? left.w + PAGE_GAP_CSS + right.w : left.w;
+    const pairLeft =
+      CONTENT_PAD_X + Math.max(0, (totalWidth - CONTENT_PAD_X * 2 - pairWidth) / 2);
+    const pairHeight = Math.max(left.h, right?.h ?? 0);
+
+    pages.push({ page: index, device: left.device, dpi, w: left.w, h: left.h, x: pairLeft, y: top });
+    if (right) {
+      pages.push({
+        page: index + 1,
+        device: right.device,
+        dpi,
+        w: right.w,
+        h: right.h,
+        x: pairLeft + left.w + PAGE_GAP_CSS,
+        y: top
+      });
+    }
+    top += pairHeight + PAGE_GAP_CSS;
+  }
+
+  const last = pages[pages.length - 1];
+  return { pages, totalWidth, totalHeight: last.y + last.h + CONTENT_PAD_Y };
+}
+
 /** Integer CSS boundary of a tile column/row, so neighbours share an edge. */
 export function tileBoundary(index: number, dpr: number): number {
   return Math.round((index * TILE_PX) / dpr);
