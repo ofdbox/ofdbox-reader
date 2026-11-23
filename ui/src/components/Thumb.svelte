@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { ThumbnailCancelled, thumbnails } from '../lib/thumbnail-scheduler';
   import type { ReaderPort } from '../lib/port';
 
@@ -7,7 +8,7 @@
     page: number;
     width: number;
     height: number;
-    /** Higher renders first; the current page passes 1. */
+    /** Higher renders first; the current page passes 1. Not reactive on purpose. */
     priority?: number;
   }
 
@@ -19,13 +20,18 @@
     const el = canvas;
     if (!el) return;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    el.width = Math.round(width * dpr);
-    el.height = Math.round(height * dpr);
+    const widthPx = Math.round(width * dpr);
+    const heightPx = Math.round(height * dpr);
+    // Assigning width/height clears the canvas, so only do it when the size really changes;
+    // otherwise a priority change (the current page moved) would blank the thumbnail.
+    if (el.width !== widthPx) el.width = widthPx;
+    if (el.height !== heightPx) el.height = heightPx;
     const key = `${page}@${el.width}`;
+    const order = untrack(() => priority);
     let cancelled = false;
 
     thumbnails
-      .request(key, () => port.thumbnail({ page, widthPx: el.width }), priority)
+      .request(key, () => port.thumbnail({ page, widthPx: el.width }), order)
       .then((bmp) => {
         if (cancelled) {
           bmp.close();
