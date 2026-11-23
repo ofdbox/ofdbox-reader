@@ -36,6 +36,20 @@
     void thumbVersion;
     clearThumbnailCache();
   });
+
+  /**
+   * A new document must not inherit the previous one's visible set or scroll position: the cells
+   * are keyed by page number, so a stale set made the panel request the pages it had visible
+   * last time (typically the bottom of a long document) and never the page-1 cells on screen.
+   */
+  let lastDoc: unknown = null;
+  $effect(() => {
+    const current = reader.doc;
+    if (current === lastDoc) return;
+    lastDoc = current;
+    visiblePages = [];
+    if (body) body.scrollTop = 0;
+  });
   const pages = $derived(doc ? Array.from({ length: doc.pageCount }, (_, index) => index) : []);
 
   let outline = $state<OutlineItem[]>([]);

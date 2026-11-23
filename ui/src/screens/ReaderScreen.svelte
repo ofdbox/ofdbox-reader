@@ -138,6 +138,8 @@
   const TILE_BUDGET_BYTES = 24 * 1024 * 1024;
 
   let generation = 0;
+  /** Bumped whenever the content changes (new document, compaction); part of every tile key. */
+  let docSeq = 0;
   const bitmaps = new Map<string, ImageBitmap>();
   const inflight = new Set<string>();
   /** Settled promises of in-flight tile requests, so callers can await a prefetch. */
@@ -146,20 +148,23 @@
   let jumpToken = 0;
   const canvases = new Map<string, HTMLCanvasElement>();
 
-  const keyId = (key: TileKey): string => `${key.page}/${key.dpi}/${key.col}/${key.row}`;
+  const keyId = (key: TileKey): string =>
+    `${docSeq}/${key.page}/${key.dpi}/${key.col}/${key.row}`;
 
   function dropBitmaps(): void {
     generation += 1;
+    docSeq += 1;
     for (const bitmap of bitmaps.values()) bitmap.close();
     bitmaps.clear();
     inflight.clear();
     inflightPromises.clear();
     // Canvases are reused across documents when the tile key is identical (same page and DPI),
-    // so the old pixels have to be wiped here; the new tiles repaint them.
+    // so wipe their pixels and forget them; the next sync re-registers and repaints them.
     for (const canvas of canvases.values()) {
       const ctx = canvas.getContext('2d');
       if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
+    canvases.clear();
   }
 
   function trimBitmaps(): void {
