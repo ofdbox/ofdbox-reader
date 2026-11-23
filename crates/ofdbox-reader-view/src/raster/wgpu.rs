@@ -18,9 +18,34 @@ use wgpu27 as wgpu;
 use std::sync::Arc;
 
 use ofdbox_folio::ir::{Element, Group, Page, Paint, Scene};
-use ofdbox_folio::render::{CacheBudget, WgpuBackend, WgpuCapabilities, WgpuContext, WgpuTarget};
+use ofdbox_folio::render::{
+    CacheBudget, WgpuBackend, WgpuCapabilities, WgpuContext, WgpuContextOptions, WgpuTarget,
+};
 
 use crate::raster::{BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView};
+
+/// Instance options for the rasterizer's own device.
+///
+/// `OFDBOX_WGPU_BACKEND=dx12|vulkan|gl` pins the backend so the paths can be benchmarked and
+/// so a machine with a broken driver can be worked around without a rebuild.
+fn context_options() -> WgpuContextOptions {
+    let mut options = WgpuContextOptions::default();
+    if cfg!(windows) {
+        // wgpu's default picks Vulkan here, and AMD's Vulkan path (LLPC) pays a large fixed cost
+        // per small compute dispatch: 12-14 ms per 512px tile against 8-10 ms through D3D12.
+        options.backends = wgpu::Backends::DX12;
+    }
+    if let Ok(value) = std::env::var("OFDBOX_WGPU_BACKEND") {
+        options.backends = match value.as_str() {
+            "dx12" => wgpu::Backends::DX12,
+            "vulkan" => wgpu::Backends::VULKAN,
+            "gl" => wgpu::Backends::GL,
+            "all" => wgpu::Backends::all(),
+            _ => options.backends,
+        };
+    }
+    options
+}
 
 /// wgpu rasterizer.
 pub struct WgpuRasterizer {
@@ -33,7 +58,7 @@ pub struct WgpuRasterizer {
 impl WgpuRasterizer {
     /// Create a default GPU device (desktop/tests).
     pub fn new() -> Result<Self, RasterError> {
-        let context = WgpuContext::new_blocking()?;
+        let context = WgpuContext::new_blocking_with_options(context_options())?;
         Self::from_shared(Arc::new(context))
     }
 

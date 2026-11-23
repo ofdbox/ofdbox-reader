@@ -4909,8 +4909,10 @@ version = "0.1.0"
 dependencies = [
  "ofdbox-folio",
  "ofdbox-reader-view",
+ "pollster 1.0.1",
  "serde",
  "serde_json",
+ "wgpu 27.0.1",
 ]
 
 [[package]]
