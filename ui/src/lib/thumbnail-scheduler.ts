@@ -50,7 +50,7 @@ export class ThumbnailScheduler {
   private nextSeq = 0;
   private running = false;
 
-  constructor(private readonly limit = 64) {}
+  constructor(private readonly limit = 256) {}
 
   /** Queue a render for `key`; a pending request with the same key is superseded.
    *

@@ -48,7 +48,7 @@
     const current = reader.doc;
     if (current === lastDoc) return;
     lastDoc = current;
-    // Seed the first rows so the grid paints immediately; the observer adjusts from here.
+    // Seed the first rows so the grid paints immediately; the scroll handler adjusts from here.
     const total = current?.pageCount ?? 0;
     visiblePages = Array.from({ length: Math.min(12, total) }, (_, index) => index);
     if (body) body.scrollTop = 0;
@@ -62,60 +62,78 @@
   // one synchronous wasm render per page when the sheet opens, which freezes the UI.
   let body = $state<HTMLDivElement | null>(null);
   let visiblePages = $state<number[]>([]);
-  const watched = new Map<number, HTMLElement>();
-  let observer: IntersectionObserver | null = null;
 
   const visible = $derived(new Set(visiblePages));
 
-  /** Keep the mounted set bounded: drop the pages furthest from the one being read. */
-  function pruneVisible(anchor: number): void {
-    if (visiblePages.length <= 150) return;
-    const kept = [...visiblePages]
-      .sort((a, b) => Math.abs(a - anchor) - Math.abs(b - anchor))
-      .slice(0, 120)
-      .sort((a, b) => a - b);
-    visiblePages = kept;
+  /** Columns and row pitch of the grid, measured from the rendered cells. */
+  let cols = 2;
+  let rowHeight = 190;
+
+  function measureGrid(): void {
+    const grid = body?.querySelector('.grid') as HTMLElement | null;
+    const cell = grid?.firstElementChild as HTMLElement | null;
+    if (!grid || !cell) return;
+    const style = getComputedStyle(grid);
+    const gapX = parseFloat(style.columnGap) || 16;
+    const gapY = parseFloat(style.rowGap) || 12;
+    rowHeight = cell.offsetHeight + gapY;
+    cols = Math.max(1, Math.floor((grid.clientWidth + gapX) / (cell.offsetWidth + gapX)) || 1);
   }
+
+  /**
+   * Window the grid from the scroll offset.
+   *
+   * The IntersectionObserver reported every one of the 1658 cells as intersecting (the grid
+   * uses content-visibility, so its cells have no stable box until painted), which queued 120
+   * thumbnails at once and overflowed the scheduler. Row arithmetic is deterministic.
+   */
+  function syncVisibleRange(): void {
+    if (!body || pages.length === 0) return;
+    measureGrid();
+    const firstRow = Math.max(0, Math.floor(body.scrollTop / rowHeight) - 1);
+    const lastRow = Math.ceil((body.scrollTop + body.clientHeight) / rowHeight) + 1;
+    const start = firstRow * cols;
+    const end = Math.min(pages.length, (lastRow + 1) * cols);
+    if (start >= end) return;
+    const wanted = new Set(visiblePages);
+    for (let page = start; page < end; page += 1) wanted.add(page);
+    let next = [...wanted].sort((a, b) => a - b);
+    if (next.length > 150) {
+      next = next
+        .filter((page) => Math.abs(page - current) <= 90)
+        .slice(0, 150)
+        .sort((a, b) => a - b);
+    }
+    if (next.length !== visiblePages.length) {
+      visiblePages = next;
+      uiLog(`panel visible -> ${visiblePages.length} (rows ${firstRow}-${lastRow})`);
+    }
+  }
+
+  let scrollFrame = 0;
+  function onPanelScroll(): void {
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      syncVisibleRange();
+    });
+  }
+
+  // Recompute when the grid appears, the document changes, or the panel is resized.
+  $effect(() => {
+    void pages.length;
+    void current;
+    body;
+    syncVisibleRange();
+  });
 
   $effect(() => {
     const root = body;
-    if (!root || typeof IntersectionObserver === 'undefined') return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        // Add-only: removing on the way out made the set churn while the grid settled, and a
-        // cell that was un-observed once never requested its thumbnail again.
-        const additions: number[] = [];
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          const page = Number((entry.target as HTMLElement).dataset.page ?? '-1');
-          if (page >= 0 && !visiblePages.includes(page)) additions.push(page);
-        }
-        if (additions.length === 0) return;
-        visiblePages = [...visiblePages, ...additions].sort((a, b) => a - b);
-        pruneVisible(current);
-        uiLog(`panel +${additions.length} visible -> ${visiblePages.length}`);
-      },
-      { root, rootMargin: '240px 0px' }
-    );
-    observer = io;
-    for (const node of watched.values()) io.observe(node);
-    return () => {
-      io.disconnect();
-      observer = null;
-    };
+    if (!root) return;
+    const observer = new ResizeObserver(() => syncVisibleRange());
+    observer.observe(root);
+    return () => observer.disconnect();
   });
-
-  function lazyPage(node: HTMLElement, page: number) {
-    node.dataset.page = String(page);
-    watched.set(page, node);
-    observer?.observe(node);
-    return {
-      destroy() {
-        watched.delete(page);
-        observer?.unobserve(node);
-      }
-    };
-  }
 
   $effect(() => {
     let alive = true;
@@ -153,13 +171,12 @@
   <span class="count">{doc ? strings.pages(doc.pageCount) : ''}</span>
 </div>
 
-<div class="body" bind:this={body}>
+<div class="body" bind:this={body} onscroll={onPanelScroll}>
   {#if app.browseTab === 'thumbs'}
     <div class="grid">
       {#each pages as page (page)}
         <button
           class="cell"
-          use:lazyPage={page}
           onclick={() => onPick(page)}
           aria-label={`第 ${page + 1} 页`}
         >
