@@ -10,9 +10,21 @@
     port: ReaderPort;
     current: number;
     onPick: (page: number) => void;
+    /** Hide the built-in tab row when the surrounding shell provides its own header. */
+    bare?: boolean;
+    /** Thumbnail size in CSS px (the desktop panel uses larger cells). */
+    thumbWidth?: number;
+    thumbHeight?: number;
   }
 
-  const { port, current, onPick }: Props = $props();
+  const {
+    port,
+    current,
+    onPick,
+    bare = false,
+    thumbWidth = 92,
+    thumbHeight = 130
+  }: Props = $props();
 
   const doc = $derived(reader.doc);
   const pages = $derived(doc ? Array.from({ length: doc.pageCount }, (_, index) => index) : []);
@@ -86,7 +98,7 @@
   ];
 </script>
 
-<div class="tabs">
+<div class="tabs" class:hidden={bare}>
   {#each tabs as tab (tab.id)}
     <button
       class="tab"
@@ -112,7 +124,13 @@
         >
           <span class="frame" class:current={page === current}>
             {#if visible.has(page)}
-              <Thumb {port} {page} width={92} height={130} priority={page === current ? 1 : 0} />
+              <Thumb
+                {port}
+                {page}
+                width={thumbWidth}
+                height={thumbHeight}
+                priority={page === current ? 1 : 0}
+              />
             {:else}
               <span class="placeholder">{page + 1}</span>
             {/if}
@@ -166,6 +184,10 @@
     padding: 0 16px;
   }
 
+  .tabs.hidden {
+    display: none;
+  }
+
   .tab {
     display: inline-flex;
     align-items: center;
@@ -203,7 +225,7 @@
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(var(--thumb-cols, 3), 1fr);
     gap: 12px;
   }
 

@@ -93,9 +93,12 @@ One component set serves both shells, chosen by width in `App.svelte` (`matchMed
 | ≥ 900px | Desktop: left rail (outline / thumbnails / bookmarks / search), toolbar with page and zoom controls, status bar, keyboard shortcuts. |
 
 Desktop keys: `←`/`PageUp` previous page, `→`/`PageDown` next page, `+`/`-` zoom, `Home`/`End`
-first/last page. The Tauri window opens at 1280×860 (min 420×560), so shrinking it falls back to
-the phone layout. `?screen=reader` opens a mock document for visual checks without a file and
-`&spread=1` starts in the two-page spread.
+first/last page. The Tauri window now mirrors the desktop design: custom (undecorated) title bar
+with window buttons, a toolbar with open/history, pointer/hand tools, the page and zoom groups,
+the continuous switch and engine badge, a 56px icon rail with a 400px panel (页面 / 目录 / 书签 /
+搜索), a floating page pill over the stage and a three-section status bar. The window opens at
+1280×860 (min 900×600) so the desktop shell always applies. `?screen=reader` opens a mock
+document for visual checks without a file and `&spread=1` starts in the two-page spread.
 
 Desktop-only controls: **双页** (two-page spread, pairs centred and fit as a unit),
 **自适应宽度** (fit pair when spreading), **适合页面** (fit viewport height), **实际大小** (100%).

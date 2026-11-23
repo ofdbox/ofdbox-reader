@@ -1,13 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import TopBar from '../components/TopBar.svelte';
+  import Icon from '../lib/Icon.svelte';
   import PagePill from '../components/PagePill.svelte';
   import Sheet from '../components/Sheet.svelte';
   import BrowsePanel from '../panels/BrowsePanel.svelte';
   import SearchPanel from '../panels/SearchPanel.svelte';
   import MorePanel from '../panels/MorePanel.svelte';
-  import MenuBar from '../components/MenuBar.svelte';
-  import type { Menu } from '../lib/menu';
   import type { MoreAction } from '../lib/more-actions';
   import { isTauri } from '../lib/engine-select';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
@@ -60,6 +59,10 @@
   let mounted = $state<PageTiles[]>([]);
   /** Desktop rail: whether the search tab is showing instead of the outline/thumbnails. */
   let railSearch = $state(false);
+  /** Desktop toolbar: hand tool pans instead of the default pointer. */
+  let handTool = $state(false);
+  /** Desktop toolbar: the zoom preset dropdown. */
+  let zoomMenu = $state(false);
 
   const doc = $derived(reader.doc);
   const count = $derived(doc?.pageCount ?? 0);
@@ -80,6 +83,43 @@
         )
   );
   const progress = $derived(count > 0 ? (pageIndex + 1) / count : 0);
+
+  /** Panel header text for the desktop rail. */
+  const panelTitle = $derived(
+    railSearch
+      ? '搜索'
+      : app.browseTab === 'thumbs'
+        ? `页面 ${count}`
+        : app.browseTab === 'outline'
+          ? '目录'
+          : '书签'
+  );
+
+  /** "A4 210 × 297 mm" style label for the status bar. */
+  function formatPageSize(size: [number, number] | undefined): string {
+    if (!size) return '';
+    const [width, height] = size;
+    const label =
+      Math.abs(width - 210) < 2 && Math.abs(height - 297) < 2
+        ? 'A4'
+        : Math.abs(width - 297) < 2 && Math.abs(height - 420) < 2
+          ? 'A3'
+          : `${Math.round(width)} × ${Math.round(height)} mm`;
+    return label === 'A4' || label === 'A3'
+      ? `${label} ${Math.round(width)} × ${Math.round(height)} mm`
+      : label;
+  }
+
+  /** Icon rail selection: clicking the active entry collapses the panel. */
+  function selectPanel(tab: 'thumbs' | 'outline' | 'bookmarks'): void {
+    if (!app.railHidden && !railSearch && app.browseTab === tab) {
+      app.railHidden = true;
+      return;
+    }
+    app.railHidden = false;
+    railSearch = false;
+    app.browseTab = tab;
+  }
 
   /** Whether the document is larger than the viewport, i.e. dragging can pan it. */
   const canPan = $derived(
@@ -529,101 +569,37 @@
     void port.close();
   }
 
-  /** Menus live in the desktop shell; the mobile one keeps its top bar and sheets. */
+  /** Window controls for the custom title bar (the Tauri window has no decorations). */
+  async function windowAction(action: 'minimize' | 'maximize' | 'close'): Promise<void> {
+    if (!isTauri()) return;
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const current = getCurrentWindow();
+    if (action === 'minimize') await current.minimize();
+    else if (action === 'maximize') await current.toggleMaximize();
+    else await current.close();
+  }
+
+  async function toggleFullscreen(): Promise<void> {
+    if (!isTauri()) {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+      return;
+    }
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    const current = getCurrentWindow();
+    await current.setFullscreen(!(await current.isFullscreen()));
+  }
+
+  /** Zoom label shown in the toolbar's preset button. */
+  const zoomLabel = $derived(reader.fitMode ? '适配' : '自定义');
+
   function openFromMenu(): void {
     app.screen = 'home';
     // The home screen mounts on the next tick and then listens for this.
     setTimeout(() => window.dispatchEvent(new CustomEvent('ofdbox:open')), 80);
   }
 
-  async function quitApp(): Promise<void> {
-    if (isTauri()) {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
-      await getCurrentWindow().close();
-      return;
-    }
-    window.close();
-  }
 
-  const menus = $derived<Menu[]>([
-    {
-      label: '文件',
-      items: [
-        { label: '打开…', shortcut: 'Ctrl+O', action: openFromMenu },
-        { label: '返回首页', separated: true, action: closeReader },
-        {
-          label: '关闭文档',
-          action: () => {
-            void port.close();
-            app.screen = 'home';
-          }
-        },
-        { label: '退出', shortcut: 'Alt+F4', separated: true, action: () => void quitApp() }
-      ]
-    },
-    {
-      label: '视图',
-      items: [
-        {
-          label: '双页',
-          checked: reader.spread,
-          action: () => (reader.spread = !reader.spread)
-        },
-        {
-          label: '连续滚动',
-          checked: reader.continuous,
-          action: () => (reader.continuous = !reader.continuous)
-        },
-        {
-          label: '自适应宽度',
-          separated: true,
-          action: () => {
-            reader.fitMode = true;
-            zoomTo(fitWidthZoom(viewport.w, doc?.pageSizesMm ?? []));
-          }
-        },
-        {
-          label: '适合页面',
-          action: () => {
-            reader.fitMode = false;
-            zoomTo(fitPageZoom(viewport, doc?.pageSizesMm ?? []));
-          }
-        },
-        {
-          label: '实际大小',
-          shortcut: '100%',
-          action: () => {
-            reader.fitMode = false;
-            zoomTo(1);
-          }
-        },
-        { label: '放大', shortcut: '+', action: () => zoomBy(1.25) },
-        { label: '缩小', shortcut: '-', action: () => zoomBy(1 / 1.25) },
-        {
-          label: '夜间模式',
-          checked: app.theme === 'dark',
-          separated: true,
-          action: () => toggleTheme()
-        },
-        {
-          label: '显示侧栏',
-          checked: !app.railHidden,
-          action: () => (app.railHidden = !app.railHidden)
-        }
-      ]
-    },
-    {
-      label: '帮助',
-      items: [
-        {
-          label: '快捷键',
-          action: () =>
-            showToast('←/→ 翻页 · +/- 缩放 · Home/End 首末页 · Esc 关闭菜单')
-        },
-        { label: '关于', action: () => showToast('OFDBox Reader 0.1.0 · folio 渲染引擎') }
-      ]
-    }
-  ]);
 
   /** Keep the platform from page-zooming under a two-finger gesture. */
   function blockNativePinch(node: HTMLElement) {
@@ -679,94 +655,232 @@
 {/snippet}
 
 {#if shell === 'desktop'}
-  <div class="desktop">
-    <MenuBar {menus} />
-    <div class="desktop-body">
-      {#if !app.railHidden}
-        <aside class="rail">
-          <div class="rail-head">
-            <button class="rail-back" onclick={closeReader} aria-label="返回">←</button>
-            <span class="rail-title" title={doc?.name ?? ''}
-              >{doc?.name ?? strings.appName}</span
-            >
-            <button
-              class="rail-back"
-              class:active={railSearch}
-              onclick={() => (railSearch = !railSearch)}
-              aria-label="搜索">⌕</button
-            >
-          </div>
-          <div class="rail-body">
-            {#if railSearch}
-              <SearchPanel {port} onBack={() => (railSearch = false)} onPick={goTo} />
-            {:else}
-              <BrowsePanel {port} current={pageIndex} onPick={goTo} />
-            {/if}
-          </div>
-        </aside>
-      {/if}
+  <header class="titlebar" data-tauri-drag-region>
+    <span class="tb-logo"><Icon name="file" size={12} /></span>
+    <span class="tb-brand">OFDBox Reader</span>
+    {#if doc}
+      <span class="tb-div"></span>
+      <span class="tb-doc" title={doc.name}>{doc.name}</span>
+    {/if}
+    <span class="tb-grow"></span>
+    {#if isTauri()}
+      <button class="win" onclick={() => void windowAction('minimize')} aria-label="最小化">
+        <Icon name="minus" size={14} />
+      </button>
+      <button class="win" onclick={() => void windowAction('maximize')} aria-label="最大化">
+        <Icon name="expand" size={12} />
+      </button>
+      <button class="win close" onclick={() => void windowAction('close')} aria-label="关闭">
+        <Icon name="x" size={14} />
+      </button>
+    {/if}
+  </header>
 
-      <section class="desk-main">
-      <header class="desk-bar">
-        <span class="desk-name" title={doc?.name ?? ''}>{doc?.name ?? strings.appName}</span>
-        <div class="desk-tools">
-          <button
-            class:on={!app.railHidden}
-            onclick={() => (app.railHidden = !app.railHidden)}
-            title="显示或隐藏侧栏">面板</button
-          >
-          <span class="sep"></span>
-          <button onclick={() => goTo(pageIndex - 1)} disabled={pageIndex <= 0}>上一页</button>
-          <span class="desk-page">{pageIndex + 1} / {count}</span>
-          <button onclick={() => goTo(pageIndex + 1)} disabled={pageIndex >= count - 1}>
-            下一页
-          </button>
-          <span class="sep"></span>
-          <button onclick={() => zoomBy(1 / 1.25)} aria-label="缩小">−</button>
-          <span class="desk-zoom">{Math.round(zoom * 100)}%</span>
-          <button onclick={() => zoomBy(1.25)} aria-label="放大">+</button>
+  <div class="toolbar">
+    <div class="tb-side">
+      <button class="primary" onclick={openFromMenu}>
+        <Icon name="folder" size={15} />打开
+      </button>
+      <button class="round" onclick={closeReader} title="最近文档">
+        <Icon name="clock" size={16} />
+      </button>
+      <span class="vdiv"></span>
+      <div class="tools">
+        <button class="tool" class:on={!handTool} onclick={() => (handTool = false)} title="指针">
+          <Icon name="cursor" size={16} />
+        </button>
+        <button
+          class="tool"
+          class:on={handTool}
+          onclick={() => (handTool = true)}
+          title="抓手（拖动平移）"><Icon name="hand" size={16} /></button
+        >
+      </div>
+    </div>
+
+    <div class="tb-center">
+      <div class="group">
+        <button
+          class="g"
+          onclick={() => goTo(pageIndex - 1)}
+          disabled={pageIndex <= 0}
+          aria-label="上一页"><Icon name="chevron-left" size={16} /></button
+        >
+        <span class="g-value mono">{pageIndex + 1} / {count}</span>
+        <button
+          class="g"
+          onclick={() => goTo(pageIndex + 1)}
+          disabled={pageIndex >= count - 1}
+          aria-label="下一页"><Icon name="chevron-right" size={16} /></button
+        >
+      </div>
+
+      <div class="group">
+        <button class="g preset" onclick={() => (zoomMenu = !zoomMenu)} aria-expanded={zoomMenu}>
+          {zoomLabel}
+          <Icon name="chevron-down" size={13} />
+        </button>
+        <button class="g" onclick={() => zoomBy(1 / 1.25)} aria-label="缩小">
+          <Icon name="minus" size={15} />
+        </button>
+        <span class="g-value mono">{Math.round(zoom * 100)}%</span>
+        <button class="g" onclick={() => zoomBy(1.25)} aria-label="放大">
+          <Icon name="plus" size={15} />
+        </button>
+        <button class="g" onclick={() => void toggleFullscreen()} aria-label="全屏">
+          <Icon name="expand" size={14} />
+        </button>
+      </div>
+
+      {#if zoomMenu}
+        <div class="zoom-menu">
           <button
             onclick={() => {
               reader.fitMode = true;
-              zoomTo(
-                reader.spread && reader.continuous
-                  ? fitSpreadZoom(viewport.w, doc?.pageSizesMm ?? [])
-                  : fitWidthZoom(viewport.w, doc?.pageSizesMm ?? [])
-              );
-            }}>自适应宽度</button
+              zoomMenu = false;
+            }}>适配宽度</button
           >
           <button
             onclick={() => {
               reader.fitMode = false;
+              zoomMenu = false;
               zoomTo(fitPageZoom(viewport, doc?.pageSizesMm ?? []));
-            }}>适合页面</button
+            }}>适配页面</button
           >
           <button
             onclick={() => {
               reader.fitMode = false;
+              zoomMenu = false;
               zoomTo(1);
-            }}>实际大小</button
+            }}>实际大小 (100%)</button
           >
-          <span class="sep"></span>
-          <button class:on={reader.spread} onclick={() => (reader.spread = !reader.spread)}>
-            双页
-          </button>
-          <button onclick={() => (reader.continuous = !reader.continuous)}>
-            {reader.continuous ? '连续滚动' : '单页'}
-          </button>
-          <button onclick={toggleTheme}>{app.theme === 'dark' ? '日间' : '夜间'}</button>
         </div>
-      </header>
-      {@render stageView()}
-      <footer class="desk-status">
-        <span>第 {pageIndex + 1} 页 / 共 {count} 页</span>
-        <span>{Math.round(progress * 100)}%</span>
-      </footer>
-    </section>
+      {/if}
+    </div>
+
+    <div class="tb-side right">
+      <span class="cont-label">连续</span>
+      <button
+        class="switch"
+        class:on={reader.continuous}
+        onclick={() => (reader.continuous = !reader.continuous)}
+        aria-label="连续滚动"><span></span></button
+      >
+      <button
+        class="round"
+        onclick={() => {
+          app.railHidden = false;
+          railSearch = true;
+        }}
+        aria-label="搜索"><Icon name="search" size={16} /></button
+      >
+      <span class="engine"><i></i>{port.kind === 'native' ? 'GPU' : port.kind.toUpperCase()}</span>
+      <button class="round" onclick={() => (app.sheet = 'settings')} aria-label="设置">
+        <Icon name="settings" size={16} />
+      </button>
+      <button class="round" onclick={() => toggleTheme()} aria-label="主题">
+        <Icon name={app.theme === 'dark' ? 'sun' : 'moon'} size={16} />
+      </button>
+      <button class="round" onclick={() => (app.sheet = 'more')} aria-label="更多">
+        <Icon name="more" size={16} />
+      </button>
     </div>
   </div>
+
+  <div class="work">
+    <nav class="icon-rail">
+      <button
+        class="rail-btn"
+        class:on={!app.railHidden && !railSearch && app.browseTab === 'thumbs'}
+        onclick={() => selectPanel('thumbs')}
+        title="页面"><Icon name="grid" size={17} /></button
+      >
+      <button
+        class="rail-btn"
+        class:on={!app.railHidden && !railSearch && app.browseTab === 'outline'}
+        onclick={() => selectPanel('outline')}
+        title="大纲"><Icon name="list" size={17} /></button
+      >
+      <button
+        class="rail-btn"
+        class:on={!app.railHidden && !railSearch && app.browseTab === 'bookmarks'}
+        onclick={() => selectPanel('bookmarks')}
+        title="书签"><Icon name="bookmark" size={17} /></button
+      >
+      <button
+        class="rail-btn"
+        class:on={!app.railHidden && railSearch}
+        onclick={() => {
+          app.railHidden = false;
+          railSearch = true;
+        }}
+        title="搜索"><Icon name="search" size={17} /></button
+      >
+      <button class="rail-btn" onclick={closeReader} title="最近文档">
+        <Icon name="clock" size={17} />
+      </button>
+      <span class="rail-grow"></span>
+      <button
+        class="rail-btn"
+        onclick={() => showToast('←/→ 翻页 · +/- 缩放 · Home/End 首末页')}
+        title="帮助"><Icon name="help" size={17} /></button
+      >
+    </nav>
+
+    {#if !app.railHidden}
+      <section class="panel">
+        <header class="panel-head">
+          <span class="panel-title">{panelTitle}</span>
+          <button class="round small" onclick={() => (app.railHidden = true)} aria-label="收起面板">
+            <Icon name={railSearch ? 'x' : 'chevron-left'} size={14} />
+          </button>
+        </header>
+        <div class="panel-body">
+          {#if railSearch}
+            <SearchPanel {port} onBack={() => (railSearch = false)} onPick={goTo} />
+          {:else}
+            <BrowsePanel
+              {port}
+              current={pageIndex}
+              onPick={goTo}
+              bare
+              thumbWidth={150}
+              thumbHeight={212}
+            />
+          {/if}
+        </div>
+      </section>
+    {/if}
+
+    <section class="stage-wrap">
+      {@render stageView()}
+      <div class="float-pill">
+        <PagePill
+          page={pageIndex + 1}
+          {count}
+          {zoom}
+          onPrev={() => goTo(pageIndex - 1)}
+          onNext={() => goTo(pageIndex + 1)}
+          onZoomOut={() => zoomBy(1 / 1.25)}
+          onZoomIn={() => zoomBy(1.25)}
+        />
+      </div>
+    </section>
+  </div>
+
+  <footer class="statusbar">
+    <span class="sb-left">{doc?.name ?? '未打开文档'}{#if count > 0} · {count} 页{/if}</span>
+    <span class="sb-center">
+      {#if doc}
+        {formatPageSize(doc.pageSizesMm[0])} · {layout.pages[0]?.dpi ?? 0} DPI
+      {:else}
+        OFD · PDF · DOCX · MD
+      {/if}
+    </span>
+    <span class="sb-right">第 {count > 0 ? pageIndex + 1 : 0} / {count} 页</span>
+  </footer>
 {:else}
-  <TopBar
+<TopBar
     title={doc?.name ?? strings.appName}
     onBack={closeReader}
     onSearch={() => (app.sheet = 'search')}
@@ -820,149 +934,402 @@
 <style>
   /* ---------------------------------------------------------------- desktop shell */
 
-  .desktop {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    min-height: 0;
-  }
-
-  .desktop-body {
-    display: flex;
-    flex: 1 1 auto;
-    min-height: 0;
-  }
-
-  .rail {
-    display: flex;
-    flex-direction: column;
-    width: 300px;
-    min-width: 260px;
-    max-width: 340px;
-    border-right: 1px solid var(--border);
-    background: var(--surface);
-  }
-
-  .rail-head {
+  .titlebar {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 52px;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .rail-back {
-    width: 32px;
     height: 32px;
-    border-radius: 9px;
-    font-size: 16px;
-    color: var(--muted);
+    padding: 0 4px 0 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    user-select: none;
   }
 
-  .rail-back:hover,
-  .rail-back.active {
-    background: var(--hover);
+  .tb-logo {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: var(--brand);
+    color: #fff;
+  }
+
+  .tb-brand {
+    font-size: 12px;
+    font-weight: 600;
     color: var(--ink);
   }
 
-  .rail-title {
+  .tb-div {
+    width: 1px;
+    height: 14px;
+    margin: 0 6px;
+    background: var(--border-2);
+  }
+
+  .tb-doc {
     overflow: hidden;
-    font-size: 13px;
-    font-weight: 600;
+    max-width: 40%;
+    font-size: 12px;
+    color: var(--muted);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .rail-body {
+  .tb-grow {
     flex: 1 1 auto;
-    min-height: 0;
-    overflow: hidden;
   }
 
-  .desk-main {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    min-width: 0;
-    background: var(--stage);
+  .win {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 32px;
+    color: var(--muted);
   }
 
-  .desk-bar {
+  .win:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+
+  .win.close:hover {
+    background: #e5484d;
+    color: #fff;
+  }
+
+  .toolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    height: 52px;
+    height: 64px;
     padding: 0 16px;
     border-bottom: 1px solid var(--border);
-    background: var(--surface);
+    background: var(--bg);
   }
 
-  .desk-name {
-    overflow: hidden;
-    font-size: 13px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .desk-tools {
+  .tb-side {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--muted);
+    gap: 8px;
   }
 
-  .desk-tools button {
-    height: 28px;
-    padding: 0 10px;
-    border-radius: 8px;
-    font-size: 12px;
+  .primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 16px;
+    border-radius: 10px;
+    background: var(--brand);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .primary:hover {
+    filter: brightness(1.06);
+  }
+
+  .round {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
     color: var(--ink);
   }
 
-  .desk-tools button:hover:not(:disabled) {
+  .round:hover {
     background: var(--hover);
   }
 
-  .desk-tools button:disabled {
-    opacity: 0.4;
-    cursor: default;
+  .round.small {
+    width: 28px;
+    height: 28px;
   }
 
-  .desk-tools button.on {
-    background: var(--brand-soft);
-    color: var(--brand);
-    font-weight: 600;
-  }
-
-  .desk-page,
-  .desk-zoom {
-    min-width: 56px;
-    font-variant-numeric: tabular-nums;
-    text-align: center;
-    color: var(--muted-2);
-  }
-
-  .desk-tools .sep {
+  .vdiv {
     width: 1px;
-    height: 18px;
+    height: 24px;
     margin: 0 4px;
     background: var(--border);
   }
 
-  .desk-status {
+  .tools {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--surface-2);
+  }
+
+  .tool {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    color: var(--muted);
+  }
+
+  .tool.on {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  .tb-center {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .group {
+    display: flex;
+    align-items: center;
+    height: 40px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg);
+  }
+
+  .g {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    height: 38px;
+    padding: 0 6px;
+    border-radius: 10px;
+    color: var(--ink);
+  }
+
+  .g:hover:not(:disabled) {
+    background: var(--hover);
+  }
+
+  .g:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .g-value {
+    min-width: 52px;
+    font-size: 13px;
+    text-align: center;
+    color: var(--ink);
+  }
+
+  .mono {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .preset {
+    gap: 6px;
+    padding: 0 10px;
+    border-right: 1px solid var(--border);
+    border-radius: 10px 0 0 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .zoom-menu {
+    position: absolute;
+    top: 46px;
+    left: 60px;
+    z-index: 40;
+    min-width: 180px;
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    box-shadow: var(--shadow-page);
+  }
+
+  .zoom-menu button {
+    display: block;
+    width: 100%;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    text-align: left;
+  }
+
+  .zoom-menu button:hover {
+    background: var(--hover);
+  }
+
+  .cont-label {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .switch {
+    position: relative;
+    width: 40px;
+    height: 22px;
+    border-radius: 999px;
+    background: var(--track);
+    transition: background 140ms ease;
+  }
+
+  .switch span {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 140ms ease;
+  }
+
+  .switch.on {
+    background: var(--brand);
+  }
+
+  .switch.on span {
+    transform: translateX(18px);
+  }
+
+  .engine {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+  }
+
+  .engine i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+  }
+
+  .work {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .icon-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 56px;
+    padding: 8px 0;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .rail-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    color: var(--muted);
+  }
+
+  .rail-btn:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+
+  .rail-btn.on {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  .rail-grow {
+    flex: 1 1 auto;
+  }
+
+  .panel {
+    display: flex;
+    flex-direction: column;
+    width: 400px;
+    min-width: 300px;
+    max-width: 480px;
+    border-right: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .panel-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    height: 28px;
+    height: 56px;
+    padding: 0 16px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .panel-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .panel-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    /* The desktop panel is roomier than a phone sheet: two larger thumbnails per row. */
+    --thumb-cols: 2;
+  }
+
+  .stage-wrap {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .float-pill {
+    position: absolute;
+    left: 50%;
+    bottom: 18px;
+    z-index: 6;
+    transform: translateX(-50%);
+  }
+
+  .statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    height: 30px;
     padding: 0 16px;
     border-top: 1px solid var(--border);
+    background: var(--bg);
     font-size: 11px;
     color: var(--muted-2);
-    background: var(--surface);
+  }
+
+  .sb-center {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .stage {
