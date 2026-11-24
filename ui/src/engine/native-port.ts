@@ -191,6 +191,31 @@ export async function createNativePort(): Promise<ReaderPort> {
       }
     },
 
+    async searchStream(
+      query: string,
+      onBatch: (hits: SearchHit[], page: number, pageCount: number) => void
+    ) {
+      const { Channel } = await import('@tauri-apps/api/core');
+      const channel = new Channel<{ page: number; pageCount: number; hits: RawHit[] }>();
+      channel.onmessage = (batch) => {
+        onBatch(
+          batch.hits.map((hit) => ({
+            page: hit.page,
+            count: hit.count,
+            snippet: '',
+            rectsMm: hit.rectsMm
+          })),
+          batch.page,
+          batch.pageCount
+        );
+      };
+      try {
+        await invoke('search_stream', { query, channel });
+      } catch (error) {
+        throw toPortError(error);
+      }
+    },
+
     async close() {
       await invoke('close_document');
     }

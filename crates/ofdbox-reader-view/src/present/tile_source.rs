@@ -224,6 +224,15 @@ impl TileSource {
         })
     }
 
+    /// Search one page (streaming search scans page by page).
+    pub fn search_page(
+        &mut self,
+        page: usize,
+        query: &str,
+    ) -> Result<Vec<ofdbox_reader_core::SearchHitInfo>, TileSourceError> {
+        Ok(self.core.session_mut().search_page(page, query)?)
+    }
+
     /// Hit test in page millimetre coordinates (text selection).
     pub fn hit_test(
         &mut self,

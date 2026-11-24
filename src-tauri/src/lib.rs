@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 
 use ofdbox_reader_engine::{
-    DocInfo, EngineError, EngineHandle, EngineStats, SearchHit, SelectionInfo, TextPos,
+    DocInfo, EngineError, EngineHandle, EngineStats, SearchBatch, SearchHit, SelectionInfo, TextPos,
 };
 use ofdbox_reader_view::parse_tile_uri;
 use tauri::http::{Response, StatusCode, header};
@@ -105,6 +105,25 @@ async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<SearchH
     tauri::async_runtime::spawn_blocking(move || engine.search(&query))
         .await
         .map_err(|error| EngineError::new("engine", error.to_string()))?
+}
+
+/// Stream search results: one event per matching page, so a 1600-page document lists its first
+/// hits in about a second instead of blocking until the whole scan finishes.
+#[tauri::command]
+async fn search_stream(
+    state: State<'_, AppState>,
+    query: String,
+    channel: tauri::ipc::Channel<SearchBatch>,
+) -> Result<(), EngineError> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.search_stream(
+            &query,
+            Box::new(move |batch| channel.send(batch).is_ok()),
+        )
+    })
+    .await
+    .map_err(|error| EngineError::new("engine", error.to_string()))?
 }
 
 #[tauri::command]

@@ -143,7 +143,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
+    let started = Instant::now();
+    let first = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let rects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let clock = started;
+    let first_clone = std::sync::Arc::clone(&first);
+    let rects_clone = std::sync::Arc::clone(&rects);
+    engine.search_stream("通知", Box::new(move |batch| {
+        let _ = first_clone.compare_exchange(0, clock.elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
+        rects_clone.fetch_add(batch.hits.iter().map(|hit| hit.count).sum::<usize>(), std::sync::atomic::Ordering::Relaxed);
+        true
+    }))?;
+    println!("search stream: first batch at {} ms, {} rects in {:.0} ms", first.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(1), rects.load(std::sync::atomic::Ordering::Relaxed), started.elapsed().as_secs_f64() * 1000.0);
     let hits = engine.search("通知")?;
+    println!("search #1: {} pages, {} rects ({:.1} ms)", hits.len(), hits.iter().map(|h| h.count).sum::<usize>(), started.elapsed().as_secs_f64() * 1000.0);
+    let started = Instant::now();
+    let again = engine.search("通知")?;
+    println!("search #2: {} pages ({:.1} ms)", again.len(), started.elapsed().as_secs_f64() * 1000.0);
+    let started = Instant::now();
+    let short = engine.search("Java")?;
+    println!("search java: {} pages, {} rects ({:.1} ms)", short.len(), short.iter().map(|h| h.count).sum::<usize>(), started.elapsed().as_secs_f64() * 1000.0);
     println!("search: {} pages, {} rects", hits.len(), hits.iter().map(|h| h.count).sum::<usize>());
     println!("stats: {:?}", engine.stats());
     Ok(())

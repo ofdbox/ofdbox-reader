@@ -730,6 +730,78 @@ impl ReaderDocument {
             .collect())
     }
 
+    /// Search one page only (streaming search scans page by page).
+    pub fn search_page(&mut self, page: usize, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
+        let query = SearchQuery {
+            text: query.to_owned(),
+            case_sensitive: false,
+            whole_word: false,
+        };
+        let content = self.text.page(page)?;
+        Ok(ofdbox_folio::ir::search(&content.text, &query)
+            .into_iter()
+            .map(|hit| SearchHitInfo {
+                page: hit.range.start.page,
+                start_item: hit.range.start.item,
+                start_char: hit.range.start.char_offset,
+                end_item: hit.range.end.item,
+                end_char: hit.range.end.char_offset,
+            })
+            .collect())
+    }
+
+    /// Cross-page search that reports the hits of each page as soon as it has been scanned.
+    ///
+    /// A full-text scan parses every page (tens of milliseconds each), so a long document needs
+    /// tens of seconds; streaming lets the UI show the first results immediately and stop early
+    /// (`on_page` returns `false`). `on_page` receives the page that was just searched, the total
+    /// page count and the hits found on it.
+    pub fn search_stream(
+        &mut self,
+        query: &str,
+        mut on_page: impl FnMut(usize, usize, Vec<SearchHitInfo>) -> bool,
+    ) -> Result<usize, ReaderError> {
+        let query = SearchQuery {
+            text: query.to_owned(),
+            case_sensitive: false,
+            whole_word: false,
+        };
+        let pending = std::cell::RefCell::new(Vec::<SearchHitInfo>::new());
+        let stop = std::cell::Cell::new(false);
+        let mut scanned = 0usize;
+        let mut total = 0usize;
+        {
+            let mut visit = |hit: &ofdbox_folio::SearchHit| {
+                pending.borrow_mut().push(SearchHitInfo {
+                    page: hit.range.start.page,
+                    start_item: hit.range.start.item,
+                    start_char: hit.range.start.char_offset,
+                    end_item: hit.range.end.item,
+                    end_char: hit.range.end.char_offset,
+                });
+                !stop.get()
+            };
+            let mut progress = |update: ofdbox_folio::SearchProgress| {
+                total = update.page_count;
+                // The callback fires before the next page is parsed, so whatever is pending
+                // belongs to the page that was just finished.
+                let batch = std::mem::take(&mut *pending.borrow_mut());
+                if !batch.is_empty() && !on_page(scanned, update.page_count, batch) {
+                    stop.set(true);
+                }
+                scanned = update.page;
+            };
+            self.text.search_with_progress(&query, &mut visit, &mut progress)?;
+        }
+        if !stop.get() {
+            let batch = std::mem::take(&mut *pending.borrow_mut());
+            if !batch.is_empty() {
+                on_page(scanned, total.max(scanned + 1), batch);
+            }
+        }
+        Ok(total)
+    }
+
     /// Cross-page selection by page character offsets.
     pub fn selection_text(
         &mut self,
@@ -919,6 +991,15 @@ impl Default for ReaderSession {
 }
 
 impl ReaderSession {
+    /// Search one page only (streaming search scans page by page).
+    pub fn search_page(
+        &mut self,
+        page: usize,
+        query: &str,
+    ) -> Result<Vec<SearchHitInfo>, ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        document.search_page(page, query)
+    }
     /// Release parsed page content (image documents can use dozens of MB per page).
     pub fn clear_page_cache(&mut self) {
         if let Some(document) = self.document.as_mut() {

@@ -362,6 +362,59 @@ impl Engine {
         })
     }
 
+    /// Search one page and emit its hits, page by page, until the scan ends or `emit` stops it.
+    ///
+    /// A full scan parses every page (tens of milliseconds each), so a 1600-page document takes
+    /// tens of seconds; streaming lets the UI list results immediately.
+    pub fn search_stream(
+        &self,
+        query: &str,
+        mut emit: impl FnMut(SearchBatch) -> bool,
+    ) -> Result<(), EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let page_count = state.source.core().page_sizes().len();
+        for page in 0..page_count {
+            let hits = state
+                .source
+                .search_page(page, query)
+                .map_err(|error| EngineError::new("engine", error.to_string()))?;
+            if hits.is_empty() {
+                continue;
+            }
+            let mut rects: Vec<[f64; 4]> = Vec::new();
+            for hit in &hits {
+                let (anchor, focus) = ofdbox_reader_view::search_hit_positions(hit);
+                if let Ok(pages) = state
+                    .source
+                    .core_mut()
+                    .session_mut()
+                    .selection_rects_between(anchor, focus)
+                {
+                    for (_, page_rects) in pages {
+                        rects.extend(
+                            page_rects
+                                .into_iter()
+                                .map(|rect| [rect.x, rect.y, rect.width, rect.height]),
+                        );
+                    }
+                }
+            }
+            let batch = SearchBatch {
+                page,
+                page_count,
+                hits: vec![SearchHit {
+                    page,
+                    count: hits.len(),
+                    rects_mm: rects,
+                }],
+            };
+            if !emit(batch) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Cache counters.
     pub fn stats(&self) -> EngineStats {
         let state = self.state.lock().expect("engine state");
@@ -453,6 +506,11 @@ enum Request {
         focus: TextPos,
         reply: Sender<Result<SelectionInfo, EngineError>>,
     },
+    SearchStream {
+        query: String,
+        emit: Box<dyn FnMut(SearchBatch) -> bool + Send>,
+        reply: Sender<Result<(), EngineError>>,
+    },
     Close,
     Shutdown,
 }
@@ -486,6 +544,14 @@ pub struct PageRects {
 pub struct SelectionInfo {
     pub text: String,
     pub rects: Vec<PageRects>,
+}
+
+/// One page of a streaming search.
+#[derive(Clone, Debug, Serialize)]
+pub struct SearchBatch {
+    pub page: usize,
+    pub page_count: usize,
+    pub hits: Vec<SearchHit>,
 }
 
 impl RenderOptionsInfo {
@@ -678,6 +744,20 @@ impl EngineHandle {
             .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
     }
 
+    /// Streaming search: `emit` receives one batch per matching page and may stop the scan.
+    pub fn search_stream(
+        &self,
+        query: &str,
+        emit: Box<dyn FnMut(SearchBatch) -> bool + Send>,
+    ) -> Result<(), EngineError> {
+        self.call(|reply| Request::SearchStream {
+            query: query.to_owned(),
+            emit,
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
     /// Selected text and rectangles between two positions.
     pub fn selection(&self, anchor: TextPos, focus: TextPos) -> Result<SelectionInfo, EngineError> {
         self.call(|reply| Request::Selection {
@@ -791,6 +871,13 @@ fn worker(engine: Engine, rx: Receiver<Request>) {
                 reply,
             } => {
                 let _ = reply.send(engine.selection(anchor, focus));
+            }
+            Request::SearchStream {
+                query,
+                mut emit,
+                reply,
+            } => {
+                let _ = reply.send(engine.search_stream(&query, |batch| emit(batch)));
             }
             Request::Close => engine.close(),
             Request::Shutdown => break,

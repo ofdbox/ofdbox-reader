@@ -119,6 +119,14 @@ export interface ReaderPort {
   /** Selected text and the rectangles to highlight between two positions. */
   selection?(anchor: TextPosition, focus: TextPosition): Promise<SelectionResult>;
   /**
+   * Streaming search: receives one batch per matching page as the scan progresses, so a long
+   * document lists its first hits immediately instead of blocking for tens of seconds.
+   */
+  searchStream?(
+    query: string,
+    onBatch: (hits: SearchHit[], page: number, pageCount: number) => void
+  ): Promise<void>;
+  /**
    * Apply scene compaction and rasterizer backend. Compaction takes effect immediately and the
    * caller must reload its tiles; the backend applies to the next document.
    */

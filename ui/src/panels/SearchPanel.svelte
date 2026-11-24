@@ -2,7 +2,7 @@
   import Icon from '../lib/Icon.svelte';
   import { reader } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
-  import type { ReaderPort } from '../lib/port';
+  import type { ReaderPort, SearchHit } from '../lib/port';
 
   interface Props {
     port: ReaderPort;
@@ -30,6 +30,35 @@
       return;
     }
     reader.searching = true;
+    // A streaming search lists each matching page as soon as it has been scanned; a full scan
+    // of a 1600-page document takes tens of seconds, so waiting for it is unusable.
+    const stream = port.searchStream?.bind(port);
+    if (stream) {
+      reader.hits = [];
+      let pending: SearchHit[] = [];
+      let frame = 0;
+      const flush = () => {
+        frame = 0;
+        if (pending.length === 0) return;
+        reader.hits = [...reader.hits, ...pending];
+        pending = [];
+      };
+      try {
+        await stream(query, (batch) => {
+          if (reader.query !== query) return;
+          pending.push(...batch);
+          if (!frame) {
+            frame = requestAnimationFrame(flush);
+          }
+        });
+        flush();
+      } catch {
+        /* keep the partial results */
+      } finally {
+        reader.searching = false;
+      }
+      return;
+    }
     try {
       reader.hits = await port.search(query);
     } catch {
