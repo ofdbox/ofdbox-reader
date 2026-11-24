@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -369,11 +370,18 @@ impl Engine {
     pub fn search_stream(
         &self,
         query: &str,
+        cancel: &AtomicBool,
+        epoch: u64,
+        latest: &std::sync::atomic::AtomicU64,
         mut emit: impl FnMut(SearchBatch) -> bool,
     ) -> Result<(), EngineError> {
+        cancel.store(false, Ordering::Relaxed);
         let mut state = self.state.lock().expect("engine state");
         let page_count = state.source.core().page_sizes().len();
         for page in 0..page_count {
+            if cancel.load(Ordering::Relaxed) || epoch < latest.load(Ordering::Relaxed) {
+                break;
+            }
             let hits = state
                 .source
                 .search_page(page, query)
@@ -508,6 +516,7 @@ enum Request {
     },
     SearchStream {
         query: String,
+        epoch: u64,
         emit: Box<dyn FnMut(SearchBatch) -> bool + Send>,
         reply: Sender<Result<(), EngineError>>,
     },
@@ -571,6 +580,9 @@ impl RenderOptionsInfo {
 
 struct Inner {
     tx: Sender<Request>,
+    cancel: Arc<AtomicBool>,
+    /// Last search epoch; queued scans for older epochs are abandoned immediately.
+    epoch: Arc<std::sync::atomic::AtomicU64>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -596,19 +608,32 @@ impl EngineHandle {
     /// Start the document thread.
     pub fn spawn(tile_budget_mb: Option<usize>) -> Self {
         let (tx, rx) = channel::<Request>();
+        // Shared with the engine so a scan can be cancelled while the thread is busy in it; a
+        // queued request would only be read after the scan finished.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_thread = Arc::clone(&cancel);
+        let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let epoch_thread = Arc::clone(&epoch);
         let join = std::thread::Builder::new()
             .name("ofdbox-engine".to_owned())
             .spawn(move || {
                 // The engine is `!Send`, so it is created on the thread that owns it.
-                worker(Engine::new(tile_budget_mb), rx);
+                worker(Engine::new(tile_budget_mb), cancel_thread, epoch_thread, rx);
             })
             .expect("spawn engine thread");
         Self {
             inner: Arc::new(Inner {
                 tx,
                 join: Mutex::new(Some(join)),
+                cancel,
+                epoch,
             }),
         }
+    }
+
+    /// Ask a running scan to stop at the next page boundary.
+    pub fn cancel_search(&self) {
+        self.inner.cancel.store(true, Ordering::Relaxed);
     }
 
     fn call<T>(&self, make: impl FnOnce(Sender<T>) -> Request) -> Option<T> {
@@ -751,8 +776,10 @@ impl EngineHandle {
         query: &str,
         emit: Box<dyn FnMut(SearchBatch) -> bool + Send>,
     ) -> Result<(), EngineError> {
+        let epoch = self.inner.epoch.fetch_add(1, Ordering::Relaxed) + 1;
         self.call(|reply| Request::SearchStream {
             query: query.to_owned(),
+            epoch,
             emit,
             reply,
         })
@@ -794,7 +821,7 @@ impl EngineHandle {
 
 
 
-fn worker(engine: Engine, rx: Receiver<Request>) {
+fn worker(engine: Engine, cancel: Arc<AtomicBool>, epochs: Arc<std::sync::atomic::AtomicU64>, rx: Receiver<Request>) {
     while let Ok(request) = rx.recv() {
         match request {
             Request::Open {
@@ -875,10 +902,17 @@ fn worker(engine: Engine, rx: Receiver<Request>) {
             }
             Request::SearchStream {
                 query,
+                epoch,
                 mut emit,
                 reply,
             } => {
-                let _ = reply.send(engine.search_stream(&query, |batch| emit(batch)));
+                let _ = reply.send(engine.search_stream(
+                    &query,
+                    &cancel,
+                    epoch,
+                    &epochs,
+                    |batch| emit(batch),
+                ));
             }
             Request::Close => engine.close(),
             Request::Shutdown => break,

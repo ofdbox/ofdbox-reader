@@ -31,6 +31,9 @@
       return;
     }
     reader.searching = true;
+    // A new query must stop the previous scan: the engine thread would otherwise keep parsing
+    // the old document for tens of seconds and delay both results and page rendering.
+    void port.cancelSearch?.();
     // A streaming search lists each matching page as soon as it has been scanned; a full scan
     // of a 1600-page document takes tens of seconds, so waiting for it is unusable.
     const stream = port.searchStream?.bind(port);
@@ -77,6 +80,7 @@
   }
 </script>
 
+<div class="panel-root">
 <header class="head">
   <button class="icon-btn" onclick={onBack} aria-label={strings.back}>
     <Icon name="chevron-left" />
@@ -110,7 +114,10 @@
     <p class="empty">{reader.query ? '没有匹配结果' : strings.searchEmpty}</p>
   {:else}
     {#each hits as hit, index (hit.page + '-' + index)}
-      <button class="hit" class:first={index === 0} onclick={() => onPick(hit.page)}>
+      <button class="hit" class:first={index === 0} onclick={() => {
+            void port.cancelSearch?.();
+            onPick(hit.page);
+          }}>
         <span class="hit-top">
           <span class="chip">第 {hit.page + 1} 页</span>
           <span class="count">{hit.count} 处</span>
@@ -120,8 +127,15 @@
     {/each}
   {/if}
 </div>
+</div>
 
 <style>
+  .panel-root {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
   .head {
     display: flex;
     align-items: center;

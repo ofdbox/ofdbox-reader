@@ -191,6 +191,14 @@ export async function createNativePort(): Promise<ReaderPort> {
       }
     },
 
+    async cancelSearch() {
+      try {
+        await invoke('cancel_search');
+      } catch {
+        /* nothing to cancel */
+      }
+    },
+
     async searchStream(
       query: string,
       onBatch: (hits: SearchHit[], page: number, pageCount: number) => void

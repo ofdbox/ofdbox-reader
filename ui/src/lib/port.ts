@@ -122,6 +122,7 @@ export interface ReaderPort {
    * Streaming search: receives one batch per matching page as the scan progresses, so a long
    * document lists its first hits immediately instead of blocking for tens of seconds.
    */
+  cancelSearch?(): void | Promise<void>;
   searchStream?(
     query: string,
     onBatch: (hits: SearchHit[], page: number, pageCount: number) => void

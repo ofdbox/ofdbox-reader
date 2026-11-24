@@ -127,6 +127,11 @@ async fn search_stream(
 }
 
 #[tauri::command]
+fn cancel_search(state: State<'_, AppState>) {
+    state.engine.cancel_search();
+}
+
+#[tauri::command]
 fn engine_stats(state: State<'_, AppState>) -> EngineStats {
     state.engine.stats()
 }
@@ -372,7 +377,8 @@ pub fn run() {
             frontend_log,
             hit_test,
             selection,
-            search_stream
+            search_stream,
+            cancel_search
         ])
         .register_uri_scheme_protocol("ofdbox", |ctx, request| {
             let state = ctx.app_handle().state::<AppState>();
