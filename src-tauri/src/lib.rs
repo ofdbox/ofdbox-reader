@@ -369,7 +369,10 @@ pub fn run() {
             set_render_options,
             render_options,
             protocol_base,
-            frontend_log
+            frontend_log,
+            hit_test,
+            selection,
+            search_stream
         ])
         .register_uri_scheme_protocol("ofdbox", |ctx, request| {
             let state = ctx.app_handle().state::<AppState>();

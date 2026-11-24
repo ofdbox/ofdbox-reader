@@ -548,6 +548,7 @@ pub struct SelectionInfo {
 
 /// One page of a streaming search.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchBatch {
     pub page: usize,
     pub page_count: usize,

@@ -3,6 +3,7 @@
   import { reader } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
   import type { ReaderPort, SearchHit } from '../lib/port';
+  import { uiLog } from '../lib/ui-log';
 
   interface Props {
     port: ReaderPort;
@@ -52,8 +53,8 @@
           }
         });
         flush();
-      } catch {
-        /* keep the partial results */
+      } catch (error) {
+        uiLog("search stream failed: ${String(error)}");
       } finally {
         reader.searching = false;
       }
