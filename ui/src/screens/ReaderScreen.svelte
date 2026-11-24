@@ -1699,6 +1699,10 @@
     flex: 1 1 auto;
     overflow: auto;
     background: var(--stage);
+    /* The reader paints its own selection rectangles; native text selection would also grab the
+       floating toolbar's label. */
+    user-select: none;
+    -webkit-user-select: none;
     /* Both axes: a zoomed-in page must pan horizontally as well as vertically. */
     touch-action: pan-x pan-y;
     -webkit-overflow-scrolling: touch;
@@ -1781,6 +1785,8 @@
   .selection-bar {
     position: absolute;
     z-index: 20;
+    user-select: none;
+    -webkit-user-select: none;
     display: flex;
     align-items: center;
     gap: 6px;

@@ -737,6 +737,32 @@ impl ReaderDocument {
             .collect())
     }
 
+    /// Advance a text position by one character, staying inside the page.
+    ///
+    /// Selection ranges are half-open, so a drag that ends on a character must extend the end
+    /// position by one to include it.
+    pub fn extend_position(&mut self, position: TextPosition) -> Result<TextPosition, ReaderError> {
+        let layer = self.text_layer(position.page)?;
+        let Some(item) = layer.items.get(position.item as usize) else {
+            return Ok(position);
+        };
+        let length = item.run.char_count() as u32;
+        if position.char_offset + 1 < length {
+            return Ok(TextPosition {
+                char_offset: position.char_offset + 1,
+                ..position
+            });
+        }
+        if (position.item as usize) + 1 < layer.items.len() {
+            return Ok(TextPosition {
+                item: position.item + 1,
+                char_offset: 0,
+                ..position
+            });
+        }
+        Ok(position)
+    }
+
     /// Search one page only (streaming search scans page by page).
     pub fn search_page(&mut self, page: usize, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
         let query = SearchQuery {
@@ -1304,6 +1330,19 @@ impl ReaderSession {
     ) -> Result<String, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         document.selection_text(start_page, start_char, end_page, end_char)
+    }
+
+    /// Selection text and rectangles with the character under `focus` included.
+    pub fn selection_inclusive(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<(String, Vec<(usize, Vec<Rect>)>), ReaderError> {
+        let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
+        let end = document.extend_position(focus)?;
+        let text = document.selection_text_between(anchor, end)?;
+        let rects = document.selection_rects_between(anchor, end)?;
+        Ok((text, rects))
     }
 
     /// Read the plain text of one page.
