@@ -18,6 +18,9 @@ pub use ofdbox_folio::ir::{CompactLevel, CompactOptions};
 /// Maximum number of compacted page scenes kept per document.
 const COMPACT_CACHE_PAGES: usize = 8;
 
+/// Text layers kept after a scan; a layer is a few kilobytes, so a long book still fits.
+const TEXT_CACHE_PAGES: usize = 2048;
+
 /// Page rectangles and text positions, used by the UI for selection highlights.
 pub use ofdbox_folio::ir::{Rect, TextPosition};
 
@@ -290,6 +293,9 @@ pub struct ReaderDocument {
     compact_level: CompactLevel,
     compacted: HashMap<usize, Arc<Scene>>,
     plans: HashMap<usize, Arc<RenderPlan>>,
+    /// Text layers kept from a search scan: each page is parsed once, so searching the same
+    /// document again (or with another query) does not need to re-parse it.
+    text_layers: HashMap<usize, Arc<ofdbox_folio::ir::TextLayer>>,
 }
 
 #[derive(Clone)]
@@ -536,6 +542,7 @@ impl ReaderDocument {
             compact_level: CompactLevel::Safe,
             compacted: HashMap::new(),
             plans: HashMap::new(),
+            text_layers: HashMap::new(),
         })
     }
 
@@ -737,8 +744,8 @@ impl ReaderDocument {
             case_sensitive: false,
             whole_word: false,
         };
-        let content = self.text.page(page)?;
-        Ok(ofdbox_folio::ir::search(&content.text, &query)
+        let layer = self.text_layer(page)?;
+        Ok(ofdbox_folio::ir::search(&layer, &query)
             .into_iter()
             .map(|hit| SearchHitInfo {
                 page: hit.range.start.page,
@@ -859,6 +866,20 @@ impl ReaderDocument {
         }
         self.plans.insert(index, Arc::clone(&plan));
         Ok(plan)
+    }
+
+    /// Text layer of a page, reusing the copy kept by a previous scan.
+    fn text_layer(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::TextLayer>, ReaderError> {
+        if let Some(layer) = self.text_layers.get(&index) {
+            return Ok(Arc::clone(layer));
+        }
+        let page = self.load_page(index)?;
+        let layer = Arc::new(page.text.clone());
+        if self.text_layers.len() >= TEXT_CACHE_PAGES {
+            self.text_layers.clear();
+        }
+        self.text_layers.insert(index, Arc::clone(&layer));
+        Ok(layer)
     }
 
     fn load_page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {

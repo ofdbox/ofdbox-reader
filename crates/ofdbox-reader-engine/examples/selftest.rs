@@ -164,6 +164,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let short = engine.search("Java")?;
     println!("search java: {} pages, {} rects ({:.1} ms)", short.len(), short.iter().map(|h| h.count).sum::<usize>(), started.elapsed().as_secs_f64() * 1000.0);
     println!("search: {} pages, {} rects", hits.len(), hits.iter().map(|h| h.count).sum::<usize>());
+    let started = Instant::now();
+    
+    engine.search_stream("通知", Box::new(|_| true))?;
+    println!("search stream again: {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+    let started = Instant::now();
+    
+    engine.search_stream("Java", Box::new(|_| true))?;
+    println!("search stream java: {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
     println!("stats: {:?}", engine.stats());
     Ok(())
 }
