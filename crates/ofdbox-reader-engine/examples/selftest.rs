@@ -110,6 +110,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let thumb = engine.thumbnail_png(0, 200)?;
     println!("thumbnail: {} bytes, png={}", thumb.len(), is_png(&thumb));
 
+    // The panel asks for a screenful of thumbnails right after opening; a failure here is what
+    // leaves the grid empty.
+    for page in 0..8 {
+        let started = Instant::now();
+        match engine.thumbnail_png(page, 240) {
+            Ok(png) => println!(
+                "thumb page={page} bytes={} png={} ({:.1} ms)",
+                png.len(),
+                is_png(&png),
+                started.elapsed().as_secs_f64() * 1000.0
+            ),
+            Err(error) => println!("thumb page={page} failed: {error}"),
+        }
+    }
+
     // Compaction presets: the generation bumps and the rasterized bytes change per level.
     use ofdbox_reader_view::CompactLevel;
     for (name, level) in [
