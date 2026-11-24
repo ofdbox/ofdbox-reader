@@ -15,6 +15,7 @@ import type {
   RenderOptionsInput,
   RenderOptionsState,
   SearchHit,
+  TextPosition,
   TileKey
 } from '../lib/port';
 
@@ -37,6 +38,19 @@ interface RawHit {
   rects: [number, number, number, number][];
 }
 
+/** Text position as the wasm glue returns it. */
+interface RawTextPosition {
+  page: number;
+  item: number;
+  charOffset: number;
+}
+
+/** Selection payload as the wasm glue returns it. */
+interface RawSelection {
+  text: string;
+  rects: { page: number; rects: [number, number, number, number][] }[];
+}
+
 interface RawDocInfo extends DocInfo {
   outline: RawOutline[] | OutlineItem[];
 }
@@ -54,6 +68,8 @@ interface WasmEngine {
   setFonts(fonts: { name: string; bytes: Uint8Array }[]): void;
   setCompactLevel(level: string): number;
   backend(): string;
+  hitTest(page: number, x: number, y: number): RawTextPosition | null;
+  selection(anchor: RawTextPosition, focus: RawTextPosition): RawSelection;
   stats(): unknown;
   close(): void;
 }
@@ -169,6 +185,16 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
 
     async renderOptions(): Promise<RenderOptionsState> {
       return { compact: 'safe', backend: 'cpu' };
+    },
+
+    async hitTest(page: number, xMm: number, yMm: number) {
+      const position = engine.hitTest(page, xMm, yMm);
+      return position ? { ...position } : null;
+    },
+
+    async selection(anchor: TextPosition, focus: TextPosition) {
+      const result = engine.selection(anchor, focus);
+      return { text: result.text, rects: result.rects };
     },
 
     async outline() {

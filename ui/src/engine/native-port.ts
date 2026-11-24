@@ -16,6 +16,8 @@ import type {
   RenderOptionsInput,
   RenderOptionsState,
   SearchHit,
+  SelectionResult,
+  TextPosition,
   TileKey
 } from '../lib/port';
 
@@ -171,6 +173,22 @@ export async function createNativePort(): Promise<ReaderPort> {
         'render_options'
       );
       return { compact: info.compact, backend: info.backend };
+    },
+
+    async hitTest(page: number, xMm: number, yMm: number) {
+      try {
+        return await invoke<TextPosition | null>('hit_test', { page, x: xMm, y: yMm });
+      } catch (error) {
+        throw toPortError(error);
+      }
+    },
+
+    async selection(anchor: TextPosition, focus: TextPosition) {
+      try {
+        return await invoke<SelectionResult>('selection', { anchor, focus });
+      } catch (error) {
+        throw toPortError(error);
+      }
     },
 
     async close() {

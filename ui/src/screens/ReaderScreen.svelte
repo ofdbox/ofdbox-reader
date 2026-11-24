@@ -33,7 +33,13 @@
     tileRect
   } from '../lib/geometry';
   import type { PageLayout } from '../lib/geometry';
-  import type { ReaderPort, TileKey, TileSlot } from '../lib/port';
+  import type {
+  ReaderPort,
+  SelectionResult,
+  TextPosition,
+  TileKey,
+  TileSlot
+} from '../lib/port';
 
   interface Props {
     port: ReaderPort;
@@ -67,6 +73,11 @@
   let handTool = $state(false);
   /** Desktop toolbar: the zoom preset dropdown. */
   let zoomMenu = $state(false);
+  /** Text selection state (desktop pointer tool). */
+  let selection = $state<SelectionResult | null>(null);
+  let selectionAnchor: TextPosition | null = null;
+  let selecting = false;
+  let selectionToolbar = $state<{ x: number; y: number } | null>(null);
   /** Real rasterizer behind the engine; the toolbar chip must not claim GPU blindly. */
   const initialEngineKind = untrack(
     (): 'cpu' | 'gpu' | 'wasm' | 'mock' =>
@@ -524,8 +535,14 @@
 
   function onStagePointerDown(event: PointerEvent): void {
     if (event.pointerType === 'mouse') {
-      // Drag to pan once the page is bigger than the viewport.
-      if (event.button !== 0 || !canPan) return;
+      // Pointer tool selects text; the hand tool pans a zoomed page.
+      if (event.button !== 0) return;
+      if (!handTool && port.hitTest) {
+        clearSelection();
+        void beginSelection(event);
+        return;
+      }
+      if (!canPan) return;
       dragging = true;
       dragOrigin = {
         x: event.clientX,
@@ -559,6 +576,10 @@
   }
 
   function onStagePointerMove(event: PointerEvent): void {
+    if (selecting) {
+      updateSelection(event.clientX, event.clientY);
+      return;
+    }
     if (dragging) {
       const el = stage;
       if (!el) return;
@@ -579,6 +600,12 @@
   }
 
   function endPointer(event: PointerEvent): void {
+    if (selecting) {
+      selecting = false;
+      selectionAnchor = null;
+      if (!selection?.text) clearSelection();
+      return;
+    }
     if (dragging) {
       dragging = false;
       stage?.releasePointerCapture?.(event.pointerId);
@@ -680,6 +707,123 @@
     app.screen = 'home';
     app.sheet = null;
     void port.close();
+    clearSelection();
+  }
+
+  // ------------------------------------------------------------------ selection
+
+  interface PageHit {
+    slot: PageLayout;
+    xMm: number;
+    yMm: number;
+  }
+
+  /** Page under a client point, with the position converted to page millimetres. */
+  function pagePointAt(clientX: number, clientY: number): PageHit | null {
+    const el = stage;
+    if (!el || !doc) return null;
+    const rect = el.getBoundingClientRect();
+    const x = clientX - rect.left + el.scrollLeft;
+    const y = clientY - rect.top + el.scrollTop;
+    for (const slot of layout.pages) {
+      if (x < slot.x || x > slot.x + slot.w || y < slot.y || y > slot.y + slot.h) continue;
+      const mm = doc.pageSizesMm[slot.page];
+      if (!mm) return null;
+      return {
+        slot,
+        xMm: ((x - slot.x) / slot.w) * mm[0],
+        yMm: ((y - slot.y) / slot.h) * mm[1]
+      };
+    }
+    return null;
+  }
+
+  /** Screen position where the selection toolbar should appear. */
+  function placeSelectionToolbar(clientX: number, clientY: number): void {
+    const el = stage;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    selectionToolbar = {
+      x: Math.min(Math.max(12, clientX - rect.left), rect.width - 200),
+      y: Math.max(12, clientY - rect.top - 56)
+    };
+  }
+
+  function clearSelection(): void {
+    selection = null;
+    selectionAnchor = null;
+    selectionToolbar = null;
+    selecting = false;
+  }
+
+  async function copySelection(): Promise<void> {
+    if (!selection?.text) return;
+    try {
+      await navigator.clipboard.writeText(selection.text);
+      showToast(`已复制 ${selection.text.length} 个字符`);
+    } catch {
+      showToast('复制失败');
+    }
+  }
+
+  let selectionFrame = 0;
+  function updateSelection(clientX: number, clientY: number): void {
+    if (!selectionAnchor || !port.selection) return;
+    if (selectionFrame) return;
+    selectionFrame = requestAnimationFrame(() => {
+      selectionFrame = 0;
+      const hit = pagePointAt(clientX, clientY);
+      if (!hit || !selectionAnchor || !port.selection) return;
+      void port
+        .hitTest?.(hit.slot.page, hit.xMm, hit.yMm)
+        .then((focus) => {
+          if (!focus || !selectionAnchor || !port.selection) return;
+          return port.selection(selectionAnchor, focus);
+        })
+        .then((result) => {
+          if (!result) return;
+          selection = result;
+          placeSelectionToolbar(clientX, clientY);
+        })
+        .catch(() => {
+          /* empty area: keep the previous selection */
+        });
+    });
+  }
+
+  async function beginSelection(event: PointerEvent): Promise<void> {
+    if (!port.hitTest) return;
+    const hit = pagePointAt(event.clientX, event.clientY);
+    if (!hit) return;
+    const position = await port.hitTest(hit.slot.page, hit.xMm, hit.yMm);
+    if (!position) return;
+    selectionAnchor = position;
+    selecting = true;
+    selection = { text: '', rects: [] };
+  }
+
+  /** Highlight rectangles of a page, in CSS pixels inside the page box. */
+  function pageHighlights(page: number): { kind: 'search' | 'selection'; rects: [number, number, number, number][] }[] {
+    const slot = layout.pages.find((entry) => entry.page === page);
+    const mm = doc?.pageSizesMm[page];
+    if (!slot || !mm) return [];
+    const groups: { kind: 'search' | 'selection'; rects: [number, number, number, number][] }[] = [];
+    const searchRects = reader.hits
+      .filter((hit) => hit.page === page)
+      .flatMap((hit) => hit.rectsMm ?? []);
+    if (searchRects.length > 0) groups.push({ kind: 'search', rects: searchRects });
+    const selected = selection?.rects.find((entry) => entry.page === page);
+    if (selected && selected.rects.length > 0) {
+      groups.push({ kind: 'selection', rects: selected.rects });
+    }
+    return groups;
+  }
+
+  function toCss(rect: [number, number, number, number], slot: { page: number; w: number; h: number }): string {
+    const mm = doc?.pageSizesMm[slot.page];
+    const sx = mm ? slot.w / mm[0] : 1;
+    const sy = mm ? slot.h / mm[1] : 1;
+    return `left:${rect[0] * sx}px;top:${rect[1] * sy}px;width:${rect[2] * sx}px;height:${rect[3] * sy}px`;
   }
 
   /** Window controls for the custom title bar (the Tauri window has no decorations). */
@@ -761,10 +905,34 @@
               style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
             ></canvas>
           {/each}
+          {#each pageHighlights(page.page) as group (group.kind)}
+            {#each group.rects as rect, index (`${group.kind}-${index}`)}
+              <span
+                class="highlight"
+                class:search={group.kind === 'search'}
+                class:selected={group.kind === 'selection'}
+                style={toCss(rect, page)}
+              ></span>
+            {/each}
+          {/each}
         </div>
       {/each}
     </div>
   </main>
+  {#if selectionToolbar && selection?.text}
+    <div
+      class="selection-bar"
+      style="left:{selectionToolbar.x}px;top:{selectionToolbar.y}px"
+    >
+      <span class="selection-count">已选 {selection.text.length} 字</span>
+      <button class="selection-action" onclick={() => void copySelection()}>
+        <Icon name="download" size={13} />复制
+      </button>
+      <button class="selection-close" onclick={clearSelection} aria-label="取消选择">
+        <Icon name="x" size={13} />
+      </button>
+    </div>
+  {/if}
 {/snippet}
 
 {#if shell === 'desktop'}
@@ -1584,6 +1752,67 @@
     display: block;
     pointer-events: none;
     user-select: none;
+  }
+
+  /* Search hits and text selection are DOM overlays above the tile canvases. */
+  .highlight {
+    position: absolute;
+    border-radius: 2px;
+    pointer-events: none;
+  }
+
+  .highlight.search {
+    background: rgba(250, 204, 21, 0.35);
+    mix-blend-mode: multiply;
+  }
+
+  .highlight.selected {
+    background: rgba(59, 91, 219, 0.28);
+  }
+
+  .selection-bar {
+    position: absolute;
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 6px 0 12px;
+    border-radius: 10px;
+    background: var(--bg);
+    box-shadow: var(--shadow-pill);
+  }
+
+  .selection-count {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .selection-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    background: var(--brand);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .selection-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    color: var(--muted);
+  }
+
+  .selection-close:hover {
+    background: var(--surface-2);
   }
 
   .pill-row {

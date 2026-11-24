@@ -35,6 +35,7 @@ pub mod tiles;
 
 /// Scene compaction preset used for render-only scene copies.
 pub use ofdbox_folio::ir::CompactLevel;
+pub use ofdbox_folio::ir::TextPosition;
 /// Source format of an opened document.
 pub use ofdbox_folio::ir::SourceFormat;
 /// Format hints used when opening a document (Markdown needs an explicit format).
@@ -51,8 +52,8 @@ pub use geometry::{
 };
 pub use layout::{DocumentLayout, PAGE_GAP_PX, PageSlot};
 pub use present::{
-    DEFAULT_TILE_BASE, PresentError, Presenter, RenderedFrame, TileSource, TileSourceError,
-    WebviewTile, parse_tile_uri, tile_uri, tile_uri_at, webview_tiles,
+    DEFAULT_TILE_BASE, PresentError, Presenter, RenderedFrame, SelectionResult, TileSource,
+    TileSourceError, WebviewTile, parse_tile_uri, tile_uri, tile_uri_at, webview_tiles,
 };
 pub use raster::{
     BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView, rasterize_page_tiles,

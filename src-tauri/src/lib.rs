@@ -12,7 +12,9 @@
 use std::borrow::Cow;
 
 
-use ofdbox_reader_engine::{DocInfo, EngineError, EngineHandle, EngineStats, SearchHit};
+use ofdbox_reader_engine::{
+    DocInfo, EngineError, EngineHandle, EngineStats, SearchHit, SelectionInfo, TextPos,
+};
 use ofdbox_reader_view::parse_tile_uri;
 use tauri::http::{Response, StatusCode, header};
 use tauri::{Manager, State};
@@ -113,6 +115,27 @@ fn engine_stats(state: State<'_, AppState>) -> EngineStats {
 #[tauri::command]
 fn engine_generation(state: State<'_, AppState>) -> u64 {
     state.engine.generation()
+}
+
+/// Text position under a page point (millimetres); `null` when there is no text there.
+#[tauri::command]
+fn hit_test(
+    state: State<'_, AppState>,
+    page: usize,
+    x: f64,
+    y: f64,
+) -> Result<Option<TextPos>, EngineError> {
+    state.engine.hit_test(page, x, y)
+}
+
+/// Selected text and the rectangles to highlight between two text positions.
+#[tauri::command]
+fn selection(
+    state: State<'_, AppState>,
+    anchor: TextPos,
+    focus: TextPos,
+) -> Result<SelectionInfo, EngineError> {
+    state.engine.selection(anchor, focus)
 }
 
 /// Apply the render settings dialog: compaction changes the scene immediately (the returned

@@ -12,6 +12,25 @@ import type { PageSize } from './geometry';
 export type CompactLevel = 'off' | 'safe' | 'balanced' | 'aggressive';
 export type RasterBackend = 'cpu' | 'gpu';
 
+/** Position in the text layer: page plus text item and character offset. */
+export interface TextPosition {
+  page: number;
+  item: number;
+  charOffset: number;
+}
+
+/** Highlight rectangles of a selection on one page, in page millimetres. */
+export interface SelectionPageRects {
+  page: number;
+  /** `[x, y, width, height]` */
+  rects: [number, number, number, number][];
+}
+
+export interface SelectionResult {
+  text: string;
+  rects: SelectionPageRects[];
+}
+
 export interface RenderOptionsInput {
   compact: CompactLevel;
   backend: RasterBackend;
@@ -95,6 +114,10 @@ export interface ReaderPort {
    * Implementations that provide it let the home screen use the native file dialog.
    */
   openPath?(path: string, password?: string): Promise<DocInfo>;
+  /** Text position at a page point (millimetres); null when there is no text there. */
+  hitTest?(page: number, xMm: number, yMm: number): Promise<TextPosition | null>;
+  /** Selected text and the rectangles to highlight between two positions. */
+  selection?(anchor: TextPosition, focus: TextPosition): Promise<SelectionResult>;
   /**
    * Apply scene compaction and rasterizer backend. Compaction takes effect immediately and the
    * caller must reload its tiles; the backend applies to the next document.

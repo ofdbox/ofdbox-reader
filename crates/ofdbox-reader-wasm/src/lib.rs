@@ -265,6 +265,66 @@ impl Engine {
         Ok(result.into())
     }
 
+    /// Text position at a page point (millimetres); `null` when there is no text there.
+    #[wasm_bindgen(js_name = hitTest)]
+    pub fn hit_test(&mut self, page: u32, x: f64, y: f64) -> Result<JsValue, JsValue> {
+        let position = self
+            .source
+            .hit_test(page as usize, x, y)
+            .map_err(|error| js_error(error))?;
+        let Some(position) = position else {
+            return Ok(JsValue::NULL);
+        };
+        let result = Object::new();
+        set(&result, "page", JsValue::from_f64(position.page as f64));
+        set(&result, "item", JsValue::from_f64(position.item as f64));
+        set(
+            &result,
+            "charOffset",
+            JsValue::from_f64(position.char_offset as f64),
+        );
+        Ok(result.into())
+    }
+
+    /// Selected text and highlight rectangles between two text positions.
+    #[wasm_bindgen(js_name = selection)]
+    pub fn selection(&mut self, anchor: JsValue, focus: JsValue) -> Result<JsValue, JsValue> {
+        let parse = |value: &JsValue| -> Result<ofdbox_reader_view::TextPosition, JsValue> {
+            let page = get_number(value, "page")? as usize;
+            let item = get_number(value, "item")? as u32;
+            let char_offset = get_number(value, "charOffset")? as u32;
+            Ok(ofdbox_reader_view::TextPosition {
+                page,
+                item,
+                char_offset,
+            })
+        };
+        let result = self
+            .source
+            .selection(parse(&anchor)?, parse(&focus)?)
+            .map_err(|error| js_error(error))?;
+
+        let payload = Object::new();
+        set(&payload, "text", JsValue::from_str(&result.text));
+        let pages = Array::new();
+        for (page, rects) in result.rects {
+            let entry = Object::new();
+            set(&entry, "page", JsValue::from_f64(page as f64));
+            let values = Array::new();
+            for rect in rects {
+                let array = Array::new();
+                for value in rect {
+                    array.push(&JsValue::from_f64(value));
+                }
+                values.push(&array);
+            }
+            set(&entry, "rects", values.into());
+            pages.push(&entry);
+        }
+        set(&payload, "rects", pages.into());
+        Ok(payload.into())
+    }
+
     /// Cache counters, for the bench page and the status bar.
     #[wasm_bindgen]
     pub fn stats(&self) -> JsValue {
@@ -327,6 +387,13 @@ fn outline_array(items: &[ofdbox_folio::ir::OutlineItem]) -> Array {
         array.push(&node);
     }
     array
+}
+
+fn get_number(value: &JsValue, key: &str) -> Result<f64, JsValue> {
+    Reflect::get(value, &JsValue::from_str(key))
+        .ok()
+        .and_then(|field| field.as_f64())
+        .ok_or_else(|| js_error(format!("text position is missing '{key}'")))
 }
 
 fn set(object: &Object, key: &str, value: JsValue) {

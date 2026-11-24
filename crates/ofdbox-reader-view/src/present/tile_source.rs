@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ofdbox_folio::ir::CompactLevel;
+use ofdbox_folio::ir::{CompactLevel, TextPosition};
 use ofdbox_folio::render::PixelRect;
 
 use crate::cache::{DEFAULT_TILE_BUDGET_BYTES, TileCache};
@@ -30,6 +30,18 @@ pub enum TileSourceError {
     /// PNG encoding error.
     #[error("PNG encoding failed: {0}")]
     Encode(#[from] png::EncodingError),
+    /// Text layer error (selection, hit testing).
+    #[error(transparent)]
+    Text(#[from] ofdbox_reader_core::ReaderError),
+}
+
+/// Text selected between two positions: the plain text and the rectangles to highlight.
+#[derive(Clone, Debug, Default)]
+pub struct SelectionResult {
+    /// Selected text, line breaks included.
+    pub text: String,
+    /// `(page, [(x, y, width, height)])` in page millimetres.
+    pub rects: Vec<(usize, Vec<[f64; 4]>)>,
 }
 
 /// Maximum number of page contents kept resident.
@@ -209,6 +221,41 @@ impl TileSource {
                 ofdbox_folio::ir::DiagnosticCode::Font
                     | ofdbox_folio::ir::DiagnosticCode::MissingFont
             )
+        })
+    }
+
+    /// Hit test in page millimetre coordinates (text selection).
+    pub fn hit_test(
+        &mut self,
+        page: usize,
+        x: f64,
+        y: f64,
+    ) -> Result<Option<TextPosition>, TileSourceError> {
+        Ok(self.core.hit_test(page, x, y)?)
+    }
+
+    /// Text and highlight rectangles (mm) between two text positions.
+    pub fn selection(
+        &mut self,
+        anchor: TextPosition,
+        focus: TextPosition,
+    ) -> Result<SelectionResult, TileSourceError> {
+        let text = self.core.session_mut().selection_text_between(anchor, focus)?;
+        let pages = self.core.session_mut().selection_rects_between(anchor, focus)?;
+        Ok(SelectionResult {
+            text,
+            rects: pages
+                .into_iter()
+                .map(|(page, rects)| {
+                    (
+                        page,
+                        rects
+                            .into_iter()
+                            .map(|rect| [rect.x, rect.y, rect.width, rect.height])
+                            .collect(),
+                    )
+                })
+                .collect(),
         })
     }
 

@@ -10,7 +10,17 @@
 import { TILE_PX, dpiBucket, pageDeviceSize, tileSize } from './geometry';
 import type { PageSize } from './geometry';
 import { PortError } from './port';
-import type { DocInfo, OpenInput, OutlineItem, ReaderPort, SearchHit, ThumbnailInput, TileKey } from './port';
+import type {
+  DocInfo,
+  OpenInput,
+  OutlineItem,
+  ReaderPort,
+  SearchHit,
+  SelectionResult,
+  TextPosition,
+  ThumbnailInput,
+  TileKey
+} from './port';
 
 const PAGE_COUNT = 48;
 const A4: PageSize = [210, 297];
@@ -115,6 +125,34 @@ export class MockPort implements ReaderPort {
   async outline(): Promise<OutlineItem[]> {
     this.assertOpen();
     return OUTLINE;
+  }
+
+  /** Synthetic text layer: 30 lines of 20 characters, 8 mm apart. */
+  async hitTest(page: number, xMm: number, yMm: number): Promise<TextPosition | null> {
+    this.assertOpen();
+    const line = Math.floor((yMm - 40) / 8);
+    if (line < 0 || line >= 30) return null;
+    const column = Math.max(0, Math.min(19, Math.floor(xMm / 4)));
+    return { page, item: line, charOffset: column };
+  }
+
+  async selection(anchor: TextPosition, focus: TextPosition): Promise<SelectionResult> {
+    this.assertOpen();
+    if (anchor.page !== focus.page) {
+      return { text: '', rects: [] };
+    }
+    const line = (index: number) => `第 ${index + 1} 行示例文字内容。`;
+    const [start, end] = anchor.item <= focus.item ? [anchor, focus] : [focus, anchor];
+    const text: string[] = [];
+    const rects: [number, number, number, number][] = [];
+    for (let item = start.item; item <= end.item; item += 1) {
+      const content = line(item);
+      const from = item === start.item ? Math.min(start.charOffset, content.length - 1) : 0;
+      const to = item === end.item ? Math.min(end.charOffset + 1, content.length) : content.length;
+      text.push(content.slice(from, to));
+      rects.push([from * 4, 40 + item * 8, (to - from) * 4, 6]);
+    }
+    return { text: text.join('\n'), rects: [{ page: anchor.page, rects }] };
   }
 
   async close(): Promise<void> {

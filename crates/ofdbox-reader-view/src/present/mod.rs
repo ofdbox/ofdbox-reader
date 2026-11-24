@@ -11,7 +11,8 @@ pub mod webview;
 pub mod canvas2d;
 
 pub use tile_source::{
-    DEFAULT_TILE_BASE, TileSource, TileSourceError, parse_tile_uri, tile_uri, tile_uri_at,
+    DEFAULT_TILE_BASE, SelectionResult, TileSource, TileSourceError, parse_tile_uri, tile_uri,
+    tile_uri_at,
 };
 pub use webview::{WebviewTile, webview_tiles};
 

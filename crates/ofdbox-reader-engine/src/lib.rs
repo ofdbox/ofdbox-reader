@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use ofdbox_reader_view::{BackendKind, CompactLevel, TileImage, TileKey, TileSource, encode_png};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Default tile cache budget in MiB.
 pub const DEFAULT_TILE_BUDGET_MB: usize = 64;
@@ -316,6 +316,52 @@ impl Engine {
         out
     }
 
+    /// Text position at a page point (millimetres), for text selection.
+    pub fn hit_test(&self, page: usize, x: f64, y: f64) -> Result<Option<TextPos>, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let position = state
+            .source
+            .hit_test(page, x, y)
+            .map_err(|error| EngineError::new("engine", error.to_string()))?;
+        Ok(position.map(|position| TextPos {
+            page: position.page,
+            item: position.item,
+            char_offset: position.char_offset,
+        }))
+    }
+
+    /// Selected text and its highlight rectangles between two positions.
+    pub fn selection(
+        &self,
+        anchor: TextPos,
+        focus: TextPos,
+    ) -> Result<SelectionInfo, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        let result = state
+            .source
+            .selection(
+                ofdbox_reader_view::TextPosition {
+                    page: anchor.page,
+                    item: anchor.item,
+                    char_offset: anchor.char_offset,
+                },
+                ofdbox_reader_view::TextPosition {
+                    page: focus.page,
+                    item: focus.item,
+                    char_offset: focus.char_offset,
+                },
+            )
+            .map_err(|error| EngineError::new("engine", error.to_string()))?;
+        Ok(SelectionInfo {
+            text: result.text,
+            rects: result
+                .rects
+                .into_iter()
+                .map(|(page, rects)| PageRects { page, rects })
+                .collect(),
+        })
+    }
+
     /// Cache counters.
     pub fn stats(&self) -> EngineStats {
         let state = self.state.lock().expect("engine state");
@@ -396,6 +442,17 @@ enum Request {
     RenderOptions {
         reply: Sender<RenderOptionsInfo>,
     },
+    HitTest {
+        page: usize,
+        x: f64,
+        y: f64,
+        reply: Sender<Result<Option<TextPos>, EngineError>>,
+    },
+    Selection {
+        anchor: TextPos,
+        focus: TextPos,
+        reply: Sender<Result<SelectionInfo, EngineError>>,
+    },
     Close,
     Shutdown,
 }
@@ -405,6 +462,30 @@ enum Request {
 pub struct RenderOptionsInfo {
     pub compact: &'static str,
     pub backend: &'static str,
+}
+
+/// Text position used by hit testing and selection.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPos {
+    pub page: usize,
+    pub item: u32,
+    pub char_offset: u32,
+}
+
+/// Rectangles of a selection on one page, in page millimetres.
+#[derive(Clone, Debug, Serialize)]
+pub struct PageRects {
+    pub page: usize,
+    /// `[x, y, width, height]`
+    pub rects: Vec<[f64; 4]>,
+}
+
+/// Selection text plus the rectangles to highlight.
+#[derive(Clone, Debug, Serialize)]
+pub struct SelectionInfo {
+    pub text: String,
+    pub rects: Vec<PageRects>,
 }
 
 impl RenderOptionsInfo {
@@ -591,6 +672,22 @@ impl EngineHandle {
             .unwrap_or_default()
     }
 
+    /// Text position at a page point (millimetres).
+    pub fn hit_test(&self, page: usize, x: f64, y: f64) -> Result<Option<TextPos>, EngineError> {
+        self.call(|reply| Request::HitTest { page, x, y, reply })
+            .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
+    /// Selected text and rectangles between two positions.
+    pub fn selection(&self, anchor: TextPos, focus: TextPos) -> Result<SelectionInfo, EngineError> {
+        self.call(|reply| Request::Selection {
+            anchor,
+            focus,
+            reply,
+        })
+        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
     /// Cache counters.
     pub fn stats(&self) -> EngineStats {
         self.call(|reply| Request::Stats { reply })
@@ -679,6 +776,21 @@ fn worker(engine: Engine, rx: Receiver<Request>) {
             }
             Request::RenderOptions { reply } => {
                 let _ = reply.send(RenderOptionsInfo::new(engine.compact_level(), engine.backend()));
+            }
+            Request::HitTest {
+                page,
+                x,
+                y,
+                reply,
+            } => {
+                let _ = reply.send(engine.hit_test(page, x, y));
+            }
+            Request::Selection {
+                anchor,
+                focus,
+                reply,
+            } => {
+                let _ = reply.send(engine.selection(anchor, focus));
             }
             Request::Close => engine.close(),
             Request::Shutdown => break,
