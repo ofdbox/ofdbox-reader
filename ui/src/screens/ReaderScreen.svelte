@@ -876,6 +876,7 @@
   <main
     class="stage"
     class:pannable={canPan}
+    class:hand={handTool}
     class:dragging
     bind:this={stage}
     use:blockNativePinch
@@ -1155,7 +1156,10 @@
   </div>
 
   <footer class="statusbar">
-    <span class="sb-left">{doc?.name ?? '未打开文档'}{#if count > 0} · {count} 页{/if}</span>
+    <span class="sb-left"
+      >{doc?.name ?? '未打开文档'}{#if count > 0} · {count} 页{/if} ·
+      {handTool ? '平移工具' : '选择工具'}</span
+    >
     <span class="sb-center">
       {#if doc}
         {formatPageSize(doc.pageSizesMm[0])} · {layout.pages[0]?.dpi ?? 0} DPI
@@ -1703,12 +1707,16 @@
     scrollbar-color: var(--border-2) transparent;
   }
 
-  .stage.pannable {
+  /* The pointer tool selects text, so only the hand tool shows a grab cursor. */
+  .stage.hand.pannable {
     cursor: grab;
   }
 
-  .stage.dragging {
+  .stage.hand.dragging {
     cursor: grabbing;
+  }
+
+  .stage.dragging {
     user-select: none;
   }
 
