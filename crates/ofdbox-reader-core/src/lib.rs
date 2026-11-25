@@ -753,6 +753,15 @@ impl ReaderDocument {
                 ..position
             });
         }
+        // Keep the position on the item's last character when the item ends its line: moving to
+        // the next item would include the first glyph of the following line instead.
+        let ends_line = layer
+            .lines
+            .iter()
+            .any(|line| line.items.end == position.item + 1);
+        if ends_line {
+            return Ok(position);
+        }
         if (position.item as usize) + 1 < layer.items.len() {
             return Ok(TextPosition {
                 item: position.item + 1,
@@ -785,7 +794,17 @@ impl ReaderDocument {
                     continue;
                 };
                 let bbox = item.bbox;
-                if y < bbox.y - bbox.height || y > bbox.y + bbox.height * 2.0 {
+                // Stay on the line under the pointer: with a wide vertical window the first item
+                // of the next line could win at the end of the current one, and the highlight
+                // jumped a line down while the last glyphs stayed unselected.
+                let dy = if y < bbox.y {
+                    bbox.y - y
+                } else if y > bbox.y + bbox.height {
+                    y - (bbox.y + bbox.height)
+                } else {
+                    0.0
+                };
+                if dy > bbox.height * 0.6 {
                     continue;
                 }
                 let dx = if x < bbox.x {
@@ -802,8 +821,9 @@ impl ReaderDocument {
                 let Some(position) = ofdbox_folio::ir::hit_test(&layer, clamped) else {
                     continue;
                 };
-                if best.is_none_or(|(distance, _)| dx < distance) {
-                    best = Some((dx, position));
+                let distance = dx + dy * 4.0;
+                if best.is_none_or(|(current, _)| distance < current) {
+                    best = Some((distance, position));
                 }
             }
         }
