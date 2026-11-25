@@ -296,6 +296,8 @@ pub struct ReaderDocument {
     /// Text layers kept from a search scan: each page is parsed once, so searching the same
     /// document again (or with another query) does not need to re-parse it.
     text_layers: HashMap<usize, Arc<ofdbox_folio::ir::TextLayer>>,
+    /// Glyph-to-Unicode maps built from embedded fonts, keyed by the font asset address.
+    glyph_maps: HashMap<usize, Arc<HashMap<u32, char>>>,
 }
 
 #[derive(Clone)]
@@ -543,6 +545,7 @@ impl ReaderDocument {
             compacted: HashMap::new(),
             plans: HashMap::new(),
             text_layers: HashMap::new(),
+            glyph_maps: HashMap::new(),
         })
     }
 
@@ -994,6 +997,65 @@ impl ReaderDocument {
         Ok(layer)
     }
 
+    /// Replace private-use code points with the real characters.
+    ///
+    /// A PDF font without a ToUnicode CMap leaves the extractor with glyph ids only, which end up
+    /// in the private use area and copy as boxes. WPS and other readers recover the text by
+    /// consulting the embedded font's `cmap`; this does the same, through the cluster mapping.
+    fn repair_private_use(&mut self, layer: &mut ofdbox_folio::ir::TextLayer) {
+        for item in &mut layer.items {
+            if !item.run.text.chars().any(needs_repair) {
+                continue;
+            }
+            let key = std::sync::Arc::as_ptr(&item.font) as usize;
+            let map = if let Some(map) = self.glyph_maps.get(&key) {
+                std::sync::Arc::clone(map)
+            } else {
+                let map = std::sync::Arc::new(reverse_cmap(&item.font));
+                self.glyph_maps.insert(key, std::sync::Arc::clone(&map));
+                map
+            };
+            if map.is_empty() {
+                continue;
+            }
+            let run = &item.run;
+            // Prefer rebuilding the whole text from the glyphs: it also restores characters the
+            // extractor dropped (the text can be shorter than the glyph list), and keeps the
+            // one-character-per-glyph cluster mapping the selection code relies on.
+            if let Some(rebuilt) = rebuild_from_glyphs(run, &map) {
+                item.run = std::sync::Arc::new(rebuilt);
+                continue;
+            }
+            let mut chars: Vec<char> = run.text.chars().collect();
+            let mut changed = false;
+            for cluster in &run.clusters {
+                for glyph_index in cluster.glyph_start..cluster.glyph_end {
+                    let Some(glyph) = run.glyphs.get(glyph_index as usize) else {
+                        continue;
+                    };
+                    let Some(replacement) = map.get(&glyph.id) else {
+                        continue;
+                    };
+                    for index in cluster.text_start..cluster.text_end {
+                        if let Some(slot) = chars.get_mut(index as usize) {
+                            if needs_repair(*slot) {
+                                *slot = *replacement;
+                                changed = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            if changed {
+                item.run = std::sync::Arc::new(ofdbox_folio::ir::GlyphRun::new(
+                    chars.into_iter().collect::<String>(),
+                    run.glyphs.clone(),
+                    run.clusters.clone(),
+                ));
+            }
+        }
+    }
     fn load_page(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::Page>, ReaderError> {
         if index >= self.page_count() {
             return Err(ReaderError::PageOutOfRange(index));
@@ -1882,4 +1944,67 @@ mod tests {
         assert_eq!(reader.page_text(0).expect("text").trim(), "A");
         assert_eq!(reader.search("A").expect("search").len(), 1);
     }
+}
+
+/// Rebuild a run's text from its glyph ids when the font maps every glyph.
+fn rebuild_from_glyphs(
+    run: &ofdbox_folio::ir::GlyphRun,
+    map: &HashMap<u32, char>,
+) -> Option<ofdbox_folio::ir::GlyphRun> {
+    if run.glyphs.is_empty() {
+        return None;
+    }
+    let mut text = String::with_capacity(run.glyphs.len());
+    for glyph in &run.glyphs {
+        text.push(*map.get(&glyph.id)?);
+    }
+    let mut clusters = Vec::with_capacity(run.glyphs.len());
+    for index in 0..run.glyphs.len() as u32 {
+        clusters.push(ofdbox_folio::ir::Cluster {
+            text_start: index,
+            text_end: index + 1,
+            glyph_start: index,
+            glyph_end: index + 1,
+        });
+    }
+    Some(ofdbox_folio::ir::GlyphRun::new(text, run.glyphs.clone(), clusters))
+}
+
+/// Whether a character needs the glyph mapping (private use or the extractor's replacement).
+fn needs_repair(c: char) -> bool {
+    is_private_use(c) || c == '\u{FFFD}'
+}
+
+/// Whether a character is in a private use area (a glyph id that was never mapped to Unicode).
+fn is_private_use(c: char) -> bool {
+    matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
+/// Glyph id to character, from the embedded font's Unicode `cmap`.
+fn reverse_cmap(font: &ofdbox_folio::ir::FontAsset) -> HashMap<u32, char> {
+    let mut map = HashMap::new();
+    let Ok(face) = ttf_parser::Face::parse(font.data(), font.face_index()) else {
+        return map;
+    };
+    let Some(cmap) = face.tables().cmap else {
+        return map;
+    };
+    for mut subtable in cmap.subtables {
+        if !subtable.is_unicode() {
+            continue;
+        }
+        let mut codepoints = Vec::new();
+        subtable.codepoints(|codepoint| codepoints.push(codepoint));
+        for codepoint in codepoints {
+            if codepoint < 0x20 {
+                continue;
+            }
+            if let Some(glyph) = subtable.glyph_index(codepoint) {
+                if let Some(character) = char::from_u32(codepoint) {
+                    map.entry(glyph.0 as u32).or_insert(character);
+                }
+            }
+        }
+    }
+    map
 }

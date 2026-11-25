@@ -13,6 +13,7 @@ base64.workspace = true
 ofdbox-folio.workspace = true
 png.workspace = true
 thiserror.workspace = true
+ttf-parser = "0.25"
 
 [dev-dependencies]
 ttf-parser = "0.25"
