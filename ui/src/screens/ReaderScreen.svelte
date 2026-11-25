@@ -601,9 +601,7 @@
 
   function endPointer(event: PointerEvent): void {
     if (selecting) {
-      selecting = false;
-      selectionAnchor = null;
-      if (!selection?.text) clearSelection();
+      void finalizeSelection();
       return;
     }
     if (dragging) {
@@ -767,7 +765,11 @@
   }
 
   let selectionFrame = 0;
+  /** Last drag point, so release can finish the selection that the rAF throttle skipped. */
+  let lastPointer: { x: number; y: number } | null = null;
+
   function updateSelection(clientX: number, clientY: number): void {
+    lastPointer = { x: clientX, y: clientY };
     if (!selectionAnchor || !port.selection) return;
     if (selectionFrame) return;
     selectionFrame = requestAnimationFrame(() => {
@@ -789,6 +791,41 @@
           /* empty area: keep the previous selection */
         });
     });
+  }
+
+  /**
+   * Finish the selection at the release point.
+   *
+   * Move events are throttled to one per frame, so a quick drag can end before the last point
+   * was processed and the highlight stopped one character short; releasing re-evaluates the
+   * final pointer position without the throttle.
+   */
+  async function finalizeSelection(): Promise<void> {
+    const point = lastPointer;
+    const anchor = selectionAnchor;
+    selecting = false;
+    selectionAnchor = null;
+    lastPointer = null;
+    if (!point || !anchor || !port.hitTest || !port.selection) {
+      if (!selection?.text) clearSelection();
+      return;
+    }
+    const hit = pagePointAt(point.x, point.y);
+    if (!hit) {
+      if (!selection?.text) clearSelection();
+      return;
+    }
+    try {
+      const focus = await port.hitTest(hit.slot.page, hit.xMm, hit.yMm);
+      if (!focus) {
+        if (!selection?.text) clearSelection();
+        return;
+      }
+      selection = await port.selection(anchor, focus);
+      placeSelectionToolbar(point.x, point.y);
+    } catch {
+      /* keep whatever was selected */
+    }
   }
 
   async function beginSelection(event: PointerEvent): Promise<void> {
