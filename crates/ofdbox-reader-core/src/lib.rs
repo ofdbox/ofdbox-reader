@@ -818,11 +818,26 @@ impl ReaderDocument {
                 } else {
                     0.0
                 };
-                let clamped = ofdbox_folio::ir::Point::new(
-                    x.clamp(bbox.x, bbox.x + bbox.width.max(0.1)),
-                    bbox.y + bbox.height / 2.0,
-                );
-                let Some(position) = ofdbox_folio::ir::hit_test(&layer, clamped) else {
+                // Past the item's right edge the point is no longer "inside" its box (the test is
+                // half-open), so clamping to the edge still missed and the drag kept the previous
+                // selection: take the position just past the item's last glyph instead.
+                let crossed = x > bbox.x + bbox.width * 0.98;
+                let position = if crossed {
+                    let length = item.run.char_count() as u32;
+                    Some(TextPosition {
+                        page: layer.page,
+                        item: index,
+                        char_offset: length,
+                    })
+                } else {
+                    let inset = (bbox.width * 0.02).clamp(0.02, 0.4);
+                    let clamped = ofdbox_folio::ir::Point::new(
+                        x.clamp(bbox.x + inset, bbox.x + bbox.width - inset),
+                        bbox.y + bbox.height / 2.0,
+                    );
+                    ofdbox_folio::ir::hit_test(&layer, clamped)
+                };
+                let Some(position) = position else {
                     continue;
                 };
                 let distance = dx + dy * 4.0;
