@@ -753,14 +753,18 @@ impl ReaderDocument {
                 ..position
             });
         }
-        // Keep the position on the item's last character when the item ends its line: moving to
-        // the next item would include the first glyph of the following line instead.
+        // Keep the end position on this item when it ends its line: moving to the next item would
+        // include the first glyph of the following line instead. The end is exclusive, so the
+        // position must sit one character past the last glyph for that glyph to be selected.
         let ends_line = layer
             .lines
             .iter()
             .any(|line| line.items.end == position.item + 1);
         if ends_line {
-            return Ok(position);
+            return Ok(TextPosition {
+                char_offset: length,
+                ..position
+            });
         }
         if (position.item as usize) + 1 < layer.items.len() {
             return Ok(TextPosition {
