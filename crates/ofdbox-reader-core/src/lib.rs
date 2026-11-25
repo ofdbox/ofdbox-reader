@@ -763,6 +763,53 @@ impl ReaderDocument {
         Ok(position)
     }
 
+    /// Hit test that snaps to the nearest text when the point is outside every glyph box.
+    ///
+    /// A drag that ends just past the last glyph of a line (inside the line box but outside the
+    /// item box) returned `None`, so the final character could never be selected.
+    pub fn hit_test_nearest(
+        &mut self,
+        page: usize,
+        x: f64,
+        y: f64,
+    ) -> Result<Option<TextPosition>, ReaderError> {
+        let layer = self.text_layer(page)?;
+        let point = ofdbox_folio::ir::Point::new(x, y);
+        if let Some(position) = ofdbox_folio::ir::hit_test(&layer, point) {
+            return Ok(Some(position));
+        }
+        let mut best: Option<(f64, TextPosition)> = None;
+        for line in &layer.lines {
+            for index in line.items.clone() {
+                let Some(item) = layer.items.get(index as usize) else {
+                    continue;
+                };
+                let bbox = item.bbox;
+                if y < bbox.y - bbox.height || y > bbox.y + bbox.height * 2.0 {
+                    continue;
+                }
+                let dx = if x < bbox.x {
+                    bbox.x - x
+                } else if x > bbox.x + bbox.width {
+                    x - (bbox.x + bbox.width)
+                } else {
+                    0.0
+                };
+                let clamped = ofdbox_folio::ir::Point::new(
+                    x.clamp(bbox.x, bbox.x + bbox.width.max(0.1)),
+                    bbox.y + bbox.height / 2.0,
+                );
+                let Some(position) = ofdbox_folio::ir::hit_test(&layer, clamped) else {
+                    continue;
+                };
+                if best.is_none_or(|(distance, _)| dx < distance) {
+                    best = Some((dx, position));
+                }
+            }
+        }
+        Ok(best.map(|(_, position)| position))
+    }
+
     /// Search one page only (streaming search scans page by page).
     pub fn search_page(&mut self, page: usize, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
         let query = SearchQuery {
@@ -1227,7 +1274,7 @@ impl ReaderSession {
         y: f64,
     ) -> Result<Option<TextPosition>, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
-        document.hit_test(page, x, y)
+        document.hit_test_nearest(page, x, y)
     }
 
     /// Selection text between anchor and focus.
