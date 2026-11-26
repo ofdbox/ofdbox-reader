@@ -694,12 +694,34 @@ impl ReaderDocument {
     }
 
     /// Selection text between anchor and focus.
+    ///
+    /// Walks the repaired text layers instead of the document's own copy, so text recovered from
+    /// the embedded font's cmap (fonts without a ToUnicode CMap) is what gets copied.
     pub fn selection_text_between(
         &mut self,
         anchor: TextPosition,
         focus: TextPosition,
     ) -> Result<String, ReaderError> {
-        Ok(self.text.selection_text(&Selection { anchor, focus })?)
+        let range = Selection { anchor, focus }.range();
+        if range.start == range.end {
+            return Ok(String::new());
+        }
+        let mut output = String::new();
+        for page in range.start.page..=range.end.page {
+            let layer = self.text_layer(page)?;
+            let Some(local) = local_range(&layer, &range, page) else {
+                continue;
+            };
+            let text = ofdbox_folio::ir::selection_text(&layer, &local);
+            if text.is_empty() {
+                continue;
+            }
+            if !output.is_empty() {
+                output.push('\n');
+            }
+            output.push_str(&text);
+        }
+        Ok(output)
     }
 
     /// Page rectangles covered by the selection (mm).
@@ -708,11 +730,22 @@ impl ReaderDocument {
         anchor: TextPosition,
         focus: TextPosition,
     ) -> Result<Vec<(usize, Vec<Rect>)>, ReaderError> {
-        let pages = self.text.selection_rects(&Selection { anchor, focus })?;
-        Ok(pages
-            .into_iter()
-            .map(|page| (page.page, page.rects))
-            .collect())
+        let range = Selection { anchor, focus }.range();
+        if range.start == range.end {
+            return Ok(Vec::new());
+        }
+        let mut pages = Vec::new();
+        for page in range.start.page..=range.end.page {
+            let layer = self.text_layer(page)?;
+            let Some(local) = local_range(&layer, &range, page) else {
+                continue;
+            };
+            let rects = ofdbox_folio::ir::selection_rects(&layer, &local);
+            if !rects.is_empty() {
+                pages.push((page, rects));
+            }
+        }
+        Ok(pages)
     }
 
     /// Read the plain text of one page.
@@ -1946,6 +1979,10 @@ mod tests {
     }
 }
 
+/// Number of glyphs in a run (diagnostics).
+fn run_glyph_count(run: &ofdbox_folio::ir::GlyphRun) -> usize {
+    run.glyphs.len()
+}
 /// Rebuild a run's text from its glyph ids when the font maps every glyph.
 fn rebuild_from_glyphs(
     run: &ofdbox_folio::ir::GlyphRun,
@@ -2007,4 +2044,31 @@ fn reverse_cmap(font: &ofdbox_folio::ir::FontAsset) -> HashMap<u32, char> {
         }
     }
     map
+}
+/// Restrict a whole-document text range to one page, in that page's own coordinates.
+fn local_range(
+    layer: &ofdbox_folio::ir::TextLayer,
+    range: &ofdbox_folio::ir::TextRange,
+    page: usize,
+) -> Option<ofdbox_folio::ir::TextRange> {
+    let start = if range.start.page == page {
+        range.start
+    } else {
+        ofdbox_folio::ir::TextPosition {
+            page,
+            item: 0,
+            char_offset: 0,
+        }
+    };
+    let end = if range.end.page == page {
+        range.end
+    } else {
+        ofdbox_folio::ir::TextPosition {
+            page,
+            item: layer.items.len().saturating_sub(1) as u32,
+            char_offset: layer.items.last().map(|item| item.run.char_count() as u32).unwrap_or(0),
+        }
+    };
+    let local = ofdbox_folio::ir::TextRange { start, end };
+    Some(local.normalized())
 }
