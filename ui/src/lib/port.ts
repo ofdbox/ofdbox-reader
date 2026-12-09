@@ -119,6 +119,11 @@ export interface ReaderPort {
    * Implementations that provide it let the home screen use the native file dialog.
    */
   openPath?(path: string, password?: string): Promise<DocInfo>;
+  /**
+   * Drops the copies the shell keeps so recent documents stay reopenable.
+   * Native shells only; the browser has nothing to clean up.
+   */
+  clearOpenedCache?(): Promise<void>;
   /** Text position at a page point (millimetres); null when there is no text there. */
   hitTest?(page: number, xMm: number, yMm: number): Promise<TextPosition | null>;
   /** Selected text and the rectangles to highlight between two positions. */

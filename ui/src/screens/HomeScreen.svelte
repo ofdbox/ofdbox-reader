@@ -211,6 +211,16 @@
     }
   }
 
+  /** Clearing the list also drops the cached copies it points at. */
+  async function clearRecentList(): Promise<void> {
+    try {
+      await port.clearOpenedCache?.();
+    } catch {
+      // A failed cleanup must not keep the list around.
+    }
+    clearRecents();
+  }
+
   function cancelPassword(): void {
     passwordOpen = false;
     locked = null;
@@ -284,7 +294,7 @@
     <div class="recent-head">
       <h3>{strings.recent}</h3>
       {#if recents.items.length > 0}
-        <button class="clear" onclick={clearRecents}>{strings.clear}</button>
+        <button class="clear" onclick={clearRecentList}>{strings.clear}</button>
       {/if}
     </div>
     <ul>

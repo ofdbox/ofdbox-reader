@@ -147,10 +147,12 @@ fn stable_path(app: &tauri::AppHandle, source: &str, name: &str, bytes: &[u8]) -
     if !source.starts_with("content://") {
         return source.to_owned();
     }
-    let Ok(data_dir) = app.path().app_data_dir() else {
+    // The copy lives in the cache directory: it is a convenience for the recent list, and
+    // the system may reclaim it (a missing copy only costs one re-pick).
+    let Ok(cache_dir) = app.path().app_cache_dir() else {
         return source.to_owned();
     };
-    let directory = data_dir.join("opened");
+    let directory = cache_dir.join("opened");
     if std::fs::create_dir_all(&directory).is_err() {
         return source.to_owned();
     }
@@ -176,7 +178,52 @@ fn stable_path(app: &tauri::AppHandle, source: &str, name: &str, bytes: &[u8]) -
     if !reuse {
         let _ = std::fs::write(&path, bytes);
     }
+    prune_opened_cache(&directory);
     path.to_string_lossy().into_owned()
+}
+
+/// Keeps the reopened copies bounded: newest kept, oldest dropped once the directory
+/// passes the file count or the byte budget.
+fn prune_opened_cache(directory: &std::path::Path) {
+    const MAX_FILES: usize = 25;
+    const MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().ok()?, meta.len(), entry.path()))
+        })
+        .collect();
+    files.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+
+    let mut total = 0_u64;
+    for (index, (_, size, path)) in files.iter().enumerate() {
+        total = total.saturating_add(*size);
+        if index >= MAX_FILES || total > MAX_BYTES {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Drops the cached copies behind the recent list.
+#[tauri::command]
+fn clear_opened_cache(app: tauri::AppHandle) -> Result<(), String> {
+    let directory = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())?
+        .join("opened");
+    if directory.exists() {
+        std::fs::remove_dir_all(&directory).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -486,6 +533,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_document,
+            clear_opened_cache,
             close_document,
             search,
             engine_stats,

@@ -108,6 +108,10 @@ export async function createNativePort(): Promise<ReaderPort> {
     kind: 'native',
     openPath,
 
+    async clearOpenedCache() {
+      await invoke('clear_opened_cache');
+    },
+
     async open() {
       // The shell opens by path; `open` only exists so the port satisfies the interface.
       throw new PortError('原生壳不支持从字节打开，请使用文件选择器', 'unsupported');
