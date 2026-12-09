@@ -30,7 +30,7 @@ use crate::raster::TileView;
 use crate::tiles::TileKey;
 
 /// Maximum number of compacted page scenes kept per view.
-const COMPACT_CACHE_PAGES: usize = 8;
+const COMPACT_CACHE_PAGES: usize = 1;
 
 /// Display core error.
 #[derive(Debug, thiserror::Error)]
@@ -124,6 +124,21 @@ impl ViewCore {
         self.finish_open(count)
     }
 
+    /// Open a local document without loading it into a byte buffer first.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_path_with_hints_and_cache(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        password: Option<&str>,
+        hints: OpenHints,
+        cache: ofdbox_reader_core::ReaderCacheOptions,
+    ) -> Result<usize, ViewError> {
+        let count = self
+            .session
+            .open_path_with_hints_and_cache(path, password, hints, cache)?;
+        self.finish_open(count)
+    }
+
     /// Open a document with fonts already injected (DOCX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,
@@ -170,6 +185,15 @@ impl ViewCore {
     /// Mutable session (font injection, search, selection for the UI).
     pub fn session_mut(&mut self) -> &mut ReaderSession {
         &mut self.session
+    }
+
+    /// Diagnostic cache counters for memory investigations.
+    pub fn debug_cache_counts(&self) -> (usize, usize, usize) {
+        (
+            self.compacted.len(),
+            self.plans.len(),
+            self.session.cache_stats().pages,
+        )
     }
 
     /// Display state (view parameters, layout, overlays).

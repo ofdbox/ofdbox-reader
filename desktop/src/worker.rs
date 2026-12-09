@@ -46,7 +46,10 @@ pub enum WorkerCommand {
         page_cache_bytes: usize,
         image_cache_bytes: usize,
     },
-    LoadPage(usize),
+    LoadPage {
+        page: usize,
+        generation: u64,
+    },
     LoadOutline,
     LoadAttachments,
     LoadThumbnail {
@@ -247,11 +250,50 @@ fn warm_up_preview(service: &mut PagePreviewService, context: &WgpuContext) -> O
 /// the worker can drop queued thumbnail work that scrolled out of view before rendering it.
 pub type ThumbnailFocus = Arc<Mutex<HashSet<usize>>>;
 
+/// Handle to the document worker.
+pub struct WorkerHandle {
+    commands: std::sync::mpsc::SyncSender<WorkerCommand>,
+    latest_page_generation: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl WorkerHandle {
+    /// Sends a command to the worker, ignoring a disconnected worker.
+    ///
+    /// The channel is bounded; blocking here applies backpressure to user actions such
+    /// as opening a document instead of letting an unbounded queue grow.
+    pub fn send(
+        &self,
+        command: WorkerCommand,
+    ) -> Result<(), std::sync::mpsc::SendError<WorkerCommand>> {
+        self.commands.send(command)
+    }
+
+    /// Queues a page load without blocking; when the bounded queue is full the request
+    /// is dropped and the next viewport refresh retries it. Stale page loads are already
+    /// filtered by generation, so dropping here only loses work that would be discarded.
+    pub fn send_page(&self, command: WorkerCommand) {
+        match self.commands.try_send(command) {
+            Ok(()) | Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {}
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+        }
+    }
+
+    /// Marks every queued page load older than `generation` as stale.
+    pub fn set_page_generation(&self, generation: u64) {
+        self.latest_page_generation
+            .store(generation, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub fn spawn(
-    events: iced::futures::channel::mpsc::UnboundedSender<WorkerEvent>,
+    mut events: iced::futures::channel::mpsc::Sender<WorkerEvent>,
     thumbnail_focus: ThumbnailFocus,
-) -> std::sync::mpsc::Sender<WorkerCommand> {
-    let (commands, receiver) = std::sync::mpsc::channel();
+) -> WorkerHandle {
+    // Bounded command queue: page loads are best-effort and critical commands apply
+    // backpressure instead of growing without limit during fast scrolling.
+    let (commands, receiver) = std::sync::mpsc::sync_channel(64);
+    let latest_page_generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let worker_generation = Arc::clone(&latest_page_generation);
     std::thread::Builder::new()
         .name("ofdbox-document".to_owned())
         .spawn(move || {
@@ -264,6 +306,7 @@ pub fn spawn(
             let mut tile_backend: Option<WgpuBackend> = None;
             // Warm-up request id whose preview events are swallowed (they are not UI frames).
             let mut warmup_request: Option<u64> = None;
+            let latest_page_generation = worker_generation;
             let mut tile_keys: HashMap<u64, TileKey> = HashMap::new();
             // Page whose plan the idle prefetcher warms next; updated by page requests.
             let mut prefetch_focus: Option<usize> = None;
@@ -286,19 +329,10 @@ pub fn spawn(
                             page_cache_bytes,
                             image_cache_bytes,
                         } => {
-                            let bytes = match std::fs::read(&path) {
-                                Ok(bytes) => bytes,
-                                Err(error) => {
-                                    let _ = events.unbounded_send(WorkerEvent::Error(format!(
-                                        "failed to read {path:?}: {error}"
-                                    )));
-                                    continue;
-                                }
-                            };
                             let mut candidate = ViewCore::new();
                             let hints = open_hints(&path);
-                            let opened = candidate.open_bytes_with_hints_and_cache(
-                                bytes,
+                            let opened = candidate.open_path_with_hints_and_cache(
+                                &path,
                                 password.as_deref(),
                                 hints,
                                 ReaderCacheOptions {
@@ -324,7 +358,7 @@ pub fn spawn(
                                         page_sizes,
                                         missing_fonts,
                                     };
-                                    if events.unbounded_send(event).is_err() {
+                                    if events.try_send(event).is_err() {
                                         break;
                                     }
                                     // Start the render backend during the UI's opening transition,
@@ -365,32 +399,52 @@ pub fn spawn(
                                     } else {
                                         WorkerEvent::Error(error.to_string())
                                     };
-                                    if events.unbounded_send(event).is_err() {
+                                    if events.try_send(event).is_err() {
                                         break;
                                     }
                                 }
                             }
                         }
-                        WorkerCommand::LoadPage(index) => {
+                        WorkerCommand::LoadPage { page: index, generation } => {
                             let Some(core) = core.as_mut() else {
                                 continue;
                             };
+                            if generation
+                                < latest_page_generation
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                            {
+                                continue;
+                            }
                             prefetch_focus = Some(index);
                             let started = Instant::now();
                             match core.scene(index) {
                                 Ok(scene) => {
+                                    if std::env::var_os("OFDBOX_MEM_DEBUG").is_some() {
+                                        let (scenes, plans, pages) = core.debug_cache_counts();
+                                        eprintln!(
+                                            "[mem] worker page={index} scenes={scenes} plans={plans} page_cache={:?}",
+                                            core.session().cache_stats(),
+                                        );
+                                        let _ = pages;
+                                    }
+                                    if generation
+                                        < latest_page_generation
+                                            .load(std::sync::atomic::Ordering::Acquire)
+                                    {
+                                        continue;
+                                    }
                                     let event = WorkerEvent::Page {
                                         index,
                                         scene,
                                         elapsed_ms: started.elapsed().as_millis(),
                                     };
-                                    if events.unbounded_send(event).is_err() {
+                                    if events.try_send(event).is_err() {
                                         break;
                                     }
                                 }
                                 Err(error) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                        .try_send(WorkerEvent::Error(format!("{error}")));
                                 }
                             }
                         }
@@ -399,14 +453,14 @@ pub fn spawn(
                                 continue;
                             };
                             let outline = core.session().outline().to_vec();
-                            let _ = events.unbounded_send(WorkerEvent::Outline(outline));
+                            let _ = events.try_send(WorkerEvent::Outline(outline));
                         }
                         WorkerCommand::LoadAttachments => {
                             let Some(core) = core.as_ref() else {
                                 continue;
                             };
                             let attachments = core.session().attachments().to_vec();
-                            let _ = events.unbounded_send(WorkerEvent::Attachments(attachments));
+                            let _ = events.try_send(WorkerEvent::Attachments(attachments));
                         }
                         WorkerCommand::LoadThumbnail {
                             page,
@@ -417,7 +471,7 @@ pub fn spawn(
                             // doing any decoding work.
                             if !thumbnail_is_needed(&thumbnail_focus, page) {
                                 if events
-                                    .unbounded_send(WorkerEvent::ThumbnailSkipped { page })
+                                    .try_send(WorkerEvent::ThumbnailSkipped { page })
                                     .is_err()
                                 {
                                     break;
@@ -447,14 +501,14 @@ pub fn spawn(
                                         height: image.height,
                                         rgba: image.data,
                                     };
-                                    if events.unbounded_send(event).is_err() {
+                                    if events.try_send(event).is_err() {
                                         break;
                                     }
                                 }
                                 Err(message) => {
                                     log::warn!("thumbnail for page {} failed: {message}", page + 1);
                                     if events
-                                        .unbounded_send(WorkerEvent::ThumbnailFailed { page })
+                                        .try_send(WorkerEvent::ThumbnailFailed { page })
                                         .is_err()
                                     {
                                         break;
@@ -469,13 +523,13 @@ pub fn spawn(
                             match core.search_with_highlights(&query) {
                                 Ok((hits, highlights)) => {
                                     let event = WorkerEvent::Search { hits, highlights };
-                                    if events.unbounded_send(event).is_err() {
+                                    if events.try_send(event).is_err() {
                                         break;
                                     }
                                 }
                                 Err(error) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                        .try_send(WorkerEvent::Error(format!("{error}")));
                                 }
                             }
                         }
@@ -491,12 +545,12 @@ pub fn spawn(
                                                 .file_name()
                                                 .map(|name| name.to_string_lossy().into_owned())
                                                 .unwrap_or_default();
-                                            let _ = events.unbounded_send(
+                                            let _ = events.try_send(
                                                 WorkerEvent::AttachmentSaved { name, path },
                                             );
                                         }
                                         Err(error) => {
-                                            let _ = events.unbounded_send(WorkerEvent::Error(
+                                            let _ = events.try_send(WorkerEvent::Error(
                                                 format!("failed to save attachment: {error}"),
                                             ));
                                         }
@@ -504,7 +558,7 @@ pub fn spawn(
                                 }
                                 Err(error) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                        .try_send(WorkerEvent::Error(format!("{error}")));
                                 }
                             }
                         }
@@ -514,11 +568,11 @@ pub fn spawn(
                             };
                             match core.hit_test(page, x_mm, y_mm) {
                                 Ok(position) => {
-                                    let _ = events.unbounded_send(WorkerEvent::Hit { position });
+                                    let _ = events.try_send(WorkerEvent::Hit { position });
                                 }
                                 Err(error) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                        .try_send(WorkerEvent::Error(format!("{error}")));
                                 }
                             }
                         }
@@ -536,7 +590,7 @@ pub fn spawn(
                                 Ok(None) => continue,
                                 Err(error) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                        .try_send(WorkerEvent::Error(format!("{error}")));
                                     continue;
                                 }
                             };
@@ -547,11 +601,11 @@ pub fn spawn(
                             match core.selection_highlights(anchor, focus) {
                                 Ok(overlays) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Selection { text, overlays });
+                                        .try_send(WorkerEvent::Selection { text, overlays });
                                 }
                                 Err(error) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                        .try_send(WorkerEvent::Error(format!("{error}")));
                                 }
                             }
                         }
@@ -563,7 +617,7 @@ pub fn spawn(
                                 Ok(bytes) => bytes,
                                 Err(error) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                        .try_send(WorkerEvent::Error(format!("{error}")));
                                     continue;
                                 }
                             };
@@ -576,7 +630,7 @@ pub fn spawn(
                                 .unwrap_or_else(|| "attachment.bin".to_owned());
                             let path = std::env::temp_dir().join(&name);
                             if let Err(error) = std::fs::write(&path, bytes) {
-                                let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                let _ = events.try_send(WorkerEvent::Error(format!(
                                     "failed to write attachment: {error}"
                                 )));
                                 continue;
@@ -590,10 +644,10 @@ pub fn spawn(
                             match spawned {
                                 Ok(_) => {
                                     let _ = events
-                                        .unbounded_send(WorkerEvent::AttachmentOpened { name });
+                                        .try_send(WorkerEvent::AttachmentOpened { name });
                                 }
                                 Err(error) => {
-                                    let _ = events.unbounded_send(WorkerEvent::Error(format!(
+                                    let _ = events.try_send(WorkerEvent::Error(format!(
                                         "failed to open attachment: {error}"
                                     )));
                                 }
@@ -605,7 +659,7 @@ pub fn spawn(
                             };
                             core.set_compact_level(level);
                             core.invalidate();
-                            let _ = events.unbounded_send(WorkerEvent::Invalidated);
+                            let _ = events.try_send(WorkerEvent::Invalidated);
                         }
                         WorkerCommand::RequestPreview(request) => {
                             prefetch_focus = Some(request.page);
@@ -651,7 +705,7 @@ pub fn spawn(
                                 match opened {
                                     Ok(service) => preview = Some(service),
                                     Err(error) => {
-                                        let _ = events.unbounded_send(WorkerEvent::PreviewError {
+                                        let _ = events.try_send(WorkerEvent::PreviewError {
                                             request: 0,
                                             message: error.to_string(),
                                         });
@@ -666,7 +720,7 @@ pub fn spawn(
                                 .as_mut()
                                 .and_then(|core| core.page_plan(request.page).ok())
                             else {
-                                let _ = events.unbounded_send(WorkerEvent::PreviewError {
+                                let _ = events.try_send(WorkerEvent::PreviewError {
                                     request: 0,
                                     message: "page plan unavailable".to_owned(),
                                 });
@@ -725,10 +779,10 @@ pub fn spawn(
                             match result {
                                 Ok(_) => {}
                                 Err(PreviewError::QueueFull) => {
-                                    let _ = events.unbounded_send(WorkerEvent::PreviewQueueFull);
+                                    let _ = events.try_send(WorkerEvent::PreviewQueueFull);
                                 }
                                 Err(PreviewError::Service(message)) => {
-                                    let _ = events.unbounded_send(WorkerEvent::PreviewError {
+                                    let _ = events.try_send(WorkerEvent::PreviewError {
                                         request: 0,
                                         message,
                                     });
@@ -739,7 +793,7 @@ pub fn spawn(
                             prefetch_focus = Some(request.page);
                             if preview.is_none() {
                                 if std::env::var_os("OFDBOX_PREVIEW_CPU").is_some() {
-                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                    let _ = events.try_send(WorkerEvent::TileFailed {
                                         key,
                                         message: "pipeline tiles need the shared GPU context"
                                             .to_owned(),
@@ -747,7 +801,7 @@ pub fn spawn(
                                     continue;
                                 }
                                 let Some(context) = crate::page_view::shared_wgpu_context() else {
-                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                    let _ = events.try_send(WorkerEvent::TileFailed {
                                         key,
                                         message: "shared GPU context not ready".to_owned(),
                                     });
@@ -760,7 +814,7 @@ pub fn spawn(
                                         preview_context = Some(context);
                                     }
                                     Err(error) => {
-                                        let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                        let _ = events.try_send(WorkerEvent::TileFailed {
                                             key,
                                             message: error.to_string(),
                                         });
@@ -772,7 +826,7 @@ pub fn spawn(
                                 .as_mut()
                                 .and_then(|core| core.scene(request.page).ok())
                             else {
-                                let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                let _ = events.try_send(WorkerEvent::TileFailed {
                                     key,
                                     message: "page scene unavailable".to_owned(),
                                 });
@@ -780,7 +834,7 @@ pub fn spawn(
                             };
                             if tile_backend.is_none() {
                                 let Some(context) = preview_context.clone() else {
-                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                    let _ = events.try_send(WorkerEvent::TileFailed {
                                         key,
                                         message: "pipeline tiles need the shared GPU context"
                                             .to_owned(),
@@ -791,7 +845,7 @@ pub fn spawn(
                                     Ok(backend) => tile_backend = Some(backend),
                                     Err(error) => {
                                         let _ =
-                                            events.unbounded_send(WorkerEvent::TileFailed {
+                                            events.try_send(WorkerEvent::TileFailed {
                                                 key,
                                                 message: error.to_string(),
                                             });
@@ -801,7 +855,7 @@ pub fn spawn(
                             }
                             let backend = tile_backend.as_mut().expect("tile backend");
                             let Some(context) = preview_context.clone() else {
-                                let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                let _ = events.try_send(WorkerEvent::TileFailed {
                                     key,
                                     message: "pipeline tiles need the shared GPU context".to_owned(),
                                 });
@@ -815,7 +869,7 @@ pub fn spawn(
                             ) {
                                 Ok(target) => Arc::new(target),
                                 Err(error) => {
-                                    let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                    let _ = events.try_send(WorkerEvent::TileFailed {
                                         key,
                                         message: error.to_string(),
                                     });
@@ -828,13 +882,13 @@ pub fn spawn(
                             if let Err(error) =
                                 backend.render_region(scene.as_ref(), &target, request.origin_px)
                             {
-                                let _ = events.unbounded_send(WorkerEvent::TileFailed {
+                                let _ = events.try_send(WorkerEvent::TileFailed {
                                     key,
                                     message: error.to_string(),
                                 });
                                 continue;
                             }
-                            let _ = events.unbounded_send(WorkerEvent::TileTarget {
+                            let _ = events.try_send(WorkerEvent::TileTarget {
                                 key,
                                 width: request.width,
                                 height: request.height,
@@ -854,12 +908,12 @@ pub fn spawn(
                             };
                             if let Err(error) = core.session_mut().set_local_fonts(fonts) {
                                 let _ =
-                                    events.unbounded_send(WorkerEvent::Error(format!("{error}")));
+                                    events.try_send(WorkerEvent::Error(format!("{error}")));
                                 continue;
                             }
                             core.session_mut().clear_page_cache();
                             core.invalidate();
-                            let _ = events.unbounded_send(WorkerEvent::Invalidated);
+                            let _ = events.try_send(WorkerEvent::Invalidated);
                         }
                     }
                 }
@@ -936,7 +990,7 @@ pub fn spawn(
                                 }
                             }
                         };
-                        if events.unbounded_send(message).is_err() {
+                        if events.try_send(message).is_err() {
                             return;
                         }
                     }
@@ -951,23 +1005,26 @@ pub fn spawn(
                     && tile_keys.is_empty()
                     && (prefetch_initial
                         || last_activity.elapsed() >= std::time::Duration::from_millis(250))
+                    && let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus)
                 {
-                    if let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus) {
                         if prefetch_initial && core.has_page_plan(focus) {
                             prefetch_initial = false;
                         }
+                        // One page per idle slice keeps scrolling commands responsive.
                         if let Some(target) = next_prefetch_target(core, focus, prefetch_initial) {
                             last_activity = std::time::Instant::now();
                             if core.prefetch(target).is_ok() && target == focus {
                                 prefetch_initial = false;
                             }
                         }
-                    }
                 }
             }
         })
         .expect("failed to spawn document thread");
-    commands
+    WorkerHandle {
+        commands,
+        latest_page_generation,
+    }
 }
 
 /// Pages prefetched ahead of and behind the focus page.
@@ -1044,7 +1101,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
 
-        let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded();
+        let (sender, mut receiver) = iced::futures::channel::mpsc::channel(64);
         let focus: ThumbnailFocus = Arc::new(Mutex::new(HashSet::new()));
         let worker = spawn(sender, Arc::clone(&focus));
         worker

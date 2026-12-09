@@ -481,6 +481,60 @@ impl ReaderDocument {
         Self::open_with_fonts_and_hints(bytes, password, None, hints, cache)
     }
 
+    /// Open a local document without reading it into a byte buffer first.
+    ///
+    /// PDF files can use the facade's mmap/hayro path on native targets. Markdown
+    /// still needs bytes because it is decoded and laid out from text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_path_with_hints_and_cache(
+        path: impl AsRef<std::path::Path>,
+        password: Option<&str>,
+        hints: OpenHints,
+        cache: ReaderCacheOptions,
+    ) -> Result<Self, ReaderError> {
+        if hints.format == Some(SourceFormat::Markdown) || hints.base_dir.is_some() {
+            let path = path.as_ref();
+            let bytes = std::fs::read(path)
+                .map_err(|error| ReaderError::Text(ofdbox_folio::Error::Io(error)))?;
+            return Self::open_with_fonts_and_hints(bytes, password, None, hints, cache);
+        }
+        let provider = SharedFontProvider::new();
+        let mut options = OpenOptions {
+            font_provider: Some(Box::new(provider.clone())),
+            password: password.map(str::to_owned),
+            format: hints.format,
+            ..OpenOptions::default()
+        };
+        options.cache.max_bytes = cache.page_bytes;
+        let text = TextDocument::open_path(path, options)?;
+        Self::from_text(text, provider, cache)
+    }
+
+    fn from_text(
+        text: TextDocument,
+        provider: SharedFontProvider,
+        cache: ReaderCacheOptions,
+    ) -> Result<Self, ReaderError> {
+        if text.page_count() == 0 {
+            return Err(ReaderError::EmptyDocument);
+        }
+        Ok(Self {
+            text,
+            renderer: CpuRenderer::new(RenderOptions {
+                max_image_cache_bytes: cache.image_bytes as u64,
+                ..RenderOptions::default()
+            }),
+            fonts: provider,
+            font_policy: FontMatchPolicy::default(),
+            missing_fonts: false,
+            compact_level: CompactLevel::Safe,
+            compacted: HashMap::new(),
+            plans: HashMap::new(),
+            text_layers: HashMap::new(),
+            glyph_maps: HashMap::new(),
+        })
+    }
+
     fn open_with_fonts(
         bytes: Vec<u8>,
         password: Option<&str>,
@@ -508,8 +562,10 @@ impl ReaderDocument {
             provider.set_fallback(fallback);
         }
         let text = if hints.format == Some(SourceFormat::Markdown) {
-            let mut markdown = ofdbox_folio::markdown::MarkdownOptions::default();
-            markdown.base_dir = hints.base_dir;
+            let markdown = ofdbox_folio::markdown::MarkdownOptions {
+                base_dir: hints.base_dir,
+                ..Default::default()
+            };
             // The layout pass resolves fonts through the same shared provider so later font
             // injection and the rendered glyphs stay in sync.
             let mut layout_provider = provider.clone();
@@ -656,6 +712,11 @@ impl ReaderDocument {
     /// Page count.
     pub fn page_count(&self) -> usize {
         self.text.page_count()
+    }
+
+    /// Page-cache statistics.
+    pub fn cache_stats(&self) -> ofdbox_folio::CacheStats {
+        self.text.cache_stats()
     }
 
     /// Document outline.
@@ -1342,6 +1403,25 @@ impl ReaderSession {
         Ok(count)
     }
 
+    /// Open a local document without loading it into a byte buffer first.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn open_path_with_hints_and_cache(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        password: Option<&str>,
+        hints: OpenHints,
+        cache: ReaderCacheOptions,
+    ) -> Result<usize, ReaderError> {
+        let mut document =
+            ReaderDocument::open_path_with_hints_and_cache(path, password, hints, cache)?;
+        let count = document.page_count();
+        document.set_font_policy(self.font_policy.clone());
+        document.set_compact_level(self.compact_level);
+        self.document = Some(document);
+        self.current = 0;
+        Ok(count)
+    }
+
     /// Whether a document is open.
     pub fn is_open(&self) -> bool {
         self.document.is_some()
@@ -1350,6 +1430,14 @@ impl ReaderSession {
     /// Page count.
     pub fn page_count(&self) -> usize {
         self.document.as_ref().map_or(0, ReaderDocument::page_count)
+    }
+
+    /// Page-cache statistics.
+    pub fn cache_stats(&self) -> ofdbox_folio::CacheStats {
+        self.document.as_ref().map_or_else(
+            ofdbox_folio::CacheStats::default,
+            ReaderDocument::cache_stats,
+        )
     }
 
     /// Document outline; empty when no document is open.

@@ -4,6 +4,8 @@
 //! (`DisplayState`, plain `Send` data) and gets layout/tile placements from its frame plan.
 //! Tiles are rendered by folio's wgpu backend into textures shared with iced (`page_view`).
 
+#[cfg(feature = "alloc-trace")]
+mod alloc_trace;
 mod config;
 mod page_view;
 mod ui;
@@ -14,7 +16,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use iced::futures::channel::mpsc::{Sender, UnboundedReceiver};
+use iced::futures::channel::mpsc::{Receiver, Sender, UnboundedReceiver};
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard;
 use iced::mouse;
@@ -217,7 +219,7 @@ impl SettingsDraft {
 }
 
 struct App {
-    worker: std::sync::mpsc::Sender<WorkerCommand>,
+    worker: worker::WorkerHandle,
     window_id: Option<window::Id>,
     window_size: (f32, f32),
     dpr: f32,
@@ -225,6 +227,10 @@ struct App {
     resize_pending: bool,
     /// Bumped on every resize event; a settle tick only applies to the latest generation.
     resize_generation: u64,
+    /// Bumped whenever the visible page set changes; stale page-load commands are dropped.
+    view_generation: u64,
+    /// Last scrollbar-drag refresh; pointer moves are coalesced to display refresh rate.
+    last_drag_refresh: Option<std::time::Instant>,
 
     path: Option<PathBuf>,
     doc_name: String,
@@ -296,7 +302,7 @@ struct App {
     status: String,
 }
 
-static WORKER_RECEIVER: OnceLock<Mutex<Option<UnboundedReceiver<WorkerEvent>>>> = OnceLock::new();
+static WORKER_RECEIVER: OnceLock<Mutex<Option<Receiver<WorkerEvent>>>> = OnceLock::new();
 
 /// Debounced resize requests posted by the UI on every window resize event.
 static RESIZE_REQUEST: OnceLock<std::sync::mpsc::Sender<u64>> = OnceLock::new();
@@ -410,7 +416,7 @@ impl App {
     fn new() -> (Self, Task<Message>) {
         let memory = config::MemoryConfig::load();
         ofdbox_reader_view::init_shared_image_budget(memory.image_cache_bytes());
-        let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+        let (sender, receiver) = iced::futures::channel::mpsc::channel(32);
         let thumbnail_focus = Arc::new(Mutex::new(HashSet::new()));
         let worker = worker::spawn(sender, Arc::clone(&thumbnail_focus));
         let _ = WORKER_RECEIVER.set(Mutex::new(Some(receiver)));
@@ -451,6 +457,8 @@ impl App {
             dpr: 1.0,
             resize_pending: false,
             resize_generation: 0,
+            view_generation: 0,
+            last_drag_refresh: None,
             path: None,
             doc_name: String::new(),
             session: 0,
@@ -665,6 +673,7 @@ impl App {
                     thumb_height * 0.5
                 };
                 self.scrollbar_grab = Some(grab);
+                self.last_drag_refresh = None;
                 self.scroll_from_thumb(
                     screen.1 - grab,
                     thumb_height,
@@ -688,6 +697,10 @@ impl App {
             PointerKind::Release => {
                 let active = self.scrollbar_grab.is_some();
                 self.scrollbar_grab = None;
+                if active {
+                    self.last_drag_refresh = None;
+                    self.refresh_plan();
+                }
                 active
             }
         }
@@ -705,7 +718,16 @@ impl App {
         let max_scroll = f64::from((content_height - viewport_height).max(0.0));
         let scroll = self.scroll();
         self.display.set_scroll((scroll.0, ratio * max_scroll));
-        self.refresh_plan();
+        // Pointer moves arrive far faster than frames. Coalesce them to roughly 60 Hz so a
+        // drag cannot allocate a new frame plan / page-load batch per raw event.
+        let now = std::time::Instant::now();
+        let due = self
+            .last_drag_refresh
+            .is_none_or(|last| now.duration_since(last).as_millis() >= 16);
+        if self.scrollbar_grab.is_none() || due {
+            self.last_drag_refresh = Some(now);
+            self.refresh_plan();
+        }
     }
 
     /// Existing overlays plus the scrollbar track and thumb.
@@ -808,6 +830,8 @@ impl App {
     }
 
     fn refresh_plan(&mut self) {
+        self.view_generation = self.view_generation.wrapping_add(1);
+        self.worker.set_page_generation(self.view_generation);
         // Fit modes resolve their zoom inside `DisplayState`, so no local zoom math is needed.
         self.display.set_viewport(self.viewport_css(), self.dpr);
         self.frame = self.display.plan();
@@ -826,8 +850,12 @@ impl App {
 
         self.request_pipeline_tiles();
 
+        let dragging = self.scrollbar_grab.is_some();
         let current = self.display.current_page();
-        if !self.previews.contains_key(&current) && self.preview_requested != Some(current) {
+        if !dragging
+            && !self.previews.contains_key(&current)
+            && self.preview_requested != Some(current)
+        {
             self.preview_requested = Some(current);
             self.request_preview_for(current, PreviewPriority::High, true);
         }
@@ -835,8 +863,14 @@ impl App {
         let mut requested = std::collections::HashSet::new();
         for placement in &self.frame.placements {
             let page = placement.key.page;
+            if dragging && page as usize != current {
+                continue;
+            }
             if !self.pages.contains_key(&page) && requested.insert(page) {
-                let _ = self.worker.send(WorkerCommand::LoadPage(page as usize));
+                self.worker.send_page(WorkerCommand::LoadPage {
+                    page: page as usize,
+                    generation: self.view_generation,
+                });
             }
         }
         self.evict_scenes();
@@ -1103,7 +1137,10 @@ impl App {
         }
         self.status = format!("{} · {} 页", self.doc_name, count);
         self.refresh_plan();
-        let _ = self.worker.send(WorkerCommand::LoadPage(0));
+        let _ = self.worker.send(WorkerCommand::LoadPage {
+            page: 0,
+            generation: self.view_generation,
+        });
         let _ = self.worker.send(WorkerCommand::LoadOutline);
         let _ = self.worker.send(WorkerCommand::LoadAttachments);
         if let Some(tab) = self.pending_tab.take() {
@@ -1151,6 +1188,9 @@ impl App {
                 } => {
                     self.pages.insert(index as u32, scene);
                     self.last_parse_ms = Some(elapsed_ms);
+                    if std::env::var_os("OFDBOX_MEM_DEBUG").is_some() {
+                        eprintln!("[mem] ui pages={}", self.pages.len());
+                    }
                     self.refresh_plan();
                 }
                 WorkerEvent::Outline(outline) => self.outline = outline,
@@ -2203,6 +2243,7 @@ impl App {
                 render_mode: self.render_mode,
                 tile_budget_bytes: self.memory.tile_cache_bytes(),
                 image_cache_bytes: self.memory.image_cache_bytes() as usize,
+                suspended: self.scrollbar_grab.is_some(),
             })
             .width(Length::Fixed(1.0))
             .height(Length::Fixed(1.0))
@@ -2230,6 +2271,7 @@ impl App {
             render_mode: self.render_mode,
             tile_budget_bytes: self.memory.tile_cache_bytes(),
             image_cache_bytes: self.memory.image_cache_bytes() as usize,
+            suspended: self.scrollbar_grab.is_some(),
         })
         .width(Length::Fill)
         .height(Length::Fill)
@@ -3587,7 +3629,19 @@ fn thumbnail_page_window(
     (start_row * 2).min(total_pages)..(end_row * 2).min(total_pages)
 }
 
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static DHAT_ALLOC: dhat::Alloc = dhat::Alloc;
+
+#[cfg(feature = "alloc-trace")]
+#[global_allocator]
+static TRACE_ALLOC: alloc_trace::TrackingAlloc = alloc_trace::TrackingAlloc;
+
 fn main() -> iced::Result {
+    #[cfg(feature = "alloc-trace")]
+    alloc_trace::start_reporter();
+    #[cfg(feature = "dhat-heap")]
+    let _dhat_profiler = dhat::Profiler::new_heap();
     install_logger();
     iced::application(App::new, App::update, App::view)
         .title("OFDBox Reader · iced")

@@ -15,7 +15,7 @@ use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 
 use ofdbox_folio::ir::Scene;
-use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget};
+use ofdbox_folio::render::{WgpuBackend, WgpuContext, WgpuTarget, live_targets};
 use ofdbox_reader_view::raster::wgpu::scene_supported_with;
 use ofdbox_reader_view::{
     CpuRasterizer, TILE_PX, TileKey, TilePlacement, TileView, shared_image_budget,
@@ -23,6 +23,12 @@ use ofdbox_reader_view::{
 
 /// Cache budget for tile textures (RGBA bytes plus per-tile overhead).
 const DEFAULT_TILE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
+
+/// Estimated uniform buffer, bind group and view overhead per cached tile.
+const TILE_OVERHEAD_BYTES: usize = 1024;
+
+/// Hard cap on offscreen tile bundles retained outside the visible tile cache.
+const TILE_BUNDLE_POOL_LIMIT: usize = 32;
 
 /// The wgpu context built from iced's device/queue.
 ///
@@ -200,6 +206,8 @@ pub struct PageScene {
     pub tile_budget_bytes: usize,
     /// Budget for decoded image textures in the wgpu backend, in bytes.
     pub image_cache_bytes: usize,
+    /// Pause new tile rasterization while the user drags the scrollbar.
+    pub suspended: bool,
 }
 
 impl<Message> shader::Program<Message> for PageScene
@@ -263,6 +271,7 @@ where
             render_mode: self.render_mode,
             tile_budget_bytes: self.tile_budget_bytes,
             image_cache_bytes: self.image_cache_bytes,
+            suspended: self.suspended,
         }
     }
 }
@@ -281,6 +290,7 @@ pub struct PagePrimitive {
     render_mode: RenderMode,
     tile_budget_bytes: usize,
     image_cache_bytes: usize,
+    suspended: bool,
 }
 
 impl shader::Primitive for PagePrimitive {
@@ -309,6 +319,7 @@ impl shader::Primitive for PagePrimitive {
             self.render_mode,
             self.tile_budget_bytes,
             self.image_cache_bytes,
+            self.suspended,
         );
     }
 
@@ -375,6 +386,24 @@ struct TileEntry {
     _keepalive: TileKeepalive,
 }
 
+/// A reusable tile target together with its uniform buffer and bind group.
+struct TileBundle {
+    target: WgpuTarget,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// Cumulative tile resource creation counters.
+#[derive(Default)]
+struct TileCounters {
+    targets_created: u64,
+    targets_reused: u64,
+    cpu_textures_created: u64,
+    uniforms_created: u64,
+    bind_groups_created: u64,
+    targets_dropped: u64,
+}
+
 #[allow(dead_code)]
 enum TileKeepalive {
     Gpu(WgpuTarget),
@@ -403,6 +432,10 @@ pub struct PagePipeline {
     context: Option<Arc<WgpuContext>>,
     backend: Option<WgpuBackend>,
     tiles: HashMap<TileKey, TileEntry>,
+    /// Reusable tile target + uniform + bind group bundles.
+    tile_bundles: HashMap<(u32, u32, u64), Vec<TileBundle>>,
+    pooled_tile_bundles: usize,
+    counters: TileCounters,
     bytes: usize,
     tile_budget: usize,
     image_cache_bytes: usize,
@@ -576,6 +609,9 @@ impl shader::Pipeline for PagePipeline {
             context: Some(context),
             backend: None,
             tiles: HashMap::new(),
+            tile_bundles: HashMap::new(),
+            pooled_tile_bundles: 0,
+            counters: TileCounters::default(),
             bytes: 0,
             tile_budget: DEFAULT_TILE_BUDGET_BYTES,
             image_cache_bytes: 64 * 1024 * 1024,
@@ -622,6 +658,7 @@ impl PagePipeline {
         render_mode: RenderMode,
         tile_budget_bytes: usize,
         image_cache_bytes: usize,
+        suspended: bool,
     ) {
         let mode_byte = match render_mode {
             RenderMode::Gpu => 0,
@@ -629,7 +666,12 @@ impl PagePipeline {
         };
         let identity = (session, mode_byte);
         if self.identity != Some(identity) {
-            self.tiles.clear();
+            let old_tiles = std::mem::take(&mut self.tiles);
+            for (_, entry) in old_tiles {
+                self.recycle_tile_entry(entry);
+            }
+            self.tile_bundles.clear();
+            self.pooled_tile_bundles = 0;
             self.bytes = 0;
             self.preview = None;
             // Asset ids restart per document, so a cached fallback rasterizer must not
@@ -666,6 +708,9 @@ impl PagePipeline {
                     continue;
                 }
             } else if !self.tiles.contains_key(&key) {
+                if suspended {
+                    continue;
+                }
                 let Some(scene) = pages.get(&key.page) else {
                     continue;
                 };
@@ -741,7 +786,7 @@ impl PagePipeline {
             let recreate = self
                 .paper_buffer
                 .as_ref()
-                .map_or(true, |buffer| buffer.size() < needed);
+                .is_none_or(|buffer| buffer.size() < needed);
             if recreate {
                 self.paper_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("page.paper.vertices"),
@@ -784,7 +829,7 @@ impl PagePipeline {
             let recreate = self
                 .overlay_buffer
                 .as_ref()
-                .map_or(true, |buffer| buffer.size() < needed);
+                .is_none_or(|buffer| buffer.size() < needed);
             if recreate {
                 self.overlay_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("page.overlay.vertices"),
@@ -904,6 +949,25 @@ impl PagePipeline {
                 self.bytes as f64 / (1024.0 * 1024.0),
                 started.elapsed().as_millis()
             );
+            if std::env::var_os("OFDBOX_MEM_DEBUG").is_some() {
+                eprintln!(
+                    "[gpu] live_targets={} backend={:?}",
+                    live_targets(),
+                    self.backend.as_ref().map(WgpuBackend::cache_stats_detailed)
+                );
+                eprintln!(
+                    "[tiles] targets_created={} reused={} dropped={} pooled={} cpu_textures_created={} uniforms={} bind_groups={} cached={} bytes={}",
+                    self.counters.targets_created,
+                    self.counters.targets_reused,
+                    self.counters.targets_dropped,
+                    self.pooled_tile_bundles,
+                    self.counters.cpu_textures_created,
+                    self.counters.uniforms_created,
+                    self.counters.bind_groups_created,
+                    self.tiles.len(),
+                    self.bytes
+                );
+            }
         }
     }
 
@@ -913,20 +977,17 @@ impl PagePipeline {
         key: TileKey,
         target: &Arc<WgpuTarget>,
     ) -> bool {
-        if let Some(entry) = self.tiles.get(&key) {
-            if let TileKeepalive::External(existing) = &entry._keepalive {
-                if Arc::ptr_eq(existing, target) {
-                    return true;
-                }
-            }
+        if let Some(entry) = self.tiles.get(&key)
+            && let TileKeepalive::External(existing) = &entry._keepalive
+            && Arc::ptr_eq(existing, target)
+        {
+            return true;
         }
         if let Some(entry) = self.tiles.remove(&key) {
-            self.bytes = self.bytes.saturating_sub(entry.bytes);
+            self.recycle_tile_entry(entry);
         }
         let size = (target.width(), target.height());
-        let view = target
-            .texture()
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = target.view().clone();
         self.insert_tile(
             device,
             key,
@@ -939,7 +1000,7 @@ impl PagePipeline {
     #[allow(clippy::too_many_arguments)]
     fn render_tile_gpu(
         &mut self,
-        device: &wgpu::Device,
+        _device: &wgpu::Device,
         _queue: &wgpu::Queue,
         scene: &Arc<Scene>,
         key: TileKey,
@@ -947,25 +1008,37 @@ impl PagePipeline {
         dpi: f64,
         origin: (f64, f64),
     ) -> bool {
-        let Some(context) = self.context.as_ref() else {
+        let Some(context) = self.context.clone() else {
             return false;
+        };
+        let supported = {
+            let Some(backend) = self.backend.as_ref() else {
+                return false;
+            };
+            scene_supported_with(scene, &backend.capabilities())
+        };
+        if !supported {
+            return false;
+        }
+        let bundle = match self.take_tile_bundle(size, dpi) {
+            Some(bundle) => bundle,
+            None => {
+                let Some(bundle) = self.create_tile_bundle(&context, size, dpi) else {
+                    return false;
+                };
+                bundle
+            }
         };
         let Some(backend) = self.backend.as_ref() else {
             return false;
         };
-        if !scene_supported_with(scene, &backend.capabilities()) {
+        if backend
+            .render_region(scene, &bundle.target, origin)
+            .is_err()
+        {
             return false;
         }
-        let Ok(target) = WgpuTarget::from_pixels(context, size.0, size.1, dpi) else {
-            return false;
-        };
-        if backend.render_region(scene, &target, origin).is_err() {
-            return false;
-        }
-        let view = target
-            .texture()
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        self.insert_tile(device, key, size, view, TileKeepalive::Gpu(target))
+        self.insert_tile_bundle(key, size, bundle)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -997,6 +1070,7 @@ impl PagePipeline {
             image
         };
 
+        self.counters.cpu_textures_created += 1;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("page.tile.cpu"),
             size: wgpu::Extent3d {
@@ -1035,6 +1109,95 @@ impl PagePipeline {
         self.insert_tile(device, key, size, view, TileKeepalive::Cpu(texture))
     }
 
+    fn take_tile_bundle(&mut self, size: (u32, u32), dpi: f64) -> Option<TileBundle> {
+        let key = (size.0, size.1, dpi.to_bits());
+        let bundle = self.tile_bundles.get_mut(&key)?.pop();
+        if bundle.is_some() {
+            self.pooled_tile_bundles = self.pooled_tile_bundles.saturating_sub(1);
+            self.counters.targets_reused += 1;
+        }
+        bundle
+    }
+
+    fn create_tile_bundle(
+        &mut self,
+        context: &WgpuContext,
+        size: (u32, u32),
+        dpi: f64,
+    ) -> Option<TileBundle> {
+        let target = WgpuTarget::from_pixels(context, size.0, size.1, dpi).ok()?;
+        self.counters.targets_created += 1;
+        self.counters.uniforms_created += 1;
+        let uniform = context.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("page.tile.rect"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.counters.bind_groups_created += 1;
+        let bind_group = context
+            .device()
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("page.tile.bind_group"),
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(target.view()),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+        Some(TileBundle {
+            target,
+            uniform,
+            bind_group,
+        })
+    }
+
+    fn recycle_tile_entry(&mut self, entry: TileEntry) {
+        self.bytes = self.bytes.saturating_sub(entry.bytes);
+        if let TileKeepalive::Gpu(target) = entry._keepalive {
+            self.counters.targets_dropped += 1;
+            let key = (target.width(), target.height(), target.dpi().to_bits());
+            let pool = self.tile_bundles.entry(key).or_default();
+            if pool.len() < 8 && self.pooled_tile_bundles < TILE_BUNDLE_POOL_LIMIT {
+                pool.push(TileBundle {
+                    target,
+                    uniform: entry.uniform,
+                    bind_group: entry.bind_group,
+                });
+                self.pooled_tile_bundles += 1;
+            }
+        }
+    }
+
+    fn insert_tile_bundle(&mut self, key: TileKey, size: (u32, u32), bundle: TileBundle) -> bool {
+        let bytes = size.0 as usize * size.1 as usize * 4 + TILE_OVERHEAD_BYTES;
+        if let Some(old) = self.tiles.remove(&key) {
+            self.recycle_tile_entry(old);
+        }
+        self.tiles.insert(
+            key,
+            TileEntry {
+                bind_group: bundle.bind_group,
+                uniform: bundle.uniform,
+                bytes,
+                last_used: self.frame,
+                _keepalive: TileKeepalive::Gpu(bundle.target),
+            },
+        );
+        self.bytes += bytes;
+        true
+    }
+
     fn insert_tile(
         &mut self,
         device: &wgpu::Device,
@@ -1043,12 +1206,14 @@ impl PagePipeline {
         view: wgpu::TextureView,
         keepalive: TileKeepalive,
     ) -> bool {
+        self.counters.uniforms_created += 1;
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("page.tile.rect"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        self.counters.bind_groups_created += 1;
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("page.tile.bind_group"),
             layout: &self.bind_group_layout,
@@ -1068,7 +1233,10 @@ impl PagePipeline {
             ],
         });
 
-        let bytes = size.0 as usize * size.1 as usize * 4 + 256;
+        let bytes = size.0 as usize * size.1 as usize * 4 + TILE_OVERHEAD_BYTES;
+        if let Some(old) = self.tiles.remove(&key) {
+            self.recycle_tile_entry(old);
+        }
         self.tiles.insert(
             key,
             TileEntry {
@@ -1102,7 +1270,7 @@ impl PagePipeline {
                 continue;
             }
             if let Some(entry) = self.tiles.remove(&key) {
-                self.bytes = self.bytes.saturating_sub(entry.bytes);
+                self.recycle_tile_entry(entry);
             }
         }
     }

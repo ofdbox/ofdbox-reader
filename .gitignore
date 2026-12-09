@@ -11,3 +11,4 @@ src-tauri/gen/schemas/
 # Android staging + Gradle scratch
 src-tauri/gen/android/app/src/main/assets/
 src-tauri/gen/android/.kotlin/
+dhat-heap.json
