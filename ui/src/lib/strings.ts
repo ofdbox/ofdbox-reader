@@ -9,6 +9,8 @@ export const strings = {
   openDocument: '打开文档',
   /** Shown when neither the URI nor the document itself names the file. */
   documentFallback: '未命名文档',
+  /** Shown when a recent entry points at a file the app can no longer read. */
+  reopenFailed: '文件已无法访问，请重新选择',
   recent: '最近打开',
   clear: '清空',
   page: '页',

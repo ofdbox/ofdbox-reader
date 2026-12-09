@@ -131,13 +131,61 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+/// What `open_document` answers: the engine's document info plus the path the UI should
+/// remember for the recent list.
+#[derive(serde::Serialize)]
+struct OpenedDocument {
+    #[serde(flatten)]
+    info: DocInfo,
+    /// Reopen path. Content URIs are copied into app storage once, because the grant the
+    /// picker hands out does not survive a process restart.
+    path: String,
+}
+
+/// Path the UI can reopen later: the original path, or a cached copy for content URIs.
+fn stable_path(app: &tauri::AppHandle, source: &str, name: &str, bytes: &[u8]) -> String {
+    if !source.starts_with("content://") {
+        return source.to_owned();
+    }
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        return source.to_owned();
+    };
+    let directory = data_dir.join("opened");
+    if std::fs::create_dir_all(&directory).is_err() {
+        return source.to_owned();
+    }
+    // The provider name can contain separators or characters the file system rejects.
+    let safe: String = name
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '.' | '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in source.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let path = directory.join(format!("{hash:016x}-{safe}"));
+    // Reuse the copy when it is already there and still the same size.
+    let reuse = std::fs::metadata(&path).is_ok_and(|meta| meta.len() == bytes.len() as u64);
+    if !reuse {
+        let _ = std::fs::write(&path, bytes);
+    }
+    path.to_string_lossy().into_owned()
+}
+
 #[tauri::command]
 async fn open_document(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     path: String,
     password: Option<String>,
-) -> Result<DocInfo, EngineError> {
+) -> Result<OpenedDocument, EngineError> {
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_document(&app, &path)
@@ -153,7 +201,9 @@ async fn open_document(
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| document_name(&path));
-        engine.open_bytes(&name, bytes, password)
+        let reopen = stable_path(&app, &path, &name, &bytes);
+        let info = engine.open_bytes(&name, bytes, password)?;
+        Ok(OpenedDocument { info, path: reopen })
     })
     .await
     .map_err(|error| EngineError::new("engine", error.to_string()))?

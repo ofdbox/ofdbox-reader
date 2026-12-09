@@ -4,7 +4,7 @@
   import Sheet from '../components/Sheet.svelte';
   import PasswordSheet from '../components/PasswordSheet.svelte';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
-  import { app, addRecent, clearRecents, loadBookmarks, reader, recents, showToast } from '../lib/state.svelte';
+  import { app, addRecent, clearRecents, loadBookmarks, reader, recents, removeRecent, showToast } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
   import { displayNameOf, formatOpenedAt, sourceLabelOf } from '../lib/format';
   import { ensureCjkFonts, needsCjkFonts } from '../lib/fonts';
@@ -48,7 +48,14 @@
         passwordWrong = error.code === 'password-invalid';
         passwordOpen = true;
       } else {
-        showToast(error instanceof Error ? error.message : strings.loadFailed);
+        // A picker URI stops working once the process restarts, so drop the stale entry
+        // instead of leaving a row that can never open again.
+        if (path.startsWith('content://')) {
+          removeRecent(path);
+          showToast(strings.reopenFailed);
+        } else {
+          showToast(error instanceof Error ? error.message : strings.loadFailed);
+        }
       }
     } finally {
       busy = false;
@@ -63,14 +70,20 @@
     return trimmed;
   }
 
-  function finishOpen(info: Awaited<ReturnType<ReaderPort['open']>>, name: string, path: string, size: number): void {
+  function finishOpen(
+    info: Awaited<ReturnType<ReaderPort['open']>>,
+    name: string,
+    path: string,
+    size: number,
+    source?: string
+  ): void {
     reader.doc = info;
     reader.page = 0;
     reader.fitMode = true;
     reader.query = '';
     reader.hits = [];
     loadBookmarks();
-    addRecent({ name, dir: sourceLabelOf(path), path, size });
+    addRecent({ name, dir: sourceLabelOf(source ?? path), path, size });
     app.screen = 'reader';
   }
 
@@ -80,7 +93,9 @@
     const info = await port.openPath(path, password);
     // Android hands over a content:// URI; only some providers put a readable name in it.
     const name = displayNameOf(path) ?? cleanEngineName(info.name) ?? strings.documentFallback;
-    finishOpen(info, name, path, 0);
+    // Content URIs only stay readable for this process, so the shell copies them into app
+    // storage and answers with the copy; the recent entry must point at that copy.
+    finishOpen(info, name, info.path ?? path, 0, path);
   }
 
   /** Browser: open the picked file through bytes. */
@@ -224,7 +239,14 @@
         passwordWrong = error.code === 'password-invalid';
         passwordOpen = true;
       } else {
-        showToast(error instanceof Error ? error.message : strings.loadFailed);
+        // A picker URI stops working once the process restarts, so drop the stale entry
+        // instead of leaving a row that can never open again.
+        if (path.startsWith('content://')) {
+          removeRecent(path);
+          showToast(strings.reopenFailed);
+        } else {
+          showToast(error instanceof Error ? error.message : strings.loadFailed);
+        }
       }
     } finally {
       busy = false;

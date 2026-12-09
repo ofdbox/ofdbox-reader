@@ -75,6 +75,11 @@ export interface SearchHit {
 
 export interface DocInfo {
   name: string;
+  /**
+   * Path to remember for reopening. Android picker URIs are copied into app storage,
+   * because the grant does not survive a process restart.
+   */
+  path?: string;
   pageCount: number;
   pageSizesMm: PageSize[];
   outline: OutlineItem[];

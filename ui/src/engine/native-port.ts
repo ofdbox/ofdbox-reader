@@ -22,6 +22,7 @@ import type {
 } from '../lib/port';
 
 interface RawDocInfo {
+  path?: string;
   name: string;
   pageCount: number;
   pageSizesMm: [number, number][];
@@ -94,6 +95,7 @@ export async function createNativePort(): Promise<ReaderPort> {
     outline = info.outline ?? [];
     return {
       name: info.name,
+      path: info.path,
       pageCount: info.pageCount,
       pageSizesMm: info.pageSizesMm,
       hasMissingFonts: info.hasMissingFonts,

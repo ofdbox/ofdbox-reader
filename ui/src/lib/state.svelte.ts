@@ -128,6 +128,13 @@ export function addRecent(entry: Omit<RecentEntry, 'openedAt'>): void {
   persistRecents(next);
 }
 
+/** Drops one entry, e.g. when its file is no longer reachable. */
+export function removeRecent(path: string): void {
+  const next = recents.items.filter((item) => item.path !== path);
+  recents.items = next;
+  persistRecents(next);
+}
+
 export function clearRecents(): void {
   recents.items = [];
   persistRecents([]);
