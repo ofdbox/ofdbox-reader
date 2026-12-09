@@ -2,104 +2,132 @@
 //!
 //! The file picker hands over a URI, and only some providers put a readable name inside
 //! it. The authoritative name lives in the provider's `OpenableColumns.DISPLAY_NAME`
-//! column, which is what a file manager shows. There is no Rust API for that, so this
-//! module queries the `ContentResolver` over JNI.
+//! column, which is what a file manager shows, so it has to be queried from the
+//! `ContentResolver` over JNI.
 //!
-//! Everything is fallible on purpose: a failure here must never stop a document from
-//! opening, it only costs the title.
+//! Tauri runs the app inside its own JNI setup and does not install `ndk_context`, so the
+//! environment and the Activity both come from `WebviewWindow::with_webview` + the wry
+//! `JniHandle`. Everything is fallible on purpose: a failure here must never stop a
+//! document from opening, it only costs the title.
 
 #[cfg(target_os = "android")]
-pub fn display_name(uri: &str) -> Option<String> {
-    use jni::JavaVM;
+pub use android::display_name;
+
+#[cfg(not(target_os = "android"))]
+pub fn display_name(_window: &tauri::WebviewWindow, _uri: &str) -> Option<String> {
+    // No content providers outside Android.
+    None
+}
+
+#[cfg(target_os = "android")]
+mod android {
+    use jni::JNIEnv;
     use jni::objects::{JObject, JString, JValue};
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tauri::WebviewWindow;
 
-    let context = ndk_context::android_context();
-    // Safety: the context is installed by Tauri's Android glue before the app starts.
-    let vm = unsafe { JavaVM::from_raw(context.vm().cast()) }.ok()?;
-    let mut env = vm.attach_current_thread().ok()?;
+    /// Column that holds the name a file manager would show.
+    const DISPLAY_NAME: &str = "_display_name";
+    /// The lookup runs on the UI thread; a slow provider must not hang the command.
+    const TIMEOUT: Duration = Duration::from_millis(3000);
 
-    let uri_class = env.find_class("android/net/Uri").ok()?;
-    let uri_text = env.new_string(uri).ok()?;
-    let parsed_uri = env
-        .call_static_method(
-            uri_class,
-            "parse",
-            "(Ljava/lang/String;)Landroid/net/Uri;",
-            &[JValue::Object(&uri_text)],
-        )
-        .ok()?
-        .l()
-        .ok()?;
-    if parsed_uri.is_null() {
-        return None;
+    pub fn display_name(window: &WebviewWindow, uri: &str) -> Option<String> {
+        let (sender, receiver) = mpsc::channel();
+        let uri = uri.to_owned();
+        let dispatched = window.with_webview(move |webview| {
+            let handle = webview.jni_handle();
+            handle.exec(move |env, activity, _webview| {
+                let _ = sender.send(query(env, activity, &uri));
+            });
+        });
+        dispatched.ok()?;
+        receiver.recv_timeout(TIMEOUT).ok().flatten()
     }
 
-    // Safety: the handle points at the Activity, which outlives this call.
-    let activity = unsafe { JObject::from_raw(context.context().cast()) };
-    let resolver = env
-        .call_method(
-            &activity,
-            "getContentResolver",
-            "()Landroid/content/ContentResolver;",
-            &[],
-        )
-        .ok()?
-        .l()
-        .ok()?;
-    if resolver.is_null() {
-        return None;
-    }
+    /// `activity.contentResolver.query(uri, [OpenableColumns.DISPLAY_NAME], null, null, null)`.
+    fn query(env: &mut JNIEnv<'_>, activity: &JObject<'_>, uri: &str) -> Option<String> {
+        let uri_text = env.new_string(uri).ok()?;
+        let uri_class = env.find_class("android/net/Uri").ok()?;
+        let parsed = env
+            .call_static_method(
+                uri_class,
+                "parse",
+                "(Ljava/lang/String;)Landroid/net/Uri;",
+                &[JValue::Object(&uri_text)],
+            )
+            .ok()?
+            .l()
+            .ok()?;
 
-    // OpenableColumns.DISPLAY_NAME
-    let column = env.new_string("_display_name").ok()?;
-    let projection = env.new_object_array(1, "java/lang/String", &column).ok()?;
-    let null = JObject::null();
-    let cursor = env
-        .call_method(
-            &resolver,
-            "query",
-            "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
-            &[
-                JValue::Object(&parsed_uri),
-                JValue::Object(&projection),
-                JValue::Object(&null),
-                JValue::Object(&null),
-                JValue::Object(&null),
-            ],
-        )
-        .ok()?
-        .l()
-        .ok()?;
-    if cursor.is_null() {
-        return None;
-    }
+        let resolver = env
+            .call_method(
+                activity,
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                &[],
+            )
+            .ok()?
+            .l()
+            .ok()?;
 
-    let has_row = env
-        .call_method(&cursor, "moveToFirst", "()Z", &[])
-        .ok()?
-        .z()
-        .ok()?;
-    if !has_row {
+        let column = env.new_string(DISPLAY_NAME).ok()?;
+        let projection = env.new_object_array(1, "java/lang/String", &column).ok()?;
+        let none = JObject::null();
+        let cursor = env
+            .call_method(
+                &resolver,
+                "query",
+                "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;",
+                &[
+                    JValue::Object(&parsed),
+                    JValue::Object(&projection),
+                    JValue::Object(&none),
+                    JValue::Object(&none),
+                    JValue::Object(&none),
+                ],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+
+        let name = read_name(env, &cursor, &column);
         let _ = env.call_method(&cursor, "close", "()V", &[]);
-        return None;
+        name.filter(|text| !text.trim().is_empty())
     }
 
-    let index = env
-        .call_method(
-            &cursor,
-            "getColumnIndex",
-            "(Ljava/lang/String;)I",
-            &[JValue::Object(&column)],
-        )
-        .ok()?
-        .i()
-        .ok()?;
-    let name = if index < 0 {
-        None
-    } else {
+    fn read_name(
+        env: &mut JNIEnv<'_>,
+        cursor: &JObject<'_>,
+        column: &JString<'_>,
+    ) -> Option<String> {
+        if cursor.is_null() {
+            return None;
+        }
+        let has_row = env
+            .call_method(cursor, "moveToFirst", "()Z", &[])
+            .ok()?
+            .z()
+            .ok()?;
+        if !has_row {
+            return None;
+        }
+        let index = env
+            .call_method(
+                cursor,
+                "getColumnIndex",
+                "(Ljava/lang/String;)I",
+                &[JValue::Object(column)],
+            )
+            .ok()?
+            .i()
+            .ok()?;
+        if index < 0 {
+            return None;
+        }
         let value = env
             .call_method(
-                &cursor,
+                cursor,
                 "getString",
                 "(I)Ljava/lang/String;",
                 &[JValue::Int(index)],
@@ -108,20 +136,8 @@ pub fn display_name(uri: &str) -> Option<String> {
             .l()
             .ok()?;
         if value.is_null() {
-            None
-        } else {
-            env.get_string(&JString::from(value))
-                .ok()
-                .map(|text| String::from(text))
+            return None;
         }
-    };
-    let _ = env.call_method(&cursor, "close", "()V", &[]);
-
-    name.filter(|text| !text.trim().is_empty())
-}
-
-/// Non-Android hosts have no content providers, so there is nothing to look up.
-#[cfg(not(target_os = "android"))]
-pub fn display_name(_uri: &str) -> Option<String> {
-    None
+        env.get_string(&JString::from(value)).ok().map(String::from)
+    }
 }

@@ -144,16 +144,15 @@ async fn open_document(
             .map_err(|error| EngineError::new("io", error.to_string()))?;
         // The title is what the user sees in the reader and in the recent list, so ask
         // the content provider first and fall back to the URI/path parsing.
-        // A missing Android context or an odd provider must not stop the document from
-        // opening, so the lookup is contained and the path parsing is the fallback.
-        let name = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            android_name::display_name(&path)
-        }))
-        .ok()
-        .flatten()
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| document_name(&path));
+        // The title is what the user sees in the reader and in the recent list, so ask the
+        // content provider first; the URI/path parsing is the fallback when the provider
+        // only hands out an opaque id.
+        let name = app
+            .get_webview_window("main")
+            .and_then(|window| android_name::display_name(&window, &path))
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| document_name(&path));
         engine.open_bytes(&name, bytes, password)
     })
     .await
