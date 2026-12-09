@@ -311,6 +311,21 @@ async fn open_document(
     .map_err(|error| EngineError::new("engine", error.to_string()))?
 }
 
+/// Document the system asked the app to open ("Open with"), consumed once.
+///
+/// The Android activity writes the URI into the app's own storage, so this keeps working when
+/// the WebView was recreated in between.
+#[tauri::command]
+fn take_pending_open(app: tauri::AppHandle) -> Option<String> {
+    let directory = app.path().app_data_dir().ok()?;
+    let file = directory.join("pending-open.txt");
+    let text = std::fs::read_to_string(&file).ok()?;
+    let _ = std::fs::remove_file(&file);
+    let uri = text.trim().to_owned();
+    eprintln!("open: external request {uri}");
+    (!uri.is_empty()).then_some(uri)
+}
+
 #[tauri::command]
 fn close_document(state: State<'_, AppState>) {
     state.engine.close();
@@ -600,7 +615,8 @@ pub fn run() {
             hit_test,
             selection,
             search_stream,
-            cancel_search
+            cancel_search,
+            take_pending_open
         ])
         .register_uri_scheme_protocol("ofdbox", |ctx, request| {
             let state = ctx.app_handle().state::<AppState>();

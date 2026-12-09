@@ -98,10 +98,10 @@ async function pickOnce(): Promise<string | null> {
       openDialog({
         multiple: false,
         directory: false,
-        filters: [
-          { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'md', 'markdown'] },
-          { name: '全部文件', extensions: ['*'] }
-        ]
+        // The Android picker turns these extensions into MIME types, and `ofd` has none, so
+        // listing extensions hid OFD files entirely. `*/*` is passed through as a MIME type
+        // and keeps every document selectable.
+        filters: [{ name: '全部文件', extensions: ['*/*'] }]
       }),
       lost,
       new Promise<never>((_, reject) =>
