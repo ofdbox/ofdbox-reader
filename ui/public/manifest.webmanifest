@@ -1,0 +1,16 @@
+{
+  "name": "OFDBox Reader",
+  "short_name": "OFDBox",
+  "description": "OFD / PDF / DOCX / Markdown reader with a wasm engine.",
+  "start_url": "./index.html?engine=wasm",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#ffffff",
+  "theme_color": "#205295",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
