@@ -104,11 +104,18 @@
   }
 
   /** Native: open by path and switch to the reader. */
-  async function openPath(path: string, password?: string): Promise<void> {
+  async function openPath(
+    path: string,
+    password?: string,
+    persisted = false,
+    knownName?: string
+  ): Promise<void> {
     if (!port.openPath) throw new Error('native port missing');
-    const info = await port.openPath(path, password);
+    const info = await port.openPath(path, password, persisted);
     // Android hands over a content:// URI; only some providers put a readable name in it.
-    const name = displayNameOf(path) ?? cleanEngineName(info.name) ?? strings.documentFallback;
+    // A recent entry knows its name; the copy the shell keeps would otherwise title it.
+    const name =
+      knownName ?? displayNameOf(path) ?? cleanEngineName(info.name) ?? strings.documentFallback;
     // Content URIs only stay readable for this process, so the shell copies them into app
     // storage and answers with the copy; the recent entry must point at that copy.
     finishOpen(info, name, info.path ?? path, 0, path);
@@ -268,7 +275,7 @@
     try {
       if (port.openPath) {
         // Native shell: the path is a real filesystem path, so the entry reopens directly.
-        await openPath(path);
+        await openPath(path, undefined, false, name);
         return;
       }
       // The browser build cannot reopen a path without a file handle; ask again instead.

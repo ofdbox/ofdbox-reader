@@ -327,8 +327,8 @@ fn take_pending_open(app: tauri::AppHandle) -> Option<String> {
             candidates.push(parent.join(PENDING));
         }
     }
-    for file in candidates {
-        let Ok(text) = std::fs::read_to_string(&file) else {
+    for file in &candidates {
+        let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
         let _ = std::fs::remove_file(&file);

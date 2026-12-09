@@ -180,10 +180,10 @@ export async function createNativePort(): Promise<ReaderPort> {
     return createImageBitmap(image);
   }
 
-  async function openPath(path: string, password?: string): Promise<DocInfo> {
+  async function openPath(path: string, password?: string, persisted = false): Promise<DocInfo> {
     let info: RawDocInfo;
     try {
-      info = await invoke<RawDocInfo>('open_document', { path, password });
+      info = await invoke<RawDocInfo>('open_document', { path, password, persisted });
     } catch (error) {
       throw toPortError(error);
     }

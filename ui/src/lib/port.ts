@@ -118,7 +118,7 @@ export interface ReaderPort {
    * Open a document by filesystem path (native shells only; the browser has no path).
    * Implementations that provide it let the home screen use the native file dialog.
    */
-  openPath?(path: string, password?: string): Promise<DocInfo>;
+  openPath?(path: string, password?: string, persisted?: boolean): Promise<DocInfo>;
   /**
    * Drops the copies the shell keeps so recent documents stay reopenable.
    * Native shells only; the browser has nothing to clean up.
