@@ -9,6 +9,7 @@
   import { displayNameOf, formatOpenedAt, sourceLabelOf } from '../lib/format';
   import { ensureCjkFonts, needsCjkFonts } from '../lib/fonts';
   import { isPasswordError } from '../lib/port';
+  import { uiLog } from '../lib/ui-log';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -28,7 +29,11 @@
 
   function pick(): void {
     if (port.openPath) {
-      void pickNative();
+      // A rejected dialog used to disappear into an unhandled rejection: the home screen
+      // looked unresponsive with no message at all.
+      void pickNative().catch((error) => {
+        showToast(error instanceof Error ? error.message : strings.loadFailed);
+      });
       return;
     }
     picker?.click();
@@ -37,8 +42,13 @@
   /** Native shell: the file dialog returns a path, the engine reads it. */
   async function pickNative(): Promise<void> {
     const { pickNativeDocument } = await import('../engine/native-port');
+    uiLog('open: waiting for the picker');
     const path = await pickNativeDocument();
-    if (!path) return;
+    if (!path) {
+      uiLog('open: nothing picked');
+      return;
+    }
+    uiLog(`open: picked ${path}`);
     busy = true;
     try {
       await openPath(path);

@@ -9,6 +9,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { PortError } from '../lib/port';
+import { uiLog } from '../lib/ui-log';
 import type {
   DocInfo,
   OutlineItem,
@@ -59,17 +60,37 @@ function toPortError(error: unknown): PortError {
   return new PortError(typeof error === 'string' ? error : '引擎错误', 'engine');
 }
 
-/** Native file dialog; returns the picked path or null. */
+/**
+ * Native file dialog; returns the picked path or null.
+ *
+ * The Android activity result can be lost on the very first invocation after a cold start,
+ * which leaves the promise pending forever and the home screen looking unresponsive. The
+ * timeout turns that into a visible failure instead of a silent one.
+ */
 export async function pickNativeDocument(): Promise<string | null> {
-  const selected = await openDialog({
-    multiple: false,
-    directory: false,
-    filters: [
-      { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'md', 'markdown'] },
-      { name: '全部文件', extensions: ['*'] }
-    ]
-  });
-  return typeof selected === 'string' ? selected : null;
+  uiLog('pick: opening the document picker');
+  let selected: unknown;
+  try {
+    selected = await Promise.race([
+      openDialog({
+        multiple: false,
+        directory: false,
+        filters: [
+          { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'md', 'markdown'] },
+          { name: '全部文件', extensions: ['*'] }
+        ]
+      }),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('picker-timeout')), 120_000)
+      )
+    ]);
+  } catch (error) {
+    uiLog(`pick: dialog failed: ${String(error)}`);
+    throw error;
+  }
+  const path = Array.isArray(selected) ? selected[0] : selected;
+  uiLog(`pick: selected ${typeof path === 'string' ? path : String(path)}`);
+  return typeof path === 'string' && path.length > 0 ? path : null;
 }
 
 export async function createNativePort(): Promise<ReaderPort> {
