@@ -44,6 +44,18 @@ $sdk = Resolve-Tool 'Android SDK' 'ANDROID_HOME' 'C:\Users\zjy11\AppData\Local\P
 $ndk = Resolve-Tool 'Android NDK' 'ANDROID_NDK_HOME' (Get-ChildItem (Join-Path $sdk 'ndk') -Directory |
     Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName)
 
+# npm is not on PATH everywhere (it lives in a per-user install on this machine).
+$npm = $null
+$foundNpm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if ($foundNpm) { $npm = $foundNpm.Source }
+if (-not $npm) {
+    $candidate = Join-Path $env:LOCALAPPDATA 'Programs/node-v22/npm.cmd'
+    if (Test-Path $candidate) { $npm = $candidate }
+}
+if (-not $npm) { throw 'npm not found: put node on PATH or install it under %LOCALAPPDATA%\Programs' }
+$nodeDir = Split-Path $npm -Parent
+$env:PATH = "$nodeDir;" + $env:PATH
+
 $buildTools = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory |
     Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
 $zipalign = Join-Path $buildTools 'zipalign.exe'
@@ -78,7 +90,7 @@ Push-Location (Join-Path $root 'ui')
 try {
     Get-ChildItem dist -Filter '*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
     Get-ChildItem dist -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
-    & npm run build
+    & $npm run build
     if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
 } finally {
     Pop-Location
@@ -119,8 +131,10 @@ if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 & $apksigner sign --ks $Keystore --ks-pass "pass:$KeystorePassword" --key-pass "pass:$KeystorePassword" `
     --out $final $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
-$certificate = & $apksigner verify --print-certs $final 2>&1 | Select-Object -First 2
-$certificate | ForEach-Object { Write-Host $_ }
+$certificate = & $apksigner verify --print-certs $final 2>&1
+$certificate | Select-Object -First 2 | ForEach-Object { Write-Host $_ }
 
 $size = [math]::Round((Get-Item $final).Length / 1MB, 1)
 Write-Host "signed APK: $final ($size MB)"
+
+exit 0

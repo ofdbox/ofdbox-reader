@@ -11,6 +11,7 @@
   import RenderSettingsDialog from '../panels/RenderSettingsDialog.svelte';
   import type { MoreAction } from '../lib/more-actions';
   import { isTauri } from '../lib/engine-select';
+  import { uiLog } from '../lib/ui-log';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
   import {
     app,
@@ -179,6 +180,8 @@
   const TILE_BUDGET_BYTES = 24 * 1024 * 1024;
 
   let generation = 0;
+  /** First tiles of a document are logged once, so logcat shows where the time goes. */
+  let loggedTiles = 0;
   /** Bumped whenever the content changes (new document, compaction); part of every tile key. */
   let docSeq = 0;
   const bitmaps = new Map<string, ImageBitmap>();
@@ -239,25 +242,43 @@
     if (bitmaps.has(id) || inflight.has(id)) return Promise.resolve();
     inflight.add(id);
     const at = generation;
-    const promise = port
-      .tile(key)
-      .then((bitmap) => {
-        inflight.delete(id);
-        if (at !== generation) {
-          bitmap.close();
+    const started = performance.now();
+    // A failed request used to leave the tile blank with no retry, which is exactly what a
+    // first page looked like while the shell was still warming up.
+    const promise = (async () => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          const bitmap = await port.tile(key);
+          inflight.delete(id);
+          if (at !== generation) {
+            bitmap.close();
+            return;
+          }
+          bitmaps.set(id, bitmap);
+          const canvas = canvases.get(id);
+          if (canvas) drawTile(canvas, bitmap);
+          trimBitmaps();
+          if (loggedTiles < 3) {
+            loggedTiles += 1;
+            uiLog(
+              `tile ${key.page}/${key.dpi}/${key.col}/${key.row} ${Math.round(performance.now() - started)}ms`
+            );
+          }
           return;
+        } catch (error) {
+          if (attempt === 2) {
+            inflight.delete(id);
+            uiLog(
+              `tile ${key.page}/${key.dpi}/${key.col}/${key.row} failed after ${Math.round(performance.now() - started)}ms: ${String(error)}`
+            );
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
         }
-        bitmaps.set(id, bitmap);
-        const canvas = canvases.get(id);
-        if (canvas) drawTile(canvas, bitmap);
-        trimBitmaps();
-      })
-      .catch(() => {
-        inflight.delete(id);
-      })
-      .finally(() => {
-        inflightPromises.delete(id);
-      });
+      }
+    })().finally(() => {
+      inflightPromises.delete(id);
+    });
     inflightPromises.set(id, promise);
     return promise;
   }
@@ -388,6 +409,7 @@
     if (lastDoc !== reader.doc || lastReload !== reader.reloadToken) {
       lastDoc = reader.doc;
       lastReload = reader.reloadToken;
+      loggedTiles = 0;
       dropBitmaps();
     }
     syncTiles();
