@@ -4974,6 +4974,8 @@ dependencies = [
 name = "ofdbox-reader-app"
 version = "0.1.0"
 dependencies = [
+ "jni 0.21.1",
+ "ndk-context",
  "ofdbox-folio",
  "ofdbox-reader-engine",
  "ofdbox-reader-view",

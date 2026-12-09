@@ -9,6 +9,8 @@
 //! `base` is platform specific; the UI asks [`protocol_base`] once at startup. All engine work
 //! happens on the document thread behind [`EngineHandle`].
 
+mod android_name;
+
 use std::borrow::Cow;
 
 use ofdbox_reader_engine::{
@@ -140,7 +142,19 @@ async fn open_document(
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = read_document(&app, &path)
             .map_err(|error| EngineError::new("io", error.to_string()))?;
-        engine.open_bytes(&document_name(&path), bytes, password)
+        // The title is what the user sees in the reader and in the recent list, so ask
+        // the content provider first and fall back to the URI/path parsing.
+        // A missing Android context or an odd provider must not stop the document from
+        // opening, so the lookup is contained and the path parsing is the fallback.
+        let name = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            android_name::display_name(&path)
+        }))
+        .ok()
+        .flatten()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| document_name(&path));
+        engine.open_bytes(&name, bytes, password)
     })
     .await
     .map_err(|error| EngineError::new("engine", error.to_string()))?
