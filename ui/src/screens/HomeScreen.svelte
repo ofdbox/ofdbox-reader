@@ -22,6 +22,8 @@
 
   let picker = $state<HTMLInputElement | null>(null);
   let busy = $state(false);
+  /** Last step of the open flow; shown under the button so a screenshot says where it stopped. */
+  let step = $state('');
   /** Pending open that needs a password: a picked File (browser) or a path (native shell). */
   let locked = $state<{ file: File } | { path: string } | null>(null);
   let passwordOpen = $state(false);
@@ -42,16 +44,20 @@
   /** Native shell: the file dialog returns a path, the engine reads it. */
   async function pickNative(): Promise<void> {
     const { pickNativeDocument } = await import('../engine/native-port');
+    step = '等待选择文件…';
     uiLog('open: waiting for the picker');
     const path = await pickNativeDocument();
     if (!path) {
+      step = '没有选择文件';
       uiLog('open: nothing picked');
       return;
     }
+    step = '已选择，正在读取…';
     uiLog(`open: picked ${path}`);
     busy = true;
     try {
       await openPath(path);
+      step = '';
     } catch (error) {
       if (isPasswordError(error)) {
         locked = { path };
@@ -298,6 +304,9 @@
       <Icon name="folder" size={16} />
       {busy ? '打开中…' : strings.openDocument}
     </button>
+    {#if step}
+      <p class="step">{step}</p>
+    {/if}
   </section>
 
   <section class="recent">
@@ -345,6 +354,12 @@
 />
 
 <style>
+  .step {
+    margin: 10px 0 0;
+    font-size: 12px;
+    opacity: 0.65;
+    text-align: center;
+  }
   .head {
     display: flex;
     align-items: center;
