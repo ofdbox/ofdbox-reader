@@ -786,7 +786,7 @@ impl PagePipeline {
             let recreate = self
                 .paper_buffer
                 .as_ref()
-                .map_or(true, |buffer| buffer.size() < needed);
+                .is_none_or(|buffer| buffer.size() < needed);
             if recreate {
                 self.paper_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("page.paper.vertices"),
@@ -829,7 +829,7 @@ impl PagePipeline {
             let recreate = self
                 .overlay_buffer
                 .as_ref()
-                .map_or(true, |buffer| buffer.size() < needed);
+                .is_none_or(|buffer| buffer.size() < needed);
             if recreate {
                 self.overlay_buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("page.overlay.vertices"),
@@ -977,12 +977,11 @@ impl PagePipeline {
         key: TileKey,
         target: &Arc<WgpuTarget>,
     ) -> bool {
-        if let Some(entry) = self.tiles.get(&key) {
-            if let TileKeepalive::External(existing) = &entry._keepalive {
-                if Arc::ptr_eq(existing, target) {
-                    return true;
-                }
-            }
+        if let Some(entry) = self.tiles.get(&key)
+            && let TileKeepalive::External(existing) = &entry._keepalive
+            && Arc::ptr_eq(existing, target)
+        {
+            return true;
         }
         if let Some(entry) = self.tiles.remove(&key) {
             self.recycle_tile_entry(entry);

@@ -1005,18 +1005,18 @@ pub fn spawn(
                     && tile_keys.is_empty()
                     && (prefetch_initial
                         || last_activity.elapsed() >= std::time::Duration::from_millis(250))
+                    && let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus)
                 {
-                    if let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus) {
                         if prefetch_initial && core.has_page_plan(focus) {
                             prefetch_initial = false;
                         }
+                        // One page per idle slice keeps scrolling commands responsive.
                         if let Some(target) = next_prefetch_target(core, focus, prefetch_initial) {
                             last_activity = std::time::Instant::now();
                             if core.prefetch(target).is_ok() && target == focus {
                                 prefetch_initial = false;
                             }
                         }
-                    }
                 }
             }
         })
