@@ -4974,6 +4974,7 @@ dependencies = [
 name = "ofdbox-reader-app"
 version = "0.1.0"
 dependencies = [
+ "ofdbox-folio",
  "ofdbox-reader-engine",
  "ofdbox-reader-view",
  "serde",
