@@ -1,0 +1,126 @@
+# Builds a signed Android APK for the reader.
+#
+#   scripts/build-apk.ps1 [-Target aarch64] [-Features hayro-syntax] [-DebugBuild]
+#
+# Produces src-tauri/gen/android/app/build/outputs/apk/universal/<profile>/ and copies a
+# signed copy to .dsh-build/apk-out/ofdbox-reader-<version>-<abi>.apk.
+#
+# Requirements:
+#   - JDK 17 in JAVA_HOME, Android SDK in ANDROID_HOME, NDK in ANDROID_NDK_HOME
+#     (all three are registered as user environment variables on this machine);
+#   - the wasm32/NDK targets and the wasm-bindgen CLI for the UI artifact;
+#   - a signing keystore; pass one with -Keystore, otherwise the script creates
+#     .dsh-build/apk-out/ofdbox-reader.keystore on first use (development key only).
+#
+# The Tauri CLI is passed --ignore-version-mismatches because the npm @tauri-apps/api
+# package is ahead of the Rust crates; remove it once both are aligned.
+
+[CmdletBinding()]
+param(
+    [string]$Target = 'aarch64',
+    [string[]]$Features = @('hayro-syntax'),
+    # Not named -Debug: CmdletBinding already reserves that common parameter.
+    [switch]$DebugBuild,
+    [string]$Keystore,
+    [string]$KeystorePassword = 'ofdbox-dev',
+    [string]$KeyAlias = 'ofdbox'
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$outDir = Join-Path $root '.dsh-build/apk-out'
+# The signing key lives outside the repository: a keystore must never be committed.
+$keyDir = Join-Path $env:USERPROFILE '.ofdbox'
+
+function Resolve-Tool([string]$name, [string]$envVar, [string]$fallback) {
+    $value = [Environment]::GetEnvironmentVariable($envVar)
+    if ($value -and (Test-Path $value)) { return $value }
+    if ($fallback -and (Test-Path $fallback)) { return $fallback }
+    throw "$name not found: set $envVar or install it"
+}
+
+$jdk = Resolve-Tool 'JDK' 'JAVA_HOME' 'C:\Users\zjy11\AppData\Local\Programs\jdk17'
+$sdk = Resolve-Tool 'Android SDK' 'ANDROID_HOME' 'C:\Users\zjy11\AppData\Local\Programs\android-sdk'
+$ndk = Resolve-Tool 'Android NDK' 'ANDROID_NDK_HOME' (Get-ChildItem (Join-Path $sdk 'ndk') -Directory |
+    Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName)
+
+$buildTools = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory |
+    Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+$zipalign = Join-Path $buildTools 'zipalign.exe'
+$apksigner = Join-Path $buildTools 'apksigner.bat'
+
+$env:JAVA_HOME = $jdk
+$env:ANDROID_HOME = $sdk
+$env:ANDROID_SDK_ROOT = $sdk
+$env:ANDROID_NDK_HOME = $ndk
+$env:NDK_HOME = $ndk
+$env:PATH = "$jdk\bin;" + $env:PATH
+# The schannel revocation check fails on this network ("CRL offline"), which aborts crate
+# downloads during the cross-compile.
+$env:CARGO_HTTP_CHECK_REVOKE = 'false'
+
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+if (-not $Keystore) { New-Item -ItemType Directory -Force -Path $keyDir | Out-Null; $Keystore = Join-Path $keyDir 'ofdbox-reader.keystore' }
+if (-not (Test-Path $Keystore)) {
+    Write-Host "creating a development keystore at $Keystore"
+    & (Join-Path $jdk 'bin/keytool.exe') -genkeypair -keystore $Keystore `
+        -storepass $KeystorePassword -keypass $KeystorePassword -alias $KeyAlias `
+        -keyalg RSA -keysize 2048 -validity 10000 `
+        -dname 'CN=OFDBox Reader, O=OFDBox, C=CN'
+    if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
+}
+
+# The UI bundle is embedded by tauri-build, so build it first. Drop any packaged artifacts
+# that may have been copied into dist: they would be embedded too and double the APK size.
+Write-Host 'building the UI bundle'
+Push-Location (Join-Path $root 'ui')
+try {
+    Get-ChildItem dist -Filter '*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-ChildItem dist -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
+    & npm run build
+    if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
+} finally {
+    Pop-Location
+}
+
+$featureArgs = if ($Features.Count -gt 0) { @('--features', ($Features -join ',')) } else { @() }
+$debugArgs = if ($DebugBuild) { @('--debug') } else { @() }
+Write-Host "building the APK for $Target"
+Push-Location $root
+try {
+    & cargo-tauri android build --apk --target $Target @featureArgs @debugArgs `
+        --ci --ignore-version-mismatches
+    if ($LASTEXITCODE -ne 0) { throw 'cargo tauri android build failed' }
+} finally {
+    Pop-Location
+}
+
+$profile = if ($DebugBuild) { 'debug' } else { 'release' }
+$apkRoot = Join-Path $root "src-tauri/gen/android/app/build/outputs/apk"
+$unsigned = Get-ChildItem $apkRoot -Recurse -Filter "*universal-$profile-unsigned.apk" |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $unsigned) {
+    # A debug build is already signed with the debug key.
+    $signed = Get-ChildItem $apkRoot -Recurse -Filter "*universal-$profile*.apk" |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $signed) { throw "no APK found under $apkRoot" }
+    Write-Host "APK is already signed: $($signed.FullName)"
+    exit 0
+}
+
+$aligned = Join-Path $outDir 'aligned.apk'
+$version = (Select-String -Path (Join-Path $root 'src-tauri/tauri.conf.json') -Pattern '"version"\s*:\s*"([^"]+)"' |
+    Select-Object -First 1).Matches[0].Groups[1].Value
+$final = Join-Path $outDir "ofdbox-reader-$version-$Target.apk"
+
+& $zipalign -p -f 4 $unsigned.FullName $aligned
+if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
+& $apksigner sign --ks $Keystore --ks-pass "pass:$KeystorePassword" --key-pass "pass:$KeystorePassword" `
+    --out $final $aligned
+if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
+$certificate = & $apksigner verify --print-certs $final 2>&1 | Select-Object -First 2
+$certificate | ForEach-Object { Write-Host $_ }
+
+$size = [math]::Round((Get-Item $final).Length / 1MB, 1)
+Write-Host "signed APK: $final ($size MB)"

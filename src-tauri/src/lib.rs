@@ -142,20 +142,16 @@ struct OpenedDocument {
     path: String,
 }
 
-/// Path the UI can reopen later: the original path, or a cached copy for content URIs.
-fn stable_path(app: &tauri::AppHandle, source: &str, name: &str, bytes: &[u8]) -> String {
-    if !source.starts_with("content://") {
-        return source.to_owned();
-    }
+/// Where the copy for a source lives, when the shell can keep one.
+fn opened_copy_path(
+    app: &tauri::AppHandle,
+    source: &str,
+    name: &str,
+) -> Option<std::path::PathBuf> {
     // The copy lives in the cache directory: it is a convenience for the recent list, and
     // the system may reclaim it (a missing copy only costs one re-pick).
-    let Ok(cache_dir) = app.path().app_cache_dir() else {
-        return source.to_owned();
-    };
-    let directory = cache_dir.join("opened");
-    if std::fs::create_dir_all(&directory).is_err() {
-        return source.to_owned();
-    }
+    let directory = app.path().app_cache_dir().ok()?.join("opened");
+    std::fs::create_dir_all(&directory).ok()?;
     // The provider name can contain separators or characters the file system rejects.
     let safe: String = name
         .chars()
@@ -172,14 +168,35 @@ fn stable_path(app: &tauri::AppHandle, source: &str, name: &str, bytes: &[u8]) -
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    let path = directory.join(format!("{hash:016x}-{safe}"));
+    Some(directory.join(format!("{hash:016x}-{safe}")))
+}
+
+/// Path the UI can reopen later: the original path, or a cached copy for content URIs.
+fn stable_path(app: &tauri::AppHandle, source: &str, name: &str, bytes: &[u8]) -> String {
+    if !source.starts_with("content://") {
+        return source.to_owned();
+    }
+    let Some(path) = opened_copy_path(app, source, name) else {
+        return source.to_owned();
+    };
     // Reuse the copy when it is already there and still the same size.
     let reuse = std::fs::metadata(&path).is_ok_and(|meta| meta.len() == bytes.len() as u64);
     if !reuse {
         let _ = std::fs::write(&path, bytes);
     }
-    prune_opened_cache(&directory);
+    if let Some(directory) = path.parent() {
+        prune_opened_cache(directory);
+    }
     path.to_string_lossy().into_owned()
+}
+
+/// Path of the cached copy for this source, when one was already written.
+fn cached_copy(app: &tauri::AppHandle, source: &str, name: &str) -> Option<std::path::PathBuf> {
+    if !source.starts_with("content://") {
+        return None;
+    }
+    let path = opened_copy_path(app, source, name)?;
+    path.exists().then_some(path)
 }
 
 /// Keeps the reopened copies bounded: newest kept, oldest dropped once the directory
@@ -235,10 +252,7 @@ async fn open_document(
 ) -> Result<OpenedDocument, EngineError> {
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes = read_document(&app, &path)
-            .map_err(|error| EngineError::new("io", error.to_string()))?;
-        // The title is what the user sees in the reader and in the recent list, so ask
-        // the content provider first and fall back to the URI/path parsing.
+        let started = std::time::Instant::now();
         // The title is what the user sees in the reader and in the recent list, so ask the
         // content provider first; the URI/path parsing is the fallback when the provider
         // only hands out an opaque id.
@@ -248,9 +262,50 @@ async fn open_document(
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| document_name(&path));
-        let reopen = stable_path(&app, &path, &name, &bytes);
+        let named = started.elapsed();
+
+        // A document opened before is already cached, so skip the slow provider read.
+        let cached = cached_copy(&app, &path, &name);
+        if let Some(cached) = cached
+            && let Ok(bytes) = std::fs::read(&cached)
+        {
+            let size = bytes.len();
+            let info = engine.open_bytes(&name, bytes, password)?;
+            eprintln!(
+                "open hit  uri={} name={:.0}ms total={:.0}ms bytes={} ({:.1} MiB)",
+                path.starts_with("content://"),
+                named.as_secs_f64() * 1000.0,
+                started.elapsed().as_secs_f64() * 1000.0,
+                size,
+                size as f64 / (1024.0 * 1024.0)
+            );
+            return Ok(OpenedDocument {
+                info,
+                path: cached.to_string_lossy().into_owned(),
+            });
+        }
+
+        let bytes = read_document(&app, &path)
+            .map_err(|error| EngineError::new("io", error.to_string()))?;
+        let read = started.elapsed();
+        let stored = stable_path(&app, &path, &name, &bytes);
+        let copied = started.elapsed();
+        let size = bytes.len();
         let info = engine.open_bytes(&name, bytes, password)?;
-        Ok(OpenedDocument { info, path: reopen })
+        eprintln!(
+            "open cold uri={} name={:.0}ms read={:.0}ms copy={:.0}ms total={:.0}ms bytes={} ({:.1} MiB)",
+            path.starts_with("content://"),
+            named.as_secs_f64() * 1000.0,
+            (read - named).as_secs_f64() * 1000.0,
+            (copied - read).as_secs_f64() * 1000.0,
+            started.elapsed().as_secs_f64() * 1000.0,
+            size,
+            size as f64 / (1024.0 * 1024.0)
+        );
+        Ok(OpenedDocument {
+            info,
+            path: stored,
+        })
     })
     .await
     .map_err(|error| EngineError::new("engine", error.to_string()))?

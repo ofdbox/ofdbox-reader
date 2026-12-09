@@ -12,3 +12,6 @@ src-tauri/gen/schemas/
 src-tauri/gen/android/app/src/main/assets/
 src-tauri/gen/android/.kotlin/
 dhat-heap.json
+
+# Scratch output from the packaging scripts (may contain a signing key).
+.dsh-build/
