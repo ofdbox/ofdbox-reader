@@ -7,6 +7,8 @@ export const strings = {
   homeTitle: '打开一个文档开始',
   homeSubtitle: '支持 OFD 版式文档、PDF、DOCX 与 Markdown',
   openDocument: '打开文档',
+  /** Shown when neither the URI nor the document itself names the file. */
+  documentFallback: '未命名文档',
   recent: '最近打开',
   clear: '清空',
   page: '页',

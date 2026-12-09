@@ -6,7 +6,7 @@
   import SettingsPanel from '../panels/SettingsPanel.svelte';
   import { app, addRecent, clearRecents, loadBookmarks, reader, recents, showToast } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
-  import { formatOpenedAt, folderOf } from '../lib/format';
+  import { displayNameOf, formatOpenedAt, sourceLabelOf } from '../lib/format';
   import { ensureCjkFonts, needsCjkFonts } from '../lib/fonts';
   import { isPasswordError } from '../lib/port';
   import type { ReaderPort } from '../lib/port';
@@ -55,6 +55,14 @@
     }
   }
 
+  /** The engine echoes the URI back as `document` when it cannot read a file name. */
+  function cleanEngineName(name: string | undefined): string | null {
+    if (!name) return null;
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === 'document' || !trimmed.includes('.')) return null;
+    return trimmed;
+  }
+
   function finishOpen(info: Awaited<ReturnType<ReaderPort['open']>>, name: string, path: string, size: number): void {
     reader.doc = info;
     reader.page = 0;
@@ -62,7 +70,7 @@
     reader.query = '';
     reader.hits = [];
     loadBookmarks();
-    addRecent({ name, dir: folderOf(path), path, size });
+    addRecent({ name, dir: sourceLabelOf(path), path, size });
     app.screen = 'reader';
   }
 
@@ -70,7 +78,8 @@
   async function openPath(path: string, password?: string): Promise<void> {
     if (!port.openPath) throw new Error('native port missing');
     const info = await port.openPath(path, password);
-    const name = path.split(/[\\/]/).pop() ?? info.name;
+    // Android hands over a content:// URI; only some providers put a readable name in it.
+    const name = displayNameOf(path) ?? cleanEngineName(info.name) ?? strings.documentFallback;
     finishOpen(info, name, path, 0);
   }
 
@@ -207,7 +216,7 @@
       reader.page = 0;
       reader.fitMode = true;
       loadBookmarks();
-      addRecent({ name, dir: folderOf(path), path, size });
+      addRecent({ name, dir: sourceLabelOf(path), path, size });
       app.screen = 'reader';
     } catch (error) {
       if (isPasswordError(error)) {

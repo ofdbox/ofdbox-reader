@@ -61,18 +61,71 @@ fn read_document(app: &tauri::AppHandle, path: &str) -> std::io::Result<Vec<u8>>
 }
 
 /// File name to show for a path or URI.
+///
+/// Android's picker returns `content://` URIs; some providers name the file inside the
+/// document id (`primary:Download/report.pdf`) and some only give an opaque id
+/// (`msf:1000000123`), which carries no name at all.
 fn document_name(path: &str) -> String {
-    let trimmed = path.trim_end_matches('/');
-    let last = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("document")
-        .to_owned();
-    // Android SAF URIs end in a numeric document id; keep a readable fallback for those.
-    if last.chars().all(|character| character.is_ascii_digit()) || last.is_empty() {
-        "document".to_owned()
+    let decoded = percent_decode(path);
+    let candidate = if decoded.starts_with("content://") || decoded.starts_with("file://") {
+        saf_document_name(&decoded)
     } else {
-        last
+        decoded
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .map(str::to_owned)
+    };
+    match candidate {
+        Some(name) if name.contains('.') && !name.starts_with('.') => name,
+        _ => "document".to_owned(),
+    }
+}
+
+/// Last path segment of a SAF document id, e.g. `primary:Download/report.pdf` -> `report.pdf`.
+fn saf_document_name(uri: &str) -> Option<String> {
+    let rest = match uri.find("/document/") {
+        Some(index) => &uri[index + "/document/".len()..],
+        None => uri,
+    };
+    let id = rest.split('?').next().unwrap_or(rest);
+    let after_colon = match id.find(':') {
+        Some(index) => &id[index + 1..],
+        None => id,
+    };
+    after_colon
+        .split('/')
+        .rfind(|segment| !segment.is_empty())
+        .map(str::to_owned)
+}
+
+/// Decodes `%XX` escapes; URIs quote the path separators and non-ASCII names.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+        {
+            out.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -389,4 +442,57 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("failed to run OFDBox Reader");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{document_name, percent_decode, saf_document_name};
+
+    #[test]
+    fn percent_decodes_uri_escapes() {
+        assert_eq!(
+            percent_decode("primary%3ADownload%2Freport.pdf"),
+            "primary:Download/report.pdf"
+        );
+        assert_eq!(percent_decode("no-escapes.pdf"), "no-escapes.pdf");
+        assert_eq!(percent_decode("bad%2"), "bad%2");
+    }
+
+    #[test]
+    fn takes_the_last_segment_of_a_saf_id() {
+        assert_eq!(
+            saf_document_name(
+                "content://com.android.externalstorage.documents/document/primary:Download/report.pdf"
+            ),
+            Some("report.pdf".to_owned())
+        );
+        assert_eq!(
+            saf_document_name(
+                "content://com.android.providers.downloads.documents/document/msf:1000000123"
+            ),
+            Some("1000000123".to_owned())
+        );
+    }
+
+    #[test]
+    fn names_paths_and_uris() {
+        assert_eq!(document_name(r"D:\docs\合同.pdf"), "合同.pdf");
+        assert_eq!(
+            document_name(
+                "content://com.android.externalstorage.documents/document/primary%3ADownload%2F%E5%90%88%E5%90%8C.pdf"
+            ),
+            "合同.pdf"
+        );
+    }
+
+    #[test]
+    fn opaque_android_ids_fall_back() {
+        // The provider only hands out a numeric id, so there is no name to show.
+        assert_eq!(
+            document_name(
+                "content://com.android.providers.downloads.documents/document/msf%3A1000000123"
+            ),
+            "document"
+        );
+    }
 }
