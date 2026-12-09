@@ -317,13 +317,26 @@ async fn open_document(
 /// the WebView was recreated in between.
 #[tauri::command]
 fn take_pending_open(app: tauri::AppHandle) -> Option<String> {
-    let directory = app.path().app_data_dir().ok()?;
-    let file = directory.join("pending-open.txt");
-    let text = std::fs::read_to_string(&file).ok()?;
-    let _ = std::fs::remove_file(&file);
-    let uri = text.trim().to_owned();
-    eprintln!("open: external request {uri}");
-    (!uri.is_empty()).then_some(uri)
+    const PENDING: &str = "pending-open.txt";
+    // `app_data_dir` is `<files>/<bundle id>` on Android while the activity writes into
+    // `<files>`, so both places are checked.
+    let mut candidates = Vec::new();
+    if let Ok(directory) = app.path().app_data_dir() {
+        candidates.push(directory.join(PENDING));
+        if let Some(parent) = directory.parent() {
+            candidates.push(parent.join(PENDING));
+        }
+    }
+    for file in candidates {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let _ = std::fs::remove_file(&file);
+        let uri = text.trim().to_owned();
+        eprintln!("open: external request {uri}");
+        return (!uri.is_empty()).then_some(uri);
+    }
+    None
 }
 
 #[tauri::command]
