@@ -60,15 +60,38 @@ function toPortError(error: unknown): PortError {
   return new PortError(typeof error === 'string' ? error : '引擎错误', 'engine');
 }
 
+/** Marker for a picker whose activity result never came back. */
+class LostPickerResult extends Error {}
+
 /**
- * Native file dialog; returns the picked path or null.
+ * One picker invocation: resolves the path, null when the user cancelled.
  *
- * The Android activity result can be lost on the very first invocation after a cold start,
- * which leaves the promise pending forever and the home screen looking unresponsive. The
- * timeout turns that into a visible failure instead of a silent one.
+ * The activity result is occasionally dropped on Android (a cold start seems to make it
+ * more likely), leaving the plugin promise pending forever. That case is turned into a
+ * `LostPickerResult` so the caller can try once more; a cancel is a normal null.
  */
-export async function pickNativeDocument(): Promise<string | null> {
-  uiLog('pick: opening the document picker');
+async function pickOnce(): Promise<string | null> {
+  // The picker runs in its own activity, so the WebView is hidden while it is up. Coming
+  // back without a result means the result was dropped.
+  let leftApp = false;
+  let lostTimer: ReturnType<typeof setTimeout> | undefined;
+  let abandon: ((reason: Error) => void) | undefined;
+  const lost = new Promise<never>((_, reject) => {
+    abandon = reject;
+  });
+  const onVisibility = () => {
+    if (document.visibilityState !== 'visible') {
+      leftApp = true;
+      return;
+    }
+    if (!leftApp || lostTimer) return;
+    lostTimer = setTimeout(() => {
+      uiLog('pick: came back without a result');
+      abandon?.(new LostPickerResult('选择器没有返回结果'));
+    }, 2000);
+  };
+  document.addEventListener('visibilitychange', onVisibility);
+
   let selected: unknown;
   try {
     selected = await Promise.race([
@@ -80,19 +103,51 @@ export async function pickNativeDocument(): Promise<string | null> {
           { name: '全部文件', extensions: ['*'] }
         ]
       }),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('picker-timeout')), 120_000)
+      lost,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('选择器没有响应，请重试')), 120_000)
       )
     ]);
   } catch (error) {
-    uiLog(`pick: dialog failed: ${String(error)}`);
+    const message = error instanceof Error ? error.message : String(error);
+    if (/cancel/i.test(message)) {
+      uiLog('pick: cancelled');
+      return null;
+    }
     throw error;
+  } finally {
+    document.removeEventListener('visibilitychange', onVisibility);
+    if (lostTimer) clearTimeout(lostTimer);
   }
+
   const path = Array.isArray(selected) ? selected[0] : selected;
   uiLog(`pick: selected ${typeof path === 'string' ? path : String(path)}`);
   return typeof path === 'string' && path.length > 0 ? path : null;
 }
 
+/**
+ * Native file dialog; returns the picked path or null.
+ *
+ * A dropped activity result is retried once, because the failure is intermittent and the
+ * retry is what makes the second attempt work for the user anyway.
+ */
+export async function pickNativeDocument(): Promise<string | null> {
+  uiLog('pick: opening the document picker');
+  try {
+    const first = await pickOnce();
+    if (first) return first;
+    return null;
+  } catch (error) {
+    if (error instanceof LostPickerResult) {
+      uiLog('pick: retrying once after a lost result');
+      const second = await pickOnce();
+      if (second) return second;
+      throw new Error('选择器没有返回结果，请再试一次');
+    }
+    uiLog(`pick: dialog failed: ${String(error)}`);
+    throw error;
+  }
+}
 export async function createNativePort(): Promise<ReaderPort> {
   const base = await invoke<string>('protocol_base');
   let generation = 0;
