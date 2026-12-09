@@ -302,6 +302,10 @@ fn parse_thumb_uri(uri: &str) -> Option<(usize, u32)> {
 /// the linker treats the whole app as dead code and the library links almost empty.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Mobile builds have no environment for OFDBOX_PDF_BACKEND, so the backend is chosen
+    // here when it is compiled in.
+    #[cfg(feature = "hayro-syntax")]
+    ofdbox_folio::set_pdf_backend(Some(ofdbox_folio::PdfBackend::Hayro));
     let engine = EngineHandle::spawn(None);
     engine.set_fonts(
         FONTS
