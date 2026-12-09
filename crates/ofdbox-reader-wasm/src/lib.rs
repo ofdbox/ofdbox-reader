@@ -29,6 +29,20 @@ pub fn start() {
     console_error_panic_hook::set_once();
 }
 
+/// Selects the PDF reader used for documents opened afterwards.
+///
+/// `"hayro"` and `"lopdf"` force a backend, anything else restores the default. The
+/// browser cannot read `OFDBOX_PDF_BACKEND`, so the UI calls this instead.
+#[wasm_bindgen(js_name = setPdfBackend)]
+pub fn set_pdf_backend(backend: &str) {
+    let choice = match backend {
+        "hayro" => Some(ofdbox_folio::PdfBackend::Hayro),
+        "lopdf" => Some(ofdbox_folio::PdfBackend::Lopdf),
+        _ => None,
+    };
+    ofdbox_folio::set_pdf_backend(choice);
+}
+
 /// One open document plus its render caches.
 #[wasm_bindgen]
 pub struct Engine {

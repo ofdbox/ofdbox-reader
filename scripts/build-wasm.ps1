@@ -10,7 +10,9 @@
 
 [CmdletBinding()]
 param(
-    [switch]$Dev
+    [switch]$Dev,
+    # Extra cargo features, e.g. -Features hayro-syntax to ship the hayro PDF backend.
+    [string[]]$Features = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,10 +46,11 @@ if (-not $Dev) {
 Push-Location $root
 try {
     Write-Host "building $crate ($profile) for wasm32-unknown-unknown"
+    $featureArgs = if ($Features.Count -gt 0) { @('--features', ($Features -join ',')) } else { @() }
     if ($Dev) {
-        Invoke-Native 'cargo build' { cargo build -p ofdbox-reader-wasm --target wasm32-unknown-unknown }
+        Invoke-Native 'cargo build' { cargo build -p ofdbox-reader-wasm --target wasm32-unknown-unknown @featureArgs }
     } else {
-        Invoke-Native 'cargo build' { cargo build -p ofdbox-reader-wasm --release --target wasm32-unknown-unknown }
+        Invoke-Native 'cargo build' { cargo build -p ofdbox-reader-wasm --release --target wasm32-unknown-unknown @featureArgs }
     }
     if (-not (Test-Path $wasm)) { throw "wasm artifact not found: $wasm" }
 

@@ -517,6 +517,8 @@ impl ReaderDocument {
         Self::from_text(text, provider, cache)
     }
 
+    /// Only the path-based open uses it, which is compiled out on wasm.
+    #[cfg(not(target_arch = "wasm32"))]
     fn from_text(
         text: TextDocument,
         provider: SharedFontProvider,
