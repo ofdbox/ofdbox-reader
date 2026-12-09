@@ -17,13 +17,20 @@ fn main() {
         let info = adapter.get_info();
         println!(
             "backend={:?} type={:?} name={:?} driver={:?} driver_info={:?} vendor=0x{:x} device=0x{:x}",
-            info.backend, info.device_type, info.name, info.driver, info.driver_info, info.vendor, info.device
+            info.backend,
+            info.device_type,
+            info.name,
+            info.driver,
+            info.driver_info,
+            info.vendor,
+            info.device
         );
     }
 
     println!("\n=== default selection (what folio's WgpuContext uses) ===");
     let started = Instant::now();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
     match adapter {
         Ok(adapter) => {
             let info = adapter.get_info();
@@ -38,7 +45,9 @@ fn main() {
             let limits = adapter.limits();
             println!(
                 "limits: max_texture_dimension_2d={} max_buffer_size={} max_compute_workgroups_per_dimension={}",
-                limits.max_texture_dimension_2d, limits.max_buffer_size, limits.max_compute_workgroups_per_dimension
+                limits.max_texture_dimension_2d,
+                limits.max_buffer_size,
+                limits.max_compute_workgroups_per_dimension
             );
         }
         Err(error) => println!("no default adapter: {error}"),
@@ -52,7 +61,10 @@ fn main() {
     match high {
         Ok(adapter) => {
             let info = adapter.get_info();
-            println!("selected backend={:?} type={:?} name={:?}", info.backend, info.device_type, info.name);
+            println!(
+                "selected backend={:?} type={:?} name={:?}",
+                info.backend, info.device_type, info.name
+            );
         }
         Err(error) => println!("no high-performance adapter: {error}"),
     }

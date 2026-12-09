@@ -116,9 +116,7 @@ impl Engine {
                 )
                 .map_err(open_error)?
         } else if self.fonts.is_empty() && password.is_none() {
-            self.source
-                .open_bytes(bytes.to_vec())
-                .map_err(open_error)?
+            self.source.open_bytes(bytes.to_vec()).map_err(open_error)?
         } else {
             self.source
                 .open_bytes_with_hints_and_fonts(
@@ -200,21 +198,24 @@ impl Engine {
         let image = self
             .source
             .tile_rgba(key, generation as u64)
-            .map_err(|error| js_error(error))?;
+            .map_err(js_error)?;
         Ok(image.map(|image| bitmap_object(image.width, image.height, &image.data)))
     }
 
     /// RGBA8 thumbnail whose longest edge is `max_dimension` device pixels.
     #[wasm_bindgen]
     pub fn thumbnail(&mut self, page: usize, max_dimension: u32) -> Result<JsValue, JsValue> {
-        let image = self.source.thumbnail(page, max_dimension).map_err(|error| js_error(error))?;
+        let image = self
+            .source
+            .thumbnail(page, max_dimension)
+            .map_err(js_error)?;
         Ok(bitmap_object(image.width, image.height, &image.data))
     }
 
     /// Whole page at `dpi`, for the low-zoom fast path.
     #[wasm_bindgen(js_name = renderPage)]
     pub fn render_page(&mut self, page: usize, dpi: f64) -> Result<JsValue, JsValue> {
-        let image = self.source.render_page(page, dpi).map_err(|error| js_error(error))?;
+        let image = self.source.render_page(page, dpi).map_err(js_error)?;
         Ok(bitmap_object(image.width, image.height, &image.data))
     }
 
@@ -231,7 +232,7 @@ impl Engine {
             .source
             .core_mut()
             .search_with_highlights(&query)
-            .map_err(|error| js_error(error))?;
+            .map_err(js_error)?;
 
         let mut pages: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
         for overlay in overlays {
@@ -271,7 +272,7 @@ impl Engine {
         let position = self
             .source
             .hit_test(page as usize, x, y)
-            .map_err(|error| js_error(error))?;
+            .map_err(js_error)?;
         let Some(position) = position else {
             return Ok(JsValue::NULL);
         };
@@ -302,7 +303,7 @@ impl Engine {
         let result = self
             .source
             .selection(parse(&anchor)?, parse(&focus)?)
-            .map_err(|error| js_error(error))?;
+            .map_err(js_error)?;
 
         let payload = Object::new();
         set(&payload, "text", JsValue::from_str(&result.text));
@@ -411,7 +412,8 @@ fn parse_compact_level(level: &str) -> Result<ofdbox_reader_view::CompactLevel, 
     }
 }
 
-fn js_error(error: impl std::fmt::Display) -> JsValue {    JsValue::from_str(&error.to_string())
+fn js_error(error: impl std::fmt::Display) -> JsValue {
+    JsValue::from_str(&error.to_string())
 }
 
 /// Structured open error: `{ code, message }`, so the UI can tell a locked document from a

@@ -11,8 +11,8 @@
 //! keeps parsing and rasterization off the UI thread.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -219,7 +219,8 @@ impl Engine {
             .file_name()
             .map(|value| value.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".to_owned());
-        let bytes = std::fs::read(path).map_err(|error| EngineError::new("io", error.to_string()))?;
+        let bytes =
+            std::fs::read(path).map_err(|error| EngineError::new("io", error.to_string()))?;
         self.open_bytes(&name, bytes, password)
     }
 
@@ -332,11 +333,7 @@ impl Engine {
     }
 
     /// Selected text and its highlight rectangles between two positions.
-    pub fn selection(
-        &self,
-        anchor: TextPos,
-        focus: TextPos,
-    ) -> Result<SelectionInfo, EngineError> {
+    pub fn selection(&self, anchor: TextPos, focus: TextPos) -> Result<SelectionInfo, EngineError> {
         let mut state = self.state.lock().expect("engine state");
         let result = state
             .source
@@ -686,11 +683,7 @@ impl EngineHandle {
     }
 
     /// Open a document from disk.
-    pub fn open_path(
-        &self,
-        path: &Path,
-        password: Option<String>,
-    ) -> Result<DocInfo, EngineError> {
+    pub fn open_path(&self, path: &Path, password: Option<String>) -> Result<DocInfo, EngineError> {
         self.call(|reply| Request::OpenPath {
             path: path.to_path_buf(),
             password,
@@ -741,12 +734,8 @@ impl EngineHandle {
 
     /// PNG thumbnail bytes.
     pub fn thumbnail_png(&self, page: usize, width: u32) -> Result<Vec<u8>, EngineError> {
-        self.call(|reply| Request::Thumbnail {
-            page,
-            width,
-            reply,
-        })
-        .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+        self.call(|reply| Request::Thumbnail { page, width, reply })
+            .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
     }
 
     /// Search results grouped per page.
@@ -799,7 +788,7 @@ impl EngineHandle {
     /// Cache counters.
     pub fn stats(&self) -> EngineStats {
         self.call(|reply| Request::Stats { reply })
-            .unwrap_or_else(|| EngineStats {
+            .unwrap_or(EngineStats {
                 pages: 0,
                 tile_count: 0,
                 tile_bytes: 0,
@@ -819,9 +808,12 @@ impl EngineHandle {
     }
 }
 
-
-
-fn worker(engine: Engine, cancel: Arc<AtomicBool>, epochs: Arc<std::sync::atomic::AtomicU64>, rx: Receiver<Request>) {
+fn worker(
+    engine: Engine,
+    cancel: Arc<AtomicBool>,
+    epochs: Arc<std::sync::atomic::AtomicU64>,
+    rx: Receiver<Request>,
+) {
     while let Ok(request) = rx.recv() {
         match request {
             Request::Open {
@@ -883,14 +875,12 @@ fn worker(engine: Engine, cancel: Arc<AtomicBool>, epochs: Arc<std::sync::atomic
                 let _ = reply.send(Ok(engine.backend().to_owned()));
             }
             Request::RenderOptions { reply } => {
-                let _ = reply.send(RenderOptionsInfo::new(engine.compact_level(), engine.backend()));
+                let _ = reply.send(RenderOptionsInfo::new(
+                    engine.compact_level(),
+                    engine.backend(),
+                ));
             }
-            Request::HitTest {
-                page,
-                x,
-                y,
-                reply,
-            } => {
+            Request::HitTest { page, x, y, reply } => {
                 let _ = reply.send(engine.hit_test(page, x, y));
             }
             Request::Selection {
@@ -903,16 +893,10 @@ fn worker(engine: Engine, cancel: Arc<AtomicBool>, epochs: Arc<std::sync::atomic
             Request::SearchStream {
                 query,
                 epoch,
-                mut emit,
+                emit,
                 reply,
             } => {
-                let _ = reply.send(engine.search_stream(
-                    &query,
-                    &cancel,
-                    epoch,
-                    &epochs,
-                    |batch| emit(batch),
-                ));
+                let _ = reply.send(engine.search_stream(&query, &cancel, epoch, &epochs, emit));
             }
             Request::Close => engine.close(),
             Request::Shutdown => break,
@@ -955,7 +939,9 @@ fn is_markdown(name: &str) -> bool {
 
 fn open_error(error: ofdbox_reader_view::TileSourceError) -> EngineError {
     let code = match &error {
-        ofdbox_reader_view::TileSourceError::View(view) if view.is_password_required() => "password",
+        ofdbox_reader_view::TileSourceError::View(view) if view.is_password_required() => {
+            "password"
+        }
         ofdbox_reader_view::TileSourceError::View(view) if view.is_password_incorrect() => {
             "password-invalid"
         }

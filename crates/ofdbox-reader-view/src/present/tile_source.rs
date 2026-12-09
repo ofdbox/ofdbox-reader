@@ -249,8 +249,14 @@ impl TileSource {
         anchor: TextPosition,
         focus: TextPosition,
     ) -> Result<SelectionResult, TileSourceError> {
-        let text = self.core.session_mut().selection_text_between(anchor, focus)?;
-        let pages = self.core.session_mut().selection_rects_between(anchor, focus)?;
+        let text = self
+            .core
+            .session_mut()
+            .selection_text_between(anchor, focus)?;
+        let pages = self
+            .core
+            .session_mut()
+            .selection_rects_between(anchor, focus)?;
         Ok(SelectionResult {
             text,
             rects: pages

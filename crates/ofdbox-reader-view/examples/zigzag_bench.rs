@@ -75,9 +75,11 @@ fn main() {
 
     let context = Arc::new(WgpuContext::new_blocking().expect("wgpu context"));
     let budget = shared_image_budget();
-    let mut preview =
-        PagePreviewService::new_with_shared_context_and_budget(Arc::clone(&context), budget.clone())
-            .expect("preview service");
+    let mut preview = PagePreviewService::new_with_shared_context_and_budget(
+        Arc::clone(&context),
+        budget.clone(),
+    )
+    .expect("preview service");
     let warmup_ok = warm_up_preview(&mut preview, &context);
     println!(
         "decoded-image budget: limit {:.1} MiB, warm-up {}\n",

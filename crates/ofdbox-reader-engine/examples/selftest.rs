@@ -12,11 +12,22 @@ use std::time::Instant;
 use ofdbox_reader_engine::EngineHandle;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args().nth(1).ok_or("usage: selftest <document>")?;
+    let path = std::env::args()
+        .nth(1)
+        .ok_or("usage: selftest <document>")?;
     let fonts = [
-        ("ofdbox-hei-gb2312.ttf", "../../ui/public/fonts/ofdbox-hei-gb2312.ttf"),
-        ("ofdbox-kai-gb2312.ttf", "../../ui/public/fonts/ofdbox-kai-gb2312.ttf"),
-        ("ofdbox-song-gb2312.ttf", "../../ui/public/fonts/ofdbox-song-gb2312.ttf"),
+        (
+            "ofdbox-hei-gb2312.ttf",
+            "../../ui/public/fonts/ofdbox-hei-gb2312.ttf",
+        ),
+        (
+            "ofdbox-kai-gb2312.ttf",
+            "../../ui/public/fonts/ofdbox-kai-gb2312.ttf",
+        ),
+        (
+            "ofdbox-song-gb2312.ttf",
+            "../../ui/public/fonts/ofdbox-song-gb2312.ttf",
+        ),
     ];
 
     let engine = EngineHandle::spawn(None);
@@ -55,7 +66,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tile = engine.tile_png(0, 96, 0, 0, generation)?;
     let tile_ms = started.elapsed().as_secs_f64() * 1000.0;
     match &tile {
-        Some(png) => println!("tile: {} bytes, png={} ({tile_ms:.1} ms)", png.len(), is_png(png)),
+        Some(png) => println!(
+            "tile: {} bytes, png={} ({tile_ms:.1} ms)",
+            png.len(),
+            is_png(png)
+        ),
         None => println!("tile: None (stale generation or out of range)"),
     }
 
@@ -149,29 +164,71 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let clock = started;
     let first_clone = std::sync::Arc::clone(&first);
     let rects_clone = std::sync::Arc::clone(&rects);
-    engine.search_stream("通知", Box::new(move |batch| {
-        let _ = first_clone.compare_exchange(0, clock.elapsed().as_millis() as u64 + 1, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
-        rects_clone.fetch_add(batch.hits.iter().map(|hit| hit.count).sum::<usize>(), std::sync::atomic::Ordering::Relaxed);
-        true
-    }))?;
-    println!("search stream: first batch at {} ms, {} rects in {:.0} ms", first.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(1), rects.load(std::sync::atomic::Ordering::Relaxed), started.elapsed().as_secs_f64() * 1000.0);
+    engine.search_stream(
+        "通知",
+        Box::new(move |batch| {
+            let _ = first_clone.compare_exchange(
+                0,
+                clock.elapsed().as_millis() as u64 + 1,
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            rects_clone.fetch_add(
+                batch.hits.iter().map(|hit| hit.count).sum::<usize>(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            true
+        }),
+    )?;
+    println!(
+        "search stream: first batch at {} ms, {} rects in {:.0} ms",
+        first
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_sub(1),
+        rects.load(std::sync::atomic::Ordering::Relaxed),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     let hits = engine.search("通知")?;
-    println!("search #1: {} pages, {} rects ({:.1} ms)", hits.len(), hits.iter().map(|h| h.count).sum::<usize>(), started.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "search #1: {} pages, {} rects ({:.1} ms)",
+        hits.len(),
+        hits.iter().map(|h| h.count).sum::<usize>(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     let started = Instant::now();
     let again = engine.search("通知")?;
-    println!("search #2: {} pages ({:.1} ms)", again.len(), started.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "search #2: {} pages ({:.1} ms)",
+        again.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     let started = Instant::now();
     let short = engine.search("Java")?;
-    println!("search java: {} pages, {} rects ({:.1} ms)", short.len(), short.iter().map(|h| h.count).sum::<usize>(), started.elapsed().as_secs_f64() * 1000.0);
-    println!("search: {} pages, {} rects", hits.len(), hits.iter().map(|h| h.count).sum::<usize>());
+    println!(
+        "search java: {} pages, {} rects ({:.1} ms)",
+        short.len(),
+        short.iter().map(|h| h.count).sum::<usize>(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    println!(
+        "search: {} pages, {} rects",
+        hits.len(),
+        hits.iter().map(|h| h.count).sum::<usize>()
+    );
     let started = Instant::now();
-    
+
     engine.search_stream("通知", Box::new(|_| true))?;
-    println!("search stream again: {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "search stream again: {:.0} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     let started = Instant::now();
-    
+
     engine.search_stream("Java", Box::new(|_| true))?;
-    println!("search stream java: {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "search stream java: {:.0} ms",
+        started.elapsed().as_secs_f64() * 1000.0
+    );
     println!("stats: {:?}", engine.stats());
     Ok(())
 }

@@ -11,7 +11,6 @@
 
 use std::borrow::Cow;
 
-
 use ofdbox_reader_engine::{
     DocInfo, EngineError, EngineHandle, EngineStats, SearchBatch, SearchHit, SelectionInfo, TextPos,
 };
@@ -86,8 +85,8 @@ async fn open_document(
 ) -> Result<DocInfo, EngineError> {
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let bytes =
-            read_document(&app, &path).map_err(|error| EngineError::new("io", error.to_string()))?;
+        let bytes = read_document(&app, &path)
+            .map_err(|error| EngineError::new("io", error.to_string()))?;
         engine.open_bytes(&document_name(&path), bytes, password)
     })
     .await
@@ -117,10 +116,7 @@ async fn search_stream(
 ) -> Result<(), EngineError> {
     let engine = state.engine.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        engine.search_stream(
-            &query,
-            Box::new(move |batch| channel.send(batch).is_ok()),
-        )
+        engine.search_stream(&query, Box::new(move |batch| channel.send(batch).is_ok()))
     })
     .await
     .map_err(|error| EngineError::new("engine", error.to_string()))?
@@ -328,7 +324,10 @@ pub fn run() {
                 let _ = window.set_min_size(Some(tauri::LogicalSize::new(420.0, 560.0)));
                 let _ = window.set_size(tauri::LogicalSize::new(1280.0, 860.0));
                 let _ = window.center();
-                let size = window.inner_size().map(|s| (s.width, s.height)).unwrap_or((0, 0));
+                let size = window
+                    .inner_size()
+                    .map(|s| (s.width, s.height))
+                    .unwrap_or((0, 0));
                 let scale = window.scale_factor().unwrap_or(1.0);
                 eprintln!("[ofdbox] window inner={size:?} scale={scale}");
             }
@@ -354,7 +353,7 @@ pub fn run() {
                     response.status(),
                     response.body().len()
                 );
-                let thumb = format!("http://ofdbox.localhost/thumb/0.png?w=184");
+                let thumb = "http://ofdbox.localhost/thumb/0.png?w=184".to_string();
                 let response = respond(&state.engine, &thumb);
                 eprintln!(
                     "[selftest] {} -> {} bytes={}",

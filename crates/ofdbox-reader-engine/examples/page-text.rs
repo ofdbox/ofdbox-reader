@@ -9,9 +9,13 @@ use ofdbox_reader_engine::EngineHandle;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or("usage: page-text <doc> <page> <out.txt>")?;
+    let path = args
+        .next()
+        .ok_or("usage: page-text <doc> <page> <out.txt>")?;
     let page_number: usize = args.next().unwrap_or_else(|| "1".to_owned()).parse()?;
-    let out = args.next().ok_or("usage: page-text <doc> <page> <out.txt>")?;
+    let out = args
+        .next()
+        .ok_or("usage: page-text <doc> <page> <out.txt>")?;
     let page = page_number.saturating_sub(1);
 
     let bytes = fs::read(&path)?;

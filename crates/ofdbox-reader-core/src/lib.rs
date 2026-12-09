@@ -284,6 +284,9 @@ impl FontMatchPolicy {
 }
 
 /// An opened document.
+/// Extracted page text together with the selected ranges per page.
+type SelectionResult = (String, Vec<(usize, Vec<Rect>)>);
+
 pub struct ReaderDocument {
     text: TextDocument,
     renderer: CpuRenderer,
@@ -297,6 +300,10 @@ pub struct ReaderDocument {
     /// document again (or with another query) does not need to re-parse it.
     text_layers: HashMap<usize, Arc<ofdbox_folio::ir::TextLayer>>,
     /// Glyph-to-Unicode maps built from embedded fonts, keyed by the font asset address.
+    ///
+    /// Filled by `repair_private_use`, which is not wired up yet: the mobile-web branch
+    /// added the machinery for repairing private-use text but nothing calls it.
+    #[allow(dead_code)]
     glyph_maps: HashMap<usize, Arc<HashMap<u32, char>>>,
 }
 
@@ -947,7 +954,11 @@ impl ReaderDocument {
     }
 
     /// Search one page only (streaming search scans page by page).
-    pub fn search_page(&mut self, page: usize, query: &str) -> Result<Vec<SearchHitInfo>, ReaderError> {
+    pub fn search_page(
+        &mut self,
+        page: usize,
+        query: &str,
+    ) -> Result<Vec<SearchHitInfo>, ReaderError> {
         let query = SearchQuery {
             text: query.to_owned(),
             case_sensitive: false,
@@ -1007,7 +1018,8 @@ impl ReaderDocument {
                 }
                 scanned = update.page;
             };
-            self.text.search_with_progress(&query, &mut visit, &mut progress)?;
+            self.text
+                .search_with_progress(&query, &mut visit, &mut progress)?;
         }
         if !stop.get() {
             let batch = std::mem::take(&mut *pending.borrow_mut());
@@ -1078,7 +1090,10 @@ impl ReaderDocument {
     }
 
     /// Text layer of a page, reusing the copy kept by a previous scan.
-    fn text_layer(&mut self, index: usize) -> Result<Arc<ofdbox_folio::ir::TextLayer>, ReaderError> {
+    fn text_layer(
+        &mut self,
+        index: usize,
+    ) -> Result<Arc<ofdbox_folio::ir::TextLayer>, ReaderError> {
         if let Some(layer) = self.text_layers.get(&index) {
             return Ok(Arc::clone(layer));
         }
@@ -1096,6 +1111,7 @@ impl ReaderDocument {
     /// A PDF font without a ToUnicode CMap leaves the extractor with glyph ids only, which end up
     /// in the private use area and copy as boxes. WPS and other readers recover the text by
     /// consulting the embedded font's `cmap`; this does the same, through the cluster mapping.
+    #[allow(dead_code)]
     fn repair_private_use(&mut self, layer: &mut ofdbox_folio::ir::TextLayer) {
         for item in &mut layer.items {
             if !item.run.text.chars().any(needs_repair) {
@@ -1131,11 +1147,11 @@ impl ReaderDocument {
                         continue;
                     };
                     for index in cluster.text_start..cluster.text_end {
-                        if let Some(slot) = chars.get_mut(index as usize) {
-                            if needs_repair(*slot) {
-                                *slot = *replacement;
-                                changed = true;
-                            }
+                        if let Some(slot) = chars.get_mut(index as usize)
+                            && needs_repair(*slot)
+                        {
+                            *slot = *replacement;
+                            changed = true;
                         }
                     }
                     break;
@@ -1365,8 +1381,9 @@ impl ReaderSession {
         fonts: Vec<(String, Arc<[u8]>)>,
         fallback: Option<Arc<[u8]>>,
     ) -> Result<usize, ReaderError> {
-        let mut document =
-            ReaderDocument::open_bytes_with_hints_and_fonts(bytes, password, hints, fonts, fallback)?;
+        let mut document = ReaderDocument::open_bytes_with_hints_and_fonts(
+            bytes, password, hints, fonts, fallback,
+        )?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
         document.set_compact_level(self.compact_level);
@@ -1606,7 +1623,7 @@ impl ReaderSession {
         &mut self,
         anchor: TextPosition,
         focus: TextPosition,
-    ) -> Result<(String, Vec<(usize, Vec<Rect>)>), ReaderError> {
+    ) -> Result<SelectionResult, ReaderError> {
         let document = self.document.as_mut().ok_or(ReaderError::NoDocument)?;
         let end = document.extend_position(focus)?;
         let text = document.selection_text_between(anchor, end)?;
@@ -1687,6 +1704,111 @@ impl ReaderSession {
     pub fn dpi(&self) -> f64 {
         self.dpi
     }
+}
+
+/// Number of glyphs in a run (diagnostics).
+#[allow(dead_code)]
+fn run_glyph_count(run: &ofdbox_folio::ir::GlyphRun) -> usize {
+    run.glyphs.len()
+}
+/// Rebuild a run's text from its glyph ids when the font maps every glyph.
+#[allow(dead_code)]
+fn rebuild_from_glyphs(
+    run: &ofdbox_folio::ir::GlyphRun,
+    map: &HashMap<u32, char>,
+) -> Option<ofdbox_folio::ir::GlyphRun> {
+    if run.glyphs.is_empty() {
+        return None;
+    }
+    let mut text = String::with_capacity(run.glyphs.len());
+    for glyph in &run.glyphs {
+        text.push(*map.get(&glyph.id)?);
+    }
+    let mut clusters = Vec::with_capacity(run.glyphs.len());
+    for index in 0..run.glyphs.len() as u32 {
+        clusters.push(ofdbox_folio::ir::Cluster {
+            text_start: index,
+            text_end: index + 1,
+            glyph_start: index,
+            glyph_end: index + 1,
+        });
+    }
+    Some(ofdbox_folio::ir::GlyphRun::new(
+        text,
+        run.glyphs.clone(),
+        clusters,
+    ))
+}
+
+/// Whether a character needs the glyph mapping (private use or the extractor's replacement).
+#[allow(dead_code)]
+fn needs_repair(c: char) -> bool {
+    is_private_use(c) || c == '\u{FFFD}'
+}
+
+/// Whether a character is in a private use area (a glyph id that was never mapped to Unicode).
+fn is_private_use(c: char) -> bool {
+    matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+}
+
+/// Glyph id to character, from the embedded font's Unicode `cmap`.
+fn reverse_cmap(font: &ofdbox_folio::ir::FontAsset) -> HashMap<u32, char> {
+    let mut map = HashMap::new();
+    let Ok(face) = ttf_parser::Face::parse(font.data(), font.face_index()) else {
+        return map;
+    };
+    let Some(cmap) = face.tables().cmap else {
+        return map;
+    };
+    for subtable in cmap.subtables {
+        if !subtable.is_unicode() {
+            continue;
+        }
+        let mut codepoints = Vec::new();
+        subtable.codepoints(|codepoint| codepoints.push(codepoint));
+        for codepoint in codepoints {
+            if codepoint < 0x20 {
+                continue;
+            }
+            if let Some(glyph) = subtable.glyph_index(codepoint)
+                && let Some(character) = char::from_u32(codepoint)
+            {
+                map.entry(glyph.0 as u32).or_insert(character);
+            }
+        }
+    }
+    map
+}
+/// Restrict a whole-document text range to one page, in that page's own coordinates.
+fn local_range(
+    layer: &ofdbox_folio::ir::TextLayer,
+    range: &ofdbox_folio::ir::TextRange,
+    page: usize,
+) -> Option<ofdbox_folio::ir::TextRange> {
+    let start = if range.start.page == page {
+        range.start
+    } else {
+        ofdbox_folio::ir::TextPosition {
+            page,
+            item: 0,
+            char_offset: 0,
+        }
+    };
+    let end = if range.end.page == page {
+        range.end
+    } else {
+        ofdbox_folio::ir::TextPosition {
+            page,
+            item: layer.items.len().saturating_sub(1) as u32,
+            char_offset: layer
+                .items
+                .last()
+                .map(|item| item.run.char_count() as u32)
+                .unwrap_or(0),
+        }
+    };
+    let local = ofdbox_folio::ir::TextRange { start, end };
+    Some(local.normalized())
 }
 
 #[cfg(test)]
@@ -2065,98 +2187,4 @@ mod tests {
         assert_eq!(reader.page_text(0).expect("text").trim(), "A");
         assert_eq!(reader.search("A").expect("search").len(), 1);
     }
-}
-
-/// Number of glyphs in a run (diagnostics).
-fn run_glyph_count(run: &ofdbox_folio::ir::GlyphRun) -> usize {
-    run.glyphs.len()
-}
-/// Rebuild a run's text from its glyph ids when the font maps every glyph.
-fn rebuild_from_glyphs(
-    run: &ofdbox_folio::ir::GlyphRun,
-    map: &HashMap<u32, char>,
-) -> Option<ofdbox_folio::ir::GlyphRun> {
-    if run.glyphs.is_empty() {
-        return None;
-    }
-    let mut text = String::with_capacity(run.glyphs.len());
-    for glyph in &run.glyphs {
-        text.push(*map.get(&glyph.id)?);
-    }
-    let mut clusters = Vec::with_capacity(run.glyphs.len());
-    for index in 0..run.glyphs.len() as u32 {
-        clusters.push(ofdbox_folio::ir::Cluster {
-            text_start: index,
-            text_end: index + 1,
-            glyph_start: index,
-            glyph_end: index + 1,
-        });
-    }
-    Some(ofdbox_folio::ir::GlyphRun::new(text, run.glyphs.clone(), clusters))
-}
-
-/// Whether a character needs the glyph mapping (private use or the extractor's replacement).
-fn needs_repair(c: char) -> bool {
-    is_private_use(c) || c == '\u{FFFD}'
-}
-
-/// Whether a character is in a private use area (a glyph id that was never mapped to Unicode).
-fn is_private_use(c: char) -> bool {
-    matches!(c as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
-}
-
-/// Glyph id to character, from the embedded font's Unicode `cmap`.
-fn reverse_cmap(font: &ofdbox_folio::ir::FontAsset) -> HashMap<u32, char> {
-    let mut map = HashMap::new();
-    let Ok(face) = ttf_parser::Face::parse(font.data(), font.face_index()) else {
-        return map;
-    };
-    let Some(cmap) = face.tables().cmap else {
-        return map;
-    };
-    for mut subtable in cmap.subtables {
-        if !subtable.is_unicode() {
-            continue;
-        }
-        let mut codepoints = Vec::new();
-        subtable.codepoints(|codepoint| codepoints.push(codepoint));
-        for codepoint in codepoints {
-            if codepoint < 0x20 {
-                continue;
-            }
-            if let Some(glyph) = subtable.glyph_index(codepoint) {
-                if let Some(character) = char::from_u32(codepoint) {
-                    map.entry(glyph.0 as u32).or_insert(character);
-                }
-            }
-        }
-    }
-    map
-}
-/// Restrict a whole-document text range to one page, in that page's own coordinates.
-fn local_range(
-    layer: &ofdbox_folio::ir::TextLayer,
-    range: &ofdbox_folio::ir::TextRange,
-    page: usize,
-) -> Option<ofdbox_folio::ir::TextRange> {
-    let start = if range.start.page == page {
-        range.start
-    } else {
-        ofdbox_folio::ir::TextPosition {
-            page,
-            item: 0,
-            char_offset: 0,
-        }
-    };
-    let end = if range.end.page == page {
-        range.end
-    } else {
-        ofdbox_folio::ir::TextPosition {
-            page,
-            item: layer.items.len().saturating_sub(1) as u32,
-            char_offset: layer.items.last().map(|item| item.run.char_count() as u32).unwrap_or(0),
-        }
-    };
-    let local = ofdbox_folio::ir::TextRange { start, end };
-    Some(local.normalized())
 }
