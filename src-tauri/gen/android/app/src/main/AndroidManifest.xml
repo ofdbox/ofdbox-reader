@@ -37,6 +37,9 @@
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/x-markdown" />
+                <!-- Android has no MIME type for OFD, so providers report the generic one.
+                     Without this the app is missing from "Open with" for every .ofd file. -->
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
             <intent-filter android:label="@string/main_activity_title">
                 <action android:name="android.intent.action.VIEW" />

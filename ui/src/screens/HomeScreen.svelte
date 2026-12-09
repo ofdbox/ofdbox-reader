@@ -165,47 +165,27 @@
     if (file) void openPickedFile(file);
   }
 
+  /** Opens a document another app handed over; the shell sets it after polling. */
+  $effect(() => {
+    const path = app.pendingOpen;
+    if (!path || busy) return;
+    app.pendingOpen = null;
+    step = '正在打开外部文件…';
+    busy = true;
+    void openPath(path)
+      .then(() => {
+        step = '';
+      })
+      .catch((error) => {
+        step = '';
+        showToast(error instanceof Error ? error.message : strings.loadFailed);
+      })
+      .finally(() => {
+        busy = false;
+      });
+  });
+
   // Tauri intercepts HTML5 drags (dragDropEnabled), so files arrive through its own event.
-  /**
-   * Documents handed over by another app ("Open with").
-   *
-   * The Android side stores the URI in the app's storage, so the shell checks on start and
-   * whenever it comes back to the foreground - the WebView may have been recreated while the
-   * other app was in front.
-   */
-  function watchExternalOpens(): () => void {
-    const noop = () => {};
-    if (!port.openPath) return noop;
-    const check = async () => {
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
-        const path = await invoke<string | null>('take_pending_open');
-        if (!path) return;
-        step = '正在打开外部文件…';
-        busy = true;
-        try {
-          await openPath(path);
-          step = '';
-        } catch (error) {
-          step = '';
-          showToast(error instanceof Error ? error.message : strings.loadFailed);
-        } finally {
-          busy = false;
-        }
-      } catch {
-        // Not a native shell, or the command is missing: nothing to do.
-      }
-    };
-    void check();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') void check();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }
-
-  onMount(watchExternalOpens);
-
   onMount(() => {
     // The desktop menu's 打开… switches to this screen and then asks for the picker.
     const onOpenRequest = () => pick();

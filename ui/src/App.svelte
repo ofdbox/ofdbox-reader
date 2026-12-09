@@ -50,7 +50,35 @@
         });
     }
 
-    return () => query.removeEventListener('change', onChange);
+    // Another app can hand over a document at any time ("Open with"), including while the
+    // reader is on screen, so the shell is polled instead of relying on a resume event.
+    let polling = false;
+    const poll = async () => {
+      if (!embedded || polling || document.visibilityState !== 'visible') return;
+      polling = true;
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const path = await invoke<string | null>('take_pending_open');
+        if (path) {
+          app.pendingOpen = path;
+          app.screen = 'home';
+        }
+      } catch {
+        // Not a native shell: nothing to poll.
+      } finally {
+        polling = false;
+      }
+    };
+    void poll();
+    const timer = setInterval(poll, 2000);
+    const onVisible = () => void poll();
+    document.addEventListener('visibilitychange', onVisible);
+
+    return () => {
+      query.removeEventListener('change', onChange);
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   });
 </script>
 

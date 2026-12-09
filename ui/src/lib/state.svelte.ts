@@ -70,7 +70,12 @@ export const app = $state({
   theme: loadTheme(),
   toast: '' as string,
   /** Desktop: hide the left rail for a distraction-free read. */
-  railHidden: false
+  railHidden: false,
+  /**
+   * Document handed over by another app ("Open with"), waiting for the home screen to open
+   * it. Set by the shell poll so it also works while the reader is on screen.
+   */
+  pendingOpen: null as string | null
 });
 
 /**
