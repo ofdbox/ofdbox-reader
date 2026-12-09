@@ -315,6 +315,20 @@ async fn open_document(
 ///
 /// The Android activity writes the URI into the app's own storage, so this keeps working when
 /// the WebView was recreated in between.
+/// Appends to the diagnostic file the Android side also writes, because logcat output from a
+/// release build is not reliably visible.
+fn diag(message: &str) {
+    use std::io::Write;
+    let path = "/sdcard/Android/data/com.ofdbox.reader/files/diag.log";
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{message}");
+    }
+}
+
 #[tauri::command]
 fn take_pending_open(app: tauri::AppHandle) -> Option<String> {
     const PENDING: &str = "pending-open.txt";
@@ -323,9 +337,16 @@ fn take_pending_open(app: tauri::AppHandle) -> Option<String> {
     let mut candidates = Vec::new();
     if let Ok(directory) = app.path().app_data_dir() {
         candidates.push(directory.join(PENDING));
+        // The activity writes into `filesDir`, which is `<data>/files` on Android.
+        candidates.push(directory.join("files").join(PENDING));
         if let Some(parent) = directory.parent() {
             candidates.push(parent.join(PENDING));
+            candidates.push(parent.join("files").join(PENDING));
         }
+    }
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        diag(&format!("rust: polling {candidates:?}"));
     }
     for file in &candidates {
         let Ok(text) = std::fs::read_to_string(file) else {
@@ -334,6 +355,7 @@ fn take_pending_open(app: tauri::AppHandle) -> Option<String> {
         let _ = std::fs::remove_file(&file);
         let uri = text.trim().to_owned();
         eprintln!("open: external request {uri}");
+        diag(&format!("rust: handing over {uri}"));
         return (!uri.is_empty()).then_some(uri);
     }
     None

@@ -102,7 +102,7 @@ Write-Host "building the APK for $Target"
 Push-Location $root
 try {
     & cargo-tauri android build --apk --target $Target @featureArgs @debugArgs `
-        --ci --ignore-version-mismatches
+        --ci
     if ($LASTEXITCODE -ne 0) { throw 'cargo tauri android build failed' }
 } finally {
     Pop-Location
