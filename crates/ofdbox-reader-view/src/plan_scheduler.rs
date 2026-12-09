@@ -106,6 +106,7 @@ impl PlanScheduler {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn request(
         &mut self,
         plan: Arc<RenderPlan>,
@@ -130,6 +131,7 @@ impl PlanScheduler {
     }
 
     #[cfg(any(feature = "wgpu27", feature = "wgpu30"))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn request_target(
         &mut self,
         plan: Arc<RenderPlan>,

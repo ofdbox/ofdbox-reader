@@ -38,7 +38,7 @@ pub const PAPER: [u8; 4] = [255, 255, 255, 255];
 pub fn compose_frame(plan: &FramePlan, cache: &mut TileCache) -> FrameImage {
     let (width, height) = plan.viewport_px;
     let mut data = vec![0u8; (width as usize) * (height as usize) * 4];
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         pixel.copy_from_slice(&PAPER);
     }
 

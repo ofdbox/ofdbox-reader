@@ -164,20 +164,27 @@ fn count_alloc(size: usize) {
     CLASS_BYTES[class].fetch_add(size, Ordering::Relaxed);
 }
 
+/// Subtracts from a counter without going below zero.
+///
+/// A compare-exchange loop keeps the workspace MSRV: `Atomic::fetch_update` was renamed
+/// to `try_update`, which is newer than the supported compiler.
+fn subtract(counter: &AtomicUsize, amount: usize) {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let next = current.saturating_sub(amount);
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
 fn count_free(size: usize) {
-    let _ = LIVE_COUNT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_sub(1))
-    });
-    let _ = LIVE_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_sub(size))
-    });
+    subtract(&LIVE_COUNT, 1);
+    subtract(&LIVE_BYTES, size);
     let class = class_of(size);
-    let _ = CLASS_COUNT[class].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_sub(1))
-    });
-    let _ = CLASS_BYTES[class].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_sub(size))
-    });
+    subtract(&CLASS_COUNT[class], 1);
+    subtract(&CLASS_BYTES[class], size);
 }
 
 fn record(ptr: *mut u8, size: usize) {

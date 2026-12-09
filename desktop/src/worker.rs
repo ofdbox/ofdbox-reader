@@ -1101,7 +1101,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
 
-        let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded();
+        let (sender, mut receiver) = iced::futures::channel::mpsc::channel(64);
         let focus: ThumbnailFocus = Arc::new(Mutex::new(HashSet::new()));
         let worker = spawn(sender, Arc::clone(&focus));
         worker

@@ -1001,7 +1001,7 @@ impl PagePipeline {
     #[allow(clippy::too_many_arguments)]
     fn render_tile_gpu(
         &mut self,
-        device: &wgpu::Device,
+        _device: &wgpu::Device,
         _queue: &wgpu::Queue,
         scene: &Arc<Scene>,
         key: TileKey,

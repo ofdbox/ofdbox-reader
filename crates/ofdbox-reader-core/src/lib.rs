@@ -531,8 +531,10 @@ impl ReaderDocument {
             provider.set_fallback(fallback);
         }
         let text = if hints.format == Some(SourceFormat::Markdown) {
-            let mut markdown = ofdbox_folio::markdown::MarkdownOptions::default();
-            markdown.base_dir = hints.base_dir;
+            let markdown = ofdbox_folio::markdown::MarkdownOptions {
+                base_dir: hints.base_dir,
+                ..Default::default()
+            };
             // The layout pass resolves fonts through the same shared provider so later font
             // injection and the rendered glyphs stay in sync.
             let mut layout_provider = provider.clone();

@@ -4,6 +4,7 @@
 //! (`DisplayState`, plain `Send` data) and gets layout/tile placements from its frame plan.
 //! Tiles are rendered by folio's wgpu backend into textures shared with iced (`page_view`).
 
+#[cfg(feature = "alloc-trace")]
 mod alloc_trace;
 mod config;
 mod page_view;
