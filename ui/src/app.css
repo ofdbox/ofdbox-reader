@@ -153,6 +153,8 @@ body {
 
   .app-shell:not([data-embedded='true']) {
     max-width: none;
+    /* The phone-preview frame caps the height; the desktop window must fill it. */
+    max-height: none;
     height: 100%;
     border: 0;
     border-radius: 0;
