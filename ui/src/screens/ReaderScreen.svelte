@@ -362,18 +362,29 @@
     return bitmaps.get(keyId(key));
   }
 
-  /** Fetches the page thumbnail once, for the layer under the tiles. */
-  function ensureThumbnail(page: number): void {
-    const id = thumbId(page);
+  /**
+   * Fetches the page placeholder at roughly the resolution it is displayed at.
+   *
+   * Requesting it at the page's *device* width means the stretched placeholder is as sharp as
+   * the previous zoom was, so releasing a zoom does not visibly soften the page. The cache is
+   * keyed by width, so a new zoom fetches a new one and the old one is dropped.
+   */
+  function ensureThumbnail(page: number, widthPx: number): void {
+    const id = `${thumbId(page)}/${widthPx}`;
     if (thumbnails.has(id) || thumbRequests.has(id)) return;
     thumbRequests.add(id);
     void port
-      // Wide enough that a zoomed view stretches a sharp picture, not a blurry one.
-      .thumbnail({ page, widthPx: 1600 })
+      .thumbnail({ page, widthPx })
       .then((bitmap) => {
-        if (thumbId(page) !== id) {
+        if (thumbId(page) !== id.split('/').slice(0, 2).join('/')) {
           bitmap.close();
           return;
+        }
+        for (const [existing, previous] of thumbnails) {
+          if (existing !== id && existing.startsWith(`${thumbId(page)}/`)) {
+            previous.close();
+            thumbnails.delete(existing);
+          }
         }
         thumbnails.set(id, bitmap);
         thumbVersion += 1;
@@ -384,11 +395,20 @@
       .finally(() => thumbRequests.delete(id));
   }
 
+  /** Newest placeholder of a page, whatever resolution it was fetched at. */
+  function placeholderFor(page: number): ImageBitmap | undefined {
+    const prefix = `${thumbId(page)}/`;
+    for (const [id, bitmap] of thumbnails) {
+      if (id.startsWith(prefix)) return bitmap;
+    }
+    return undefined;
+  }
+
   /** Svelte action: paints the placeholder of one page into its canvas. */
   function thumbCanvas(canvas: HTMLCanvasElement, input: { page: number; version: number }) {
     const draw = (value: { page: number; version: number }) => {
       void value.version;
-      const bitmap = thumbnails.get(thumbId(value.page));
+      const bitmap = placeholderFor(value.page);
       if (!bitmap) return;
       if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
       if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
@@ -428,7 +448,7 @@
       }
       if (slots.length === 0) continue;
       pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
-      ensureThumbnail(page.page);
+      ensureThumbnail(page.page, Math.min(3000, Math.round(page.w * dpr)));
       for (const slot of slots) requestTile(slot.key);
     }
     mounted = pages;
