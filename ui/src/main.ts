@@ -2,6 +2,7 @@ import './app.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
 import { createPort } from './lib/engine-select';
+import { hideBootOverlay } from './lib/boot';
 
 const target = document.getElementById('app');
 if (!target) throw new Error('#app is missing');
@@ -11,3 +12,6 @@ if (!target) throw new Error('#app is missing');
 const port = await createPort();
 
 export default mount(App, { target, props: { port } });
+
+// The app has rendered; the boot overlay from index.html is no longer needed.
+hideBootOverlay();

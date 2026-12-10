@@ -14,8 +14,49 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
     <title>OFDBox Reader</title>
+    <style>
+      /* Painted before any script runs, because the engine is a few megabytes. */
+      #boot {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: grid;
+        place-items: center;
+        background: #0b1220;
+        color: #e6ebf5;
+        font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        transition: opacity 200ms ease;
+      }
+      #boot.boot-done { opacity: 0; }
+      #boot .boot-inner { width: min(74vw, 320px); text-align: center; }
+      #boot .boot-title { font-size: 17px; font-weight: 600; letter-spacing: 0.02em; }
+      #boot .boot-hint { margin-top: 10px; font-size: 12px; opacity: 0.62; }
+      #boot .boot-track {
+        margin-top: 14px;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      #boot .boot-fill {
+        height: 100%;
+        width: 0%;
+        border-radius: inherit;
+        background: #4c7dff;
+        transition: width 140ms ease;
+      }
+      #boot .boot-pct { margin-top: 8px; font-size: 11px; opacity: 0.5; }
+    </style>
   </head>
   <body>
+    <div id="boot">
+      <div class="boot-inner">
+        <div class="boot-title">OFDBox Reader</div>
+        <div class="boot-hint" id="boot-hint">正在加载引擎…</div>
+        <div class="boot-track"><div class="boot-fill" id="boot-fill"></div></div>
+        <div class="boot-pct" id="boot-pct"></div>
+      </div>
+    </div>
     <div id="app"></div>
     <script type="module" src="/src/main.ts"></script>
     <script>
