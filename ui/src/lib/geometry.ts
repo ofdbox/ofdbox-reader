@@ -30,7 +30,7 @@ export function actualSize(pageMm: PageSize): PageSize {
 export function fitWidthZoom(viewportWidth: number, pages: PageSize[]): number {
   const widest = pages.reduce((max, page) => Math.max(max, page[0]), 0);
   if (!(widest > 0) || !(viewportWidth > 0)) return 1;
-  const available = viewportWidth - CONTENT_PAD_X * 2 - FIT_SLACK;
+  const available = viewportWidth - contentPadX(viewportWidth) * 2 - FIT_SLACK;
   return clampZoom(available / (widest * PX_PER_MM));
 }
 
@@ -73,8 +73,21 @@ export function tileSize(device: PageSize, col: number, row: number): PageSize {
 /** Gap between stacked pages in continuous mode (matches `PAGE_GAP_PX` in Rust). */
 export const PAGE_GAP_CSS = 16;
 
-/** Horizontal margin around the document column (matches `CONTENT_PAD_X_PX`). */
+/**
+ * Horizontal margin around the document column.
+ *
+ * A phone is only about 400 CSS pixels wide, so a fixed 32 px each side took a sixth of the
+ * page width; narrow viewports keep a small margin and wider ones keep the roomy one.
+ */
 export const CONTENT_PAD_X = 32;
+
+/** Horizontal margin for this viewport width. */
+export function contentPadX(viewportWidth: number): number {
+  if (!(viewportWidth > 0)) return CONTENT_PAD_X;
+  if (viewportWidth < 480) return 6;
+  if (viewportWidth < 720) return 12;
+  return CONTENT_PAD_X;
+}
 
 /** Vertical margin above the first and below the last page (`CONTENT_PAD_Y_PX`). */
 export const CONTENT_PAD_Y = 16;
@@ -126,9 +139,10 @@ export function pageLayouts(
     top += h + PAGE_GAP_CSS;
   }
 
-  const totalWidth = Math.max(viewportWidth, widest + CONTENT_PAD_X * 2);
+  const padX = contentPadX(viewportWidth);
+  const totalWidth = Math.max(viewportWidth, widest + padX * 2);
   for (const page of pages) {
-    page.x = CONTENT_PAD_X + Math.max(0, (totalWidth - CONTENT_PAD_X * 2 - page.w) / 2);
+    page.x = padX + Math.max(0, (totalWidth - padX * 2 - page.w) / 2);
   }
 
   const totalHeight = pages.length
@@ -151,7 +165,7 @@ export function fitSpreadZoom(viewportWidth: number, pages: PageSize[]): number 
   const widest = pages.reduce((max, page) => Math.max(max, page[0]), 0);
   if (!(widest > 0) || !(viewportWidth > 0)) return 1;
   const pairWidthMm = widest * 2 + PAGE_GAP_CSS / PX_PER_MM;
-  const available = viewportWidth - CONTENT_PAD_X * 2 - FIT_SLACK;
+  const available = viewportWidth - contentPadX(viewportWidth) * 2 - FIT_SLACK;
   return clampZoom(available / (pairWidthMm * PX_PER_MM));
 }
 
@@ -189,7 +203,8 @@ export function spreadLayouts(
     widestPair = Math.max(widestPair, right ? left.w + PAGE_GAP_CSS + right.w : left.w);
   }
 
-  const totalWidth = Math.max(viewportWidth, widestPair + CONTENT_PAD_X * 2);
+  const padX = contentPadX(viewportWidth);
+  const totalWidth = Math.max(viewportWidth, widestPair + padX * 2);
   let top = CONTENT_PAD_Y;
 
   for (let index = 0; index < sizes.length; index += 2) {
@@ -197,7 +212,7 @@ export function spreadLayouts(
     const right = sizes[index + 1];
     const pairWidth = right ? left.w + PAGE_GAP_CSS + right.w : left.w;
     const pairLeft =
-      CONTENT_PAD_X + Math.max(0, (totalWidth - CONTENT_PAD_X * 2 - pairWidth) / 2);
+      padX + Math.max(0, (totalWidth - padX * 2 - pairWidth) / 2);
     const pairHeight = Math.max(left.h, right?.h ?? 0);
 
     pages.push({ page: index, device: left.device, dpi, w: left.w, h: left.h, x: pairLeft, y: top });
