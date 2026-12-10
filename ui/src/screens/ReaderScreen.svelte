@@ -368,7 +368,8 @@
     if (thumbnails.has(id) || thumbRequests.has(id)) return;
     thumbRequests.add(id);
     void port
-      .thumbnail({ page, widthPx: 640 })
+      // Wide enough that a zoomed view stretches a sharp picture, not a blurry one.
+      .thumbnail({ page, widthPx: 1600 })
       .then((bitmap) => {
         if (thumbId(page) !== id) {
           bitmap.close();
