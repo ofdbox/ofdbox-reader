@@ -17,9 +17,15 @@ const FACES: { name: string; file: string }[] = [
 
 let loading: Promise<void> | null = null;
 
-/** Whether opening this file can need local faces. */
+/**
+ * Whether opening this file can need local faces.
+ *
+ * Every supported format can reference a CJK font it does not embed - OFD packages often
+ * expect the reader to provide 宋体/黑体/楷体, and PDFs may omit one - so all of them ask for
+ * the bundled faces. The fetch happens once per page load and is cached by the browser.
+ */
 export function needsCjkFonts(fileName: string): boolean {
-  return /\.(docx|md|markdown)$/i.test(fileName);
+  return /\.(ofd|pdf|docx|md|markdown)$/i.test(fileName);
 }
 
 /** Load and register the bundled faces once per page/worker. */
