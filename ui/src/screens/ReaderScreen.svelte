@@ -191,6 +191,12 @@
   /** Bumped by every jump so a slow prefetch cannot scroll to a stale page. */
   let jumpToken = 0;
   const canvases = new Map<string, HTMLCanvasElement>();
+  /** Low-resolution page images drawn under the tiles so a zoom shows the page at once. */
+  const thumbnails = new Map<string, ImageBitmap>();
+  const thumbRequests = new Set<string>();
+  /** Re-renders the thumbnail layers when one arrives (ImageBitmaps are not reactive). */
+  let thumbVersion = $state(0);
+  const thumbId = (page: number): string => `${docSeq}/${page}`;
 
   const keyId = (key: TileKey): string =>
     `${docSeq}/${key.page}/${key.dpi}/${key.col}/${key.row}`;
@@ -200,6 +206,9 @@
     docSeq += 1;
     for (const bitmap of bitmaps.values()) bitmap.close();
     bitmaps.clear();
+    for (const bitmap of thumbnails.values()) bitmap.close();
+    thumbnails.clear();
+    thumbRequests.clear();
     inflight.clear();
     inflightPromises.clear();
     // Canvases are reused across documents when the tile key is identical (same page and DPI),
@@ -342,16 +351,53 @@
     };
   }
 
-  /** Exact bitmap, or the same page/tile from another DPI bucket (shown scaled). */
+  /**
+   * Exact bitmap for this tile, or undefined while it renders.
+   *
+   * A bitmap from another DPI bucket must not be substituted: the tile grid changes with the
+   * DPI, so the same column and row cover a different rectangle and the canvas would show a
+   * distorted piece of the page. The thumbnail layer below covers the wait instead.
+   */
   function findBitmap(key: TileKey): ImageBitmap | undefined {
-    const exact = bitmaps.get(keyId(key));
-    if (exact) return exact;
-    const prefix = `${key.page}/`;
-    const suffix = `/${key.col}/${key.row}`;
-    for (const [id, bitmap] of bitmaps) {
-      if (id.startsWith(prefix) && id.endsWith(suffix)) return bitmap;
-    }
-    return undefined;
+    return bitmaps.get(keyId(key));
+  }
+
+  /** Fetches the page thumbnail once, for the layer under the tiles. */
+  function ensureThumbnail(page: number): void {
+    const id = thumbId(page);
+    if (thumbnails.has(id) || thumbRequests.has(id)) return;
+    thumbRequests.add(id);
+    void port
+      .thumbnail({ page, widthPx: 640 })
+      .then((bitmap) => {
+        if (thumbId(page) !== id) {
+          bitmap.close();
+          return;
+        }
+        thumbnails.set(id, bitmap);
+        thumbVersion += 1;
+      })
+      .catch(() => {
+        /* the tiles still render; only the placeholder is missing */
+      })
+      .finally(() => thumbRequests.delete(id));
+  }
+
+  /** Svelte action: paints the placeholder of one page into its canvas. */
+  function thumbCanvas(canvas: HTMLCanvasElement, input: { page: number; version: number }) {
+    const draw = (value: { page: number; version: number }) => {
+      void value.version;
+      const bitmap = thumbnails.get(thumbId(value.page));
+      if (!bitmap) return;
+      if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+      if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0);
+    };
+    draw(input);
+    return { update: draw };
   }
 
   // ------------------------------------------------------------------- layout
@@ -381,6 +427,7 @@
       }
       if (slots.length === 0) continue;
       pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
+      ensureThumbnail(page.page);
       for (const slot of slots) requestTile(slot.key);
     }
     mounted = pages;
@@ -958,6 +1005,12 @@
           class="page"
           style="left:{page.x}px;top:{page.y}px;width:{page.w}px;height:{page.h}px"
         >
+          <!-- Placeholder of the whole page: a zoom shows a blurred page immediately and the
+               sharp tiles replace it, instead of flashing blank. -->
+          <canvas
+            use:thumbCanvas={{ page: page.page, version: thumbVersion }}
+            class="thumb"
+          ></canvas>
           {#each page.slots as slot (keyId(slot.key))}
             <canvas
               use:tileCanvas={slot}
@@ -1816,6 +1869,14 @@
     background: #fff;
     border-radius: var(--r-page);
     box-shadow: var(--shadow-page);
+  }
+
+  .thumb {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
   }
 
   .tile {

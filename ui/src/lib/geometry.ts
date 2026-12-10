@@ -41,9 +41,16 @@ export function dpiForZoom(zoom: number, dpr: number): number {
   return 96 * z * d;
 }
 
-/** Quantized DPI, the DPI component of a tile key. */
+/**
+ * Quantized DPI, the DPI component of a tile key.
+ *
+ * Quantizing to 24 DPI steps means a small zoom keeps the tiles it already has, instead of
+ * re-rendering the whole page for a one-pixel change. The layout uses this same value for the
+ * page size, so the grid and the key stay consistent.
+ */
 export function dpiBucket(dpi: number): number {
-  return Math.min(8192, Math.max(1, Math.round(dpi)));
+  const stepped = Math.round(dpi / 24) * 24;
+  return Math.min(8192, Math.max(24, stepped));
 }
 
 /** Page size in device pixels (ceil, matching the Rust helper). */
