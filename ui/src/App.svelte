@@ -50,6 +50,20 @@
         });
     }
 
+    // The Android activity asks the page whether it wants the back gesture: a sheet closes
+    // first, then the reader returns home, and only the home screen lets the app exit.
+    (window as unknown as { __ofdboxBack?: () => boolean }).__ofdboxBack = () => {
+      if (app.sheet) {
+        app.sheet = null;
+        return true;
+      }
+      if (app.screen === 'reader') {
+        app.screen = 'home';
+        return true;
+      }
+      return false;
+    };
+
     // Another app can hand over a document at any time ("Open with"), including while the
     // reader is on screen, so the shell is polled instead of relying on a resume event.
     let polling = false;

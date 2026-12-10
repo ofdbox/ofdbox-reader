@@ -1,6 +1,8 @@
 package com.ofdbox.reader
 
 import android.content.Intent
+import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import android.os.Bundle
 
 class MainActivity : TauriActivity() {
@@ -16,5 +18,30 @@ class MainActivity : TauriActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     ExternalOpen.capture(this, intent)
+  }
+  private var webView: WebView? = null
+
+  /**
+   * Tauri disables its own back handling, so the reader screen would exit the app instead of
+   * going home. Ask the page first: it answers `true` when it consumed the gesture.
+   */
+  override fun onWebViewCreate(webView: WebView) {
+    super.onWebViewCreate(webView)
+    this.webView = webView
+    onBackPressedDispatcher.addCallback(
+      this,
+      object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+          val view = webView
+          if (view == null) {
+            finish()
+            return
+          }
+          view.evaluateJavascript("window.__ofdboxBack ? window.__ofdboxBack() : false") { result ->
+            if (result != "true") finish()
+          }
+        }
+      }
+    )
   }
 }
