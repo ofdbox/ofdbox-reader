@@ -171,6 +171,10 @@ impl ViewCore {
     }
 
     fn finish_open(&mut self, count: usize) -> Result<usize, ViewError> {
+        // These caches are keyed by page index, so a new document must not inherit them:
+        // it would render the previous document's pages.
+        self.compacted.clear();
+        self.plans.clear();
         self.session.set_compact_level(self.compact_level);
         let page_sizes = self.session.page_sizes()?;
         self.display.reset_for_document(page_sizes);
@@ -502,6 +506,7 @@ impl ViewCore {
     pub fn set_generation(&mut self, generation: u64) {
         self.display.set_generation(generation);
         self.compacted.clear();
+        self.plans.clear();
     }
 
     /// Current render DPI (exact value).

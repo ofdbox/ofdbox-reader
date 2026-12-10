@@ -130,6 +130,11 @@ pub trait Rasterizer {
         self.rasterize_scene(scene, &view)
     }
 
+    /// Drop the caches this backend keeps for decoded images and glyphs.
+    ///
+    /// They are keyed by document-local identities, so a new document must not reuse them.
+    fn reset(&mut self) {}
+
     /// Backend kind.
     fn backend(&self) -> BackendKind;
 }
@@ -137,6 +142,8 @@ pub trait Rasterizer {
 /// vello_cpu backend.
 pub struct CpuRasterizer {
     renderer: CpuRenderer,
+    /// Shared budget the renderer was built with, so a reset keeps the same accounting.
+    budget: Option<CacheBudget>,
     /// Diagnostics from the last render (e.g. image decode failures), shown by the UI.
     last_diagnostics: usize,
 }
@@ -152,6 +159,7 @@ impl CpuRasterizer {
     pub fn new() -> Self {
         Self {
             renderer: CpuRenderer::new(RenderOptions::default()),
+            budget: None,
             last_diagnostics: 0,
         }
     }
@@ -160,9 +168,21 @@ impl CpuRasterizer {
     /// renderers.
     pub fn with_shared_budget(budget: CacheBudget) -> Self {
         Self {
-            renderer: CpuRenderer::with_shared_budget(RenderOptions::default(), budget),
+            renderer: CpuRenderer::with_shared_budget(RenderOptions::default(), budget.clone()),
+            budget: Some(budget),
             last_diagnostics: 0,
         }
+    }
+
+    /// Drop the decoded-image and glyph caches kept by the renderer.
+    pub fn reset(&mut self) {
+        self.renderer = match &self.budget {
+            Some(budget) => {
+                CpuRenderer::with_shared_budget(RenderOptions::default(), budget.clone())
+            }
+            None => CpuRenderer::new(RenderOptions::default()),
+        };
+        self.last_diagnostics = 0;
     }
 
     /// Diagnostics count of the last render.
@@ -306,6 +326,10 @@ impl Rasterizer for CpuRasterizer {
             height: u32::from(target.height()),
             data: target.into_data(),
         })
+    }
+
+    fn reset(&mut self) {
+        CpuRasterizer::reset(self);
     }
 
     fn backend(&self) -> BackendKind {

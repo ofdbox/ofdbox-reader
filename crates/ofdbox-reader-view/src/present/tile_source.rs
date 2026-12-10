@@ -92,6 +92,15 @@ impl TileSource {
         })
     }
 
+    /// Drop everything derived from the current document: tiles, resident pages and the
+    /// decoded-image/glyph caches the raster backend keeps.
+    fn reset_caches(&mut self) {
+        self.cache.clear();
+        self.recent_pages.clear();
+        self.rasterizer.reset();
+        self.cpu_thumbnail = CpuRasterizer::new();
+    }
+
     /// Record a page as used; releases parsed pages when residency exceeds the limit.
     fn touch_page(&mut self, page: u32) {
         if self.recent_pages.contains(&page) {
@@ -122,8 +131,7 @@ impl TileSource {
     /// Open a document.
     pub fn open_bytes(&mut self, bytes: Vec<u8>) -> Result<usize, TileSourceError> {
         let count = self.core.open_bytes(bytes)?;
-        self.cache.clear();
-        self.recent_pages.clear();
+        self.reset_caches();
         Ok(count)
     }
 
@@ -134,8 +142,7 @@ impl TileSource {
         hints: ofdbox_reader_core::OpenHints,
     ) -> Result<usize, TileSourceError> {
         let count = self.core.open_bytes_with_hints(bytes, None, hints)?;
-        self.cache.clear();
-        self.recent_pages.clear();
+        self.reset_caches();
         Ok(count)
     }
 
@@ -147,8 +154,7 @@ impl TileSource {
         fallback: Option<Arc<[u8]>>,
     ) -> Result<usize, TileSourceError> {
         let count = self.core.open_bytes_with_fonts(bytes, fonts, fallback)?;
-        self.cache.clear();
-        self.recent_pages.clear();
+        self.reset_caches();
         Ok(count)
     }
 
@@ -168,8 +174,7 @@ impl TileSource {
         let count = self
             .core
             .open_bytes_with_hints_and_fonts(bytes, password, hints, fonts, fallback)?;
-        self.cache.clear();
-        self.recent_pages.clear();
+        self.reset_caches();
         Ok(count)
     }
 
@@ -186,8 +191,7 @@ impl TileSource {
     /// Invalidate content (font injection etc.).
     pub fn invalidate(&mut self) {
         self.core.invalidate();
-        self.cache.clear();
-        self.recent_pages.clear();
+        self.reset_caches();
     }
 
     /// Set the content generation; the desktop uses it to give each document its own tile URL space.

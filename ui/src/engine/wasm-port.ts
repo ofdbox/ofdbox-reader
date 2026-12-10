@@ -130,12 +130,14 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
   const glue = (await import('./pkg/ofdbox_reader_wasm.js')) as Glue;
   await glue.default(options.moduleOrPath ? { module_or_path: options.moduleOrPath } : undefined);
 
-  // `?backend=hayro` switches the PDF reader; the browser has no environment for
-  // OFDBOX_PDF_BACKEND, and the export only exists in a feature-enabled build.
+  // The export only exists in a build with the `hayro-syntax` feature; prefer that reader
+  // when it is compiled in, since it scores better on the compatibility corpus. `?backend=`
+  // still overrides it.
   const requested = typeof location === 'undefined'
     ? null
     : new URLSearchParams(location.search).get('backend');
   if (requested) glue.setPdfBackend?.(requested);
+  else if (glue.setPdfBackend) glue.setPdfBackend('hayro');
 
   const engine = new glue.Engine(options.budgetMb ?? 32);
   let generation = engine.generation();

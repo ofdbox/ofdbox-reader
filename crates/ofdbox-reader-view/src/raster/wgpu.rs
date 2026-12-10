@@ -53,6 +53,8 @@ pub struct WgpuRasterizer {
     backend: WgpuBackend,
     /// Falls back automatically for unsupported elements (images/blend modes).
     cpu_fallback: CpuRasterizer,
+    /// Budget the backends were built with, reused when the caches are dropped.
+    budget: CacheBudget,
 }
 
 impl WgpuRasterizer {
@@ -93,7 +95,8 @@ impl WgpuRasterizer {
         Ok(Self {
             context,
             backend,
-            cpu_fallback: CpuRasterizer::with_shared_budget(budget),
+            cpu_fallback: CpuRasterizer::with_shared_budget(budget.clone()),
+            budget,
         })
     }
 
@@ -103,7 +106,18 @@ impl WgpuRasterizer {
             context,
             backend,
             cpu_fallback: CpuRasterizer::new(),
+            budget: CacheBudget::new(1 << 30),
         })
+    }
+
+    /// Drop the decoded-image and glyph caches while keeping the shared device.
+    pub fn reset(&mut self) -> Result<(), RasterError> {
+        self.backend = WgpuBackend::from_shared_with_budget(
+            Arc::clone(&self.context),
+            self.budget.clone(),
+        )?;
+        self.cpu_fallback = CpuRasterizer::with_shared_budget(self.budget.clone());
+        Ok(())
     }
 
     /// Underlying wgpu context (for a native presenter to share the device).
@@ -113,6 +127,11 @@ impl WgpuRasterizer {
 }
 
 impl Rasterizer for WgpuRasterizer {
+    fn reset(&mut self) {
+        // A failing rebuild only costs cache warmth; the old backend stays usable.
+        let _ = WgpuRasterizer::reset(self);
+    }
+
     fn rasterize(&mut self, page: &Page, view: &TileView) -> Result<TileImage, RasterError> {
         if !scene_supported_with(&page.content, &self.backend.capabilities()) {
             // Draws the backend cannot handle yet (radial gradients, non-solid text/stroke)

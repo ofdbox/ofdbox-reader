@@ -364,7 +364,7 @@
   bind:this={picker}
   class="picker"
   type="file"
-  accept=".ofd,.pdf,.docx,.md,.markdown,application/octet-stream"
+  accept=".ofd,.pdf,.docx,.md,.markdown"
   onchange={onPicked}
 />
 
