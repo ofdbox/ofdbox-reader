@@ -19,17 +19,25 @@ export function isTauri(): boolean {
 export function requestedEngine(): EngineKind {
   if (typeof location !== 'undefined') {
     const value = new URLSearchParams(location.search).get('engine');
-    if (value === 'wasm' || value === 'native') return value;
+    if (value === 'wasm' || value === 'native' || value === 'mock') return value;
   }
-  return isTauri() ? 'native' : 'mock';
+  // A deployed web build should open real documents, so the browser gets the wasm engine
+  // unless it was asked for something else. The mock stays reachable with `?engine=mock`.
+  return isTauri() ? 'native' : 'wasm';
 }
 
 /** Create the port for this page; awaited before the app mounts. */
 export async function createPort(): Promise<ReaderPort> {
   switch (requestedEngine()) {
     case 'wasm': {
-      const { createWasmPort } = await import('../engine/wasm-port');
-      return createWasmPort();
+      try {
+        const { createWasmPort } = await import('../engine/wasm-port');
+        return await createWasmPort();
+      } catch (error) {
+        // The wasm bundle is built separately; without it the UI still has to render.
+        console.warn('wasm engine unavailable, falling back to the mock engine', error);
+        return new MockPort();
+      }
     }
     case 'native': {
       const { createNativePort } = await import('../engine/native-port');
