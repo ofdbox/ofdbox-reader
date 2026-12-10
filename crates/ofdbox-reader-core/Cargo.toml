@@ -9,11 +9,14 @@ homepage.workspace = true
 description = "OFDBox Reader 的文档会话与渲染调度"
 
 [features]
+default = ["lopdf-pdf"]
+# The lopdf based PDF reader; turn default features off for a hayro-only build.
+lopdf-pdf = ["ofdbox-folio/lopdf-pdf"]
 hayro-syntax = ["ofdbox-folio/hayro-syntax"]
 
 [dependencies]
 base64.workspace = true
-ofdbox-folio.workspace = true
+ofdbox-folio = { workspace = true, default-features = false, features = ["ofd", "pdf", "docx", "markdown", "layout", "cpu"] }
 png.workspace = true
 thiserror.workspace = true
 ttf-parser = "0.25"
