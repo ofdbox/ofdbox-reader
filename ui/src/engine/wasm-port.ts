@@ -136,7 +136,13 @@ async function fetchEngineWithProgress(): Promise<Response | null> {
     const url = new URL('./pkg/ofdbox_reader_wasm_bg.wasm', import.meta.url);
     const response = await fetch(url);
     if (!response.ok || !response.body) return null;
-    const total = Number(response.headers.get('content-length')) || 0;
+    // A gzipped response reports the compressed length in `content-length` while the body
+    // yields the decompressed bytes, so a percentage from these two numbers would lie. Fall
+    // back to an indeterminate bar in that case.
+    const encoding = response.headers.get('content-encoding') ?? 'identity';
+    const total = encoding === 'identity'
+      ? Number(response.headers.get('content-length')) || 0
+      : 0;
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let loaded = 0;
