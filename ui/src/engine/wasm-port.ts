@@ -63,6 +63,7 @@ interface WasmEngine {
   generation(): number;
   tile(page: number, dpi: number, col: number, row: number, generation: number): BitmapPayload | undefined;
   tilePng(page: number, dpi: number, col: number, row: number, generation: number): Uint8Array | undefined;
+  applyFonts(faces: { name: string; bytes: Uint8Array }[]): number;
   thumbnail(page: number, maxDimension: number): BitmapPayload;
   renderPage(page: number, dpi: number): BitmapPayload;
   outline(): RawOutline[];
@@ -252,6 +253,18 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
       engine.setFonts(
         fonts.map((font) => ({ name: font.name, bytes: new Uint8Array(font.bytes) }))
       );
+    },
+
+    /** Registers faces on the open document and returns the new generation. */
+    applyFonts(fonts: FontFaceInput[]): number {
+      generation = engine.applyFonts(
+        fonts.map((font) => ({ name: font.name, bytes: new Uint8Array(font.bytes) }))
+      );
+      return generation;
+    },
+
+    async refreshGeneration() {
+      generation = engine.generation();
     },
 
     /** The wasm build only has the CPU rasterizer; compaction applies immediately. */

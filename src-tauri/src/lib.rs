@@ -35,6 +35,12 @@ const FONTS: &[(&str, &[u8])] = &[
         "ofdbox-song-gb2312.ttf",
         include_bytes!("../../ui/public/fonts/ofdbox-song-gb2312.ttf"),
     ),
+    (
+        // Courier New is what forms and invoices use for Latin runs, and its 0.6 em advance is
+        // what the documents' DeltaX is built on; the CJK faces are proportional and overflow.
+        "ofdbox-mono\nCourier New\nCourier\nConsolas\nMenlo\nMonaco\nmonospace",
+        include_bytes!("../../ui/public/fonts/ofdbox-mono.ttf"),
+    ),
 ];
 
 /// Shared engine handle: one document per window.

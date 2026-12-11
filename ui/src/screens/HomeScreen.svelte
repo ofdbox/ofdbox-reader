@@ -7,7 +7,7 @@
   import { app, addRecent, clearRecents, loadBookmarks, reader, recents, removeRecent, showToast } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
   import { displayNameOf, formatOpenedAt, sourceLabelOf } from '../lib/format';
-  import { ensureCjkFonts, needsCjkFonts } from '../lib/fonts';
+  import { ensureCjkFonts, primeLocalFonts } from '../lib/fonts';
   import { perfMark, perfReset } from '../lib/perf';
   import { isPasswordError } from '../lib/port';
   import { uiLog } from '../lib/ui-log';
@@ -136,21 +136,37 @@
     // The bundled faces are 8 MB, and most documents embed what they need, so load them only
     // when the engine reports missing fonts and reopen with them in place. Opening first is
     // what makes the first open of a small document instant.
-    if (info.hasMissingFonts && port.setFonts && needsCjkFonts(file.name)) {
+    const format = file.name.split('.').pop()?.toLowerCase() ?? '';
+    // OFD packages name the system faces without embedding them and the engine only notices a
+    // missing face while painting, so trust the format here; a PDF usually embeds its fonts and
+    // is left to the engine's own report.
+    const systemFaces = format === 'ofd' || format === 'docx' || format === 'md' || format === 'markdown';
+    if (port.setFonts && (systemFaces || info.hasMissingFonts)) {
       try {
         step = '加载字体 0%';
         started = performance.now();
-        await ensureCjkFonts(port, (loaded, total) => {
-          step =
-            total > 0
-              ? `加载字体 ${Math.round((loaded / total) * 100)}%`
-              : `加载字体 ${(loaded / 1048576).toFixed(1)} MB`;
-        });
+        await ensureCjkFonts(
+          port,
+          (loaded, total) => {
+            step =
+              total > 0
+                ? `加载字体 ${Math.round((loaded / total) * 100)}%`
+                : `加载字体 ${(loaded / 1048576).toFixed(1)} MB`;
+          },
+          systemFaces && !info.hasMissingFonts ? { only: 'fallback' } : undefined
+        );
         perfMark('fonts', performance.now() - started);
-        step = '重新解析…';
-        started = performance.now();
-        info = await port.open({ name: file.name, bytes, password });
-        perfMark('reopen', performance.now() - started);
+        // The faces were applied to the open document; refresh the generation and let the
+        // reader repaint the pages that were already drawn without them.
+        if (port.applyFonts) {
+          await port.refreshGeneration?.();
+          reader.reloadToken += 1;
+        } else {
+          step = '重新解析…';
+          started = performance.now();
+          info = await port.open({ name: file.name, bytes, password });
+          perfMark('reopen', performance.now() - started);
+        }
       } catch {
         showToast('字体加载失败，排版可能不完整');
       }
@@ -169,6 +185,9 @@
 
   /** Shared open path for the picker, drag and drop, and the native dialog. */
   async function openPickedFile(file: File): Promise<void> {
+    // The browser only allows the local font query during a user gesture, so start it before
+    // any await; the faces it returns save the download when the machine already has them.
+    primeLocalFonts();
     busy = true;
     try {
       await openFile(file);

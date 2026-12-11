@@ -163,6 +163,13 @@ export interface ReaderPort {
    * manual bitmap cache.
    */
   tileUrl?(key: TileKey): string;
+  /**
+   * Registers faces on the already-open document and returns the new generation.
+   *
+   * Lets the reader add a font once it arrives instead of reopening the document.
+   */
+  applyFonts?(faces: FontFaceInput[]): number;
+
   /** Refreshes the shell generation after a stale response. */
   refreshGeneration?(): Promise<void>;
   thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;

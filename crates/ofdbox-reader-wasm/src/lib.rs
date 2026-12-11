@@ -103,6 +103,50 @@ impl Engine {
         Ok(())
     }
 
+    /// Register font faces on the *open* document and repaint.
+    ///
+    /// The document is not parsed again: the session installs the faces, clears its shaped
+    /// text, and the display generation is bumped so the tiles are re-rendered. Returns the new
+    /// generation, which the caller needs to re-request tiles.
+    #[wasm_bindgen(js_name = applyFonts)]
+    pub fn apply_fonts(&mut self, fonts: JsValue) -> Result<f64, JsValue> {
+        let array = Array::from(&fonts);
+        let mut collected: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(array.length() as usize);
+        for index in 0..array.length() {
+            let entry = array.get(index);
+            let name = Reflect::get(&entry, &JsValue::from_str("name"))
+                .ok()
+                .and_then(|value| value.as_string())
+                .ok_or_else(|| js_error("font entry is missing 'name'"))?;
+            let bytes = Reflect::get(&entry, &JsValue::from_str("bytes"))
+                .ok()
+                .and_then(|value| value.dyn_into::<Uint8Array>().ok())
+                .ok_or_else(|| js_error("font entry is missing 'bytes'"))?;
+            collected.push((name, Arc::from(bytes.to_vec())));
+        }
+        // Keep the engine state in sync, so a later reopen does not lose the faces.
+        self.fallback = collected
+            .iter()
+            .find(|(name, _)| name.to_ascii_lowercase().contains("song"))
+            .map(|(_, bytes)| Arc::clone(bytes))
+            .or_else(|| collected.first().map(|(_, bytes)| Arc::clone(bytes)));
+        let fallback = self.fallback.clone();
+        self.fonts = collected.clone();
+        let session = self.source.core_mut().session_mut();
+        session
+            .set_local_fonts_shared(collected)
+            .map_err(|error| js_error(&error.to_string()))?;
+        // The family map only matches by name; a document that asks for something nobody
+        // provides still needs the fallback face, or it renders no text at all.
+        if let Some(bytes) = fallback {
+            session
+                .set_fallback_font_shared(bytes)
+                .map_err(|error| js_error(&error.to_string()))?;
+        }
+        self.source.invalidate();
+        Ok(self.source.core().generation() as f64)
+    }
+
     /// Open a document from bytes; returns the `DocInfo` object.
     ///
     /// `password` unlocks encrypted documents; the error thrown for a document that needs one
