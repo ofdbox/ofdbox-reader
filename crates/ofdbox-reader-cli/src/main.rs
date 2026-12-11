@@ -681,6 +681,10 @@ fn encode_png(target: &RasterTarget) -> Result<Vec<u8>> {
 
 fn record_diagnostics(stats: &mut Stats, page: &Page) {
     for diagnostic in &page.content.diagnostics {
+        // `OFDBOX_CLI_DIAG=1` prints the messages, which name the font or object at fault.
+        if std::env::var_os("OFDBOX_CLI_DIAG").is_some() {
+            eprintln!("[diag] {:?}: {}", diagnostic.code, diagnostic.message);
+        }
         let name = format!("{:?}", diagnostic.code);
         *stats.diagnostics.entry(name).or_insert(0) += 1;
     }
