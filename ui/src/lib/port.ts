@@ -146,6 +146,16 @@ export interface ReaderPort {
   renderOptions?(): Promise<RenderOptionsState>;
   /** Render one tile; the returned bitmap is owned by the caller. */
   tile(key: TileKey): Promise<ImageBitmap>;
+  /**
+   * URL of the tile as an image, for shells that can serve it.
+   *
+   * Lets the WebView load a tile with an `<img>` element instead of decoding a blob and
+   * painting it into a canvas: no JS side copy, and the browser image cache replaces the
+   * manual bitmap cache.
+   */
+  tileUrl?(key: TileKey): string;
+  /** Refreshes the shell generation after a stale response. */
+  refreshGeneration?(): Promise<void>;
   thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;
   search(query: string): Promise<SearchHit[]>;
   outline(): Promise<OutlineItem[]>;

@@ -484,7 +484,13 @@ fn protocol_base() -> &'static str {
 fn png_response(bytes: Vec<u8>) -> Response<Cow<'static, [u8]>> {
     Response::builder()
         .header(header::CONTENT_TYPE, "image/png")
-        .header(header::CACHE_CONTROL, "no-store")
+        // The URL carries the engine generation, so a tile never changes behind the same URL:
+        // let the WebView keep it. `<img>` tiles then come straight out of the image cache,
+        // which is what makes zooming back to a previous level instant.
+        .header(
+            header::CACHE_CONTROL,
+            "public, max-age=31536000, immutable",
+        )
         // The WebView origin (`http://tauri.localhost`) differs from the protocol origin, so
         // the fetch is cross-origin: without this header the browser drops every tile.
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")

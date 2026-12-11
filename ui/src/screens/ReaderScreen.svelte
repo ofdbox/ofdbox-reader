@@ -61,6 +61,40 @@
    */
   const dpr = Math.max(1, Math.min(4, window.devicePixelRatio || 1));
 
+  /**
+   * Load tiles as `<img>` instead of decoding a blob and painting a canvas.
+   *
+   * Opt in with `?tiles=img`: the WebView then decodes in its image pipeline and its HTTP
+   * cache replaces the manual bitmap cache. Only shells that can serve a tile URL take part.
+   */
+  const imgTiles = untrack(() => {
+    const mode = new URLSearchParams(window.location.search).get('tiles');
+    if (!port.tileUrl) return false; // the wasm engine hands back bitmaps, not URLs
+    return mode !== 'canvas';
+  });
+  /** Bumped when every tile URL has to be re-requested (a stale generation answered 204). */
+  let tileGeneration = $state(0);
+  const imgRetries = new Map<string, number>();
+
+  /** URL of one tile; reads the generation so the attributes re-render when it changes. */
+  function imgTileUrl(key: TileKey): string {
+    void tileGeneration;
+    return port.tileUrl ? port.tileUrl(key) : '';
+  }
+
+  /**
+   * A 204 (stale generation) reaches an image element only as an error, so refresh the
+   * generation and let the URLs re-render, but not more than a few times per tile.
+   */
+  async function retryImgTile(key: TileKey): Promise<void> {
+    const id = keyId(key);
+    const attempts = (imgRetries.get(id) ?? 0) + 1;
+    imgRetries.set(id, attempts);
+    if (attempts > 3) return;
+    if (port.refreshGeneration) await port.refreshGeneration();
+    tileGeneration += 1;
+  }
+
   /** Tiles mounted beyond the viewport, in CSS px, so scrolling does not show holes. */
   const TILE_MARGIN = 100;
 
@@ -359,7 +393,7 @@
     for (let row = 0; row < rows; row += 1) {
       if (tileRect(slot.device, dpr, 0, row).y > budget) break;
       for (let col = 0; col <= maxCol; col += 1) {
-        jobs.push(requestTile({ page: slot.page, dpi: slot.dpi, col, row }));
+        if (!imgTiles) jobs.push(requestTile({ page: slot.page, dpi: slot.dpi, col, row }));
       }
     }
     if (jobs.length === 0) return;
@@ -451,8 +485,11 @@
   }
 
   /** Starts a layer for the zoom about to be applied, keeping the current one on screen. */
+  let layerStartedAt = 0;
+
   function startLayer(nextZoom: number): void {
     const id = ++layerSeq;
+    layerStartedAt = Date.now();
     layers.push({ id, zoom: nextZoom });
     layerPages[id] = [];
     activeLayer = id;
@@ -478,13 +515,16 @@
     if (!active || !el || pages.length === 0) return;
     const top = el.scrollTop;
     const bottom = top + (el.clientHeight || viewport.h);
-    const ready = pages.every((page) => {
-      const visible = page.slots.filter((slot) => {
-        const y = page.y + slot.y;
-        return y + slot.h > top && y < bottom;
-      });
-      return visible.length === 0 || visible.every((slot) => bitmaps.has(keyId(slot.key)));
-    });
+    const ready = imgTiles
+      ? // Image tiles are loaded by the element itself; give them a moment and then swap.
+        Date.now() - layerStartedAt > 400
+      : pages.every((page) => {
+          const visible = page.slots.filter((slot) => {
+            const y = page.y + slot.y;
+            return y + slot.h > top && y < bottom;
+          });
+          return visible.length === 0 || visible.every((slot) => bitmaps.has(keyId(slot.key)));
+        });
     if (!ready) return;
     layers = layers.filter((candidate) => candidate.id === activeLayer);
     touchLayers();
@@ -531,7 +571,7 @@
       if (slots.length === 0) continue;
       pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
       for (const slot of slots) wanted.add(keyId(slot.key));
-      for (const slot of slots) requestTile(slot.key);
+      if (!imgTiles) for (const slot of slots) requestTile(slot.key);
     }
     mounted = pages;
     wantedKeys = wanted;
@@ -1130,11 +1170,23 @@
                 : 'none'};transform-origin:0 0"
             >
               {#each page.slots as slot (keyId(slot.key))}
-                <canvas
-                  use:tileCanvas={{ slot, layer: layer.id }}
-                  class="tile"
-                  style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
-                ></canvas>
+                {#if imgTiles}
+                  <img
+                    class="tile"
+                    src={imgTileUrl(slot.key)}
+                    alt=""
+                    decoding="async"
+                    draggable="false"
+                    style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
+                    onerror={() => void retryImgTile(slot.key)}
+                  />
+                {:else}
+                  <canvas
+                    use:tileCanvas={{ slot, layer: layer.id }}
+                    class="tile"
+                    style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
+                  ></canvas>
+                {/if}
               {/each}
               {#each pageHighlights(page.page) as group (group.kind)}
                 {#each group.rects as rect, index (`${group.kind}-${index}`)}

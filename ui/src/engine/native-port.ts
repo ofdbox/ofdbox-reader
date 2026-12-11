@@ -254,6 +254,14 @@ export async function createNativePort(): Promise<ReaderPort> {
       throw new PortError('原生壳不支持从字节打开，请使用文件选择器', 'unsupported');
     },
 
+    async refreshGeneration() {
+      generation = await invoke<number>('engine_generation');
+    },
+
+    tileUrl(key: TileKey) {
+      return `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}`;
+    },
+
     async tile(key: TileKey) {
       try {
         return await fetchTile(key);
