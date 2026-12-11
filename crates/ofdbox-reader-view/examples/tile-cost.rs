@@ -38,7 +38,7 @@ fn main() {
     let (width_mm, height_mm) = sizes.get(page).copied().unwrap_or((210.0, 297.0));
     println!("{path}: {count} pages, page {page} is {width_mm:.0}x{height_mm:.0} mm");
 
-    for dpi in [96_u32, 192, 384, 768] {
+    for dpi in [96_u32, 192, 384, 768, 1536, 3072] {
         // Tiles that fit the screen at this DPI, to price a whole viewport as well.
         let device_w = (width_mm * f64::from(dpi) / 25.4).ceil() as u32;
         let device_h = (height_mm * f64::from(dpi) / 25.4).ceil() as u32;

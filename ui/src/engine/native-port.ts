@@ -153,40 +153,49 @@ export async function createNativePort(): Promise<ReaderPort> {
   let generation = 0;
   let outline: OutlineItem[] = [];
 
+  /** Rejects if a shell request does not answer in time, so its slot is not held forever. */
+  function withDeadline<T>(work: Promise<T>, ms = 12_000): Promise<T> {
+    return Promise.race([
+      work,
+      new Promise<T>((_, reject) =>
+        setTimeout(() => reject(new PortError('瓦片请求超时', 'engine')), ms)
+      )
+    ]);
+  }
+
   async function fetchBitmap(url: string): Promise<ImageBitmap> {
     // A request the shell never answers (cancelled by the WebView, or a stuck render) would
     // otherwise hold its concurrency slot forever and stop every later tile.
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (response.status === 204) throw new PortError('stale tile', 'engine');
-      if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
-      return await createImageBitmap(await response.blob());
-    } finally {
-      clearTimeout(timer);
-    }
+    // Racing a deadline instead of aborting: the WebView does not cancel a custom-scheme
+    // request, so `abort()` alone would leave the caller waiting forever.
+    return await withDeadline(
+      (async () => {
+        const response = await fetch(url);
+        if (response.status === 204) throw new PortError('stale tile', 'engine');
+        if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+        return await createImageBitmap(await response.blob());
+      })()
+    );
   }
 
   /** Raw RGBA, used when the WebView cannot decode a PNG blob. Costs 1 MB per tile. */
+  /** Raw RGBA, used when the WebView cannot decode a PNG blob. Costs 1 MB per tile. */
   async function fetchTileRaw(key: TileKey): Promise<ImageBitmap> {
     const url = `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}&fmt=rgba`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    try {
-      const response = await fetch(url, { signal: controller.signal });
-      if (response.status === 204) throw new PortError('stale tile', 'engine');
-      if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
-      const width = Number(response.headers.get('x-tile-width'));
-      const height = Number(response.headers.get('x-tile-height'));
-      const buffer = await response.arrayBuffer();
-      if (!width || !height || buffer.byteLength !== width * height * 4) {
-        throw new PortError('瓦片数据不完整', 'engine');
-      }
-      return await createImageBitmap(new ImageData(new Uint8ClampedArray(buffer), width, height));
-    } finally {
-      clearTimeout(timer);
-    }
+    return await withDeadline(
+      (async () => {
+        const response = await fetch(url);
+        if (response.status === 204) throw new PortError('stale tile', 'engine');
+        if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+        const width = Number(response.headers.get('x-tile-width'));
+        const height = Number(response.headers.get('x-tile-height'));
+        const buffer = await response.arrayBuffer();
+        if (!width || !height || buffer.byteLength !== width * height * 4) {
+          throw new PortError('瓦片数据不完整', 'engine');
+        }
+        return await createImageBitmap(new ImageData(new Uint8ClampedArray(buffer), width, height));
+      })()
+    );
   }
 
   let pngTilesFailed = false;

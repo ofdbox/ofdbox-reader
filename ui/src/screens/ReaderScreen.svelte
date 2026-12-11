@@ -31,7 +31,8 @@
     pageLayouts,
     spreadLayouts,
     tileGrid,
-    tileRect
+    tileRect,
+    TILE_PX
   } from '../lib/geometry';
   import type { PageLayout } from '../lib/geometry';
   import type {
@@ -257,6 +258,8 @@
   const TILE_CONCURRENCY = 6;
   let tileSlots = TILE_CONCURRENCY;
   const tileWaiters: (() => void)[] = [];
+  /** Keys the viewport wants right now; a queued request for anything else is dropped. */
+  let wantedKeys = new Set<string>();
 
   async function acquireTileSlot(): Promise<void> {
     if (tileSlots > 0) {
@@ -286,6 +289,13 @@
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
           await acquireTileSlot();
+          // A zoom that happened while this request waited makes it worthless: fetching it
+          // would only delay the tiles the reader is now looking at.
+          if (!wantedKeys.has(id)) {
+            releaseTileSlot();
+            inflight.delete(id);
+            return;
+          }
           const bitmap = await port.tile(key).finally(() => releaseTileSlot());
           inflight.delete(id);
           if (at !== generation) {
@@ -333,10 +343,11 @@
   async function prefetchPageTop(slot: PageLayout): Promise<void> {
     const { cols, rows } = tileGrid(slot.device);
     const budget = viewport.h + 200;
+    const maxCol = Math.min(cols - 1, Math.ceil(viewport.w / (TILE_PX / dpr)) + 1);
     const jobs: Promise<void>[] = [];
     for (let row = 0; row < rows; row += 1) {
       if (tileRect(slot.device, dpr, 0, row).y > budget) break;
-      for (let col = 0; col < cols; col += 1) {
+      for (let col = 0; col <= maxCol; col += 1) {
         jobs.push(requestTile({ page: slot.page, dpi: slot.dpi, col, row }));
       }
     }
@@ -529,23 +540,36 @@
     const bottom = scrollY + viewport.h + TILE_MARGIN;
 
     const pages: PageTiles[] = [];
+    const wanted = new Set<string>();
+    const viewLeft = el ? el.scrollLeft : 0;
+    const viewRight = viewLeft + viewport.w;
+    // Tile edge in CSS px; tileRect() places tile n at n * TILE_PX / dpr.
+    const tileEdge = TILE_PX / dpr;
     for (const page of layout.pages) {
       if (page.y + page.h < top || page.y > bottom) continue;
+      if (page.x + page.w < viewLeft || page.x > viewRight) continue;
       const { cols, rows } = tileGrid(page.device);
+      // Only the tiles the viewport covers. Iterating the whole grid asked for hundreds of
+      // off-screen tiles per page: at 800% a page is 50 columns wide, so the reader queued
+      // ~250 tiles where the screen needs a dozen, and they arrived one by one.
+      const firstRow = Math.max(0, Math.floor((top - page.y) / tileEdge) - 1);
+      const lastRow = Math.min(rows - 1, Math.ceil((bottom - page.y) / tileEdge) + 1);
+      const firstCol = Math.max(0, Math.floor((viewLeft - page.x) / tileEdge) - 1);
+      const lastCol = Math.min(cols - 1, Math.ceil((viewRight - page.x) / tileEdge) + 1);
       const slots: TileSlot[] = [];
-      for (let row = 0; row < rows; row += 1) {
-        for (let col = 0; col < cols; col += 1) {
+      for (let row = firstRow; row <= lastRow; row += 1) {
+        for (let col = firstCol; col <= lastCol; col += 1) {
           const rect = tileRect(page.device, dpr, col, row);
-          const tileTop = page.y + rect.y;
-          if (tileTop + rect.h < top || tileTop > bottom) continue;
           slots.push({ key: { page: page.page, dpi: page.dpi, col, row }, ...rect });
         }
       }
       if (slots.length === 0) continue;
       pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
+      for (const slot of slots) wanted.add(keyId(slot.key));
       for (const slot of slots) requestTile(slot.key);
     }
     mounted = pages;
+    wantedKeys = wanted;
   }
 
   let frame = 0;
