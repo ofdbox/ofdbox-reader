@@ -76,7 +76,7 @@
 
   let stage = $state<HTMLElement | null>(null);
   let viewport = $state({ w: 390, h: 640 });
-  let mounted = $state<PageTiles[]>([]);
+  let mounted: PageTiles[] = [];
   /** Desktop rail: whether the search tab is showing instead of the outline/thumbnails. */
   let railSearch = $state(false);
   /** Desktop toolbar: hand tool pans instead of the default pointer. */
@@ -211,10 +211,12 @@
     bitmaps.clear();
     inflight.clear();
     inflightPromises.clear();
-    // A frozen picture belongs to the document that was rendered when it was taken.
-    previousPages.clear();
-    previousReleased.clear();
-    previousVersion += 1;
+    // Layers belong to the document that was rendered when they were captured.
+    const fresh = ++layerSeq;
+    layers = [{ id: fresh, zoom: reader.zoom }];
+    layerPages = { [fresh]: [] };
+    activeLayer = fresh;
+    touchLayers();
     // Canvases are reused across documents when the tile key is identical (same page and DPI),
     // so wipe their pixels and forget them; the next sync re-registers and repaints them.
     for (const canvas of canvases.values()) {
@@ -237,6 +239,16 @@
         bytes -= size;
       }
     }
+  }
+
+  /** Every canvas showing this tile; two zoom layers can hold the same tile key. */
+  function canvasesFor(key: TileKey): HTMLCanvasElement[] {
+    const suffix = `/${keyId(key)}`;
+    const found: HTMLCanvasElement[] = [];
+    for (const [id, canvas] of canvases) {
+      if (id.endsWith(suffix)) found.push(canvas);
+    }
+    return found;
   }
 
   function drawTile(canvas: HTMLCanvasElement, bitmap: ImageBitmap): void {
@@ -303,10 +315,9 @@
             return;
           }
           bitmaps.set(id, bitmap);
-          const canvas = canvases.get(id);
-          if (canvas) drawTile(canvas, bitmap);
+          for (const canvas of canvasesFor(key)) drawTile(canvas, bitmap);
           trimBitmaps();
-          releasePrevious(key.page);
+          releaseLayers();
 
           if (loggedTiles < 40) {
             loggedTiles += 1;
@@ -365,11 +376,11 @@
    * key matches (same page, DPI and tile index), so the slot change has to be handled by
    * `update` — otherwise the canvas keeps the previous document's pixels.
    */
-  function tileCanvas(canvas: HTMLCanvasElement, initial: TileSlot) {
-    let id = keyId(initial.key);
+  function tileCanvas(canvas: HTMLCanvasElement, initial: { slot: TileSlot; layer: number }) {
+    let id = `${initial.layer}/${keyId(initial.slot.key)}`;
 
-    const attach = (slot: TileSlot) => {
-      const nextId = keyId(slot.key);
+    const attach = (input: { slot: TileSlot; layer: number }) => {
+      const nextId = `${input.layer}/${keyId(input.slot.key)}`;
       if (nextId !== id) {
         canvases.delete(id);
         id = nextId;
@@ -377,11 +388,9 @@
         if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
       }
       canvases.set(id, canvas);
-      const bitmap = findBitmap(slot.key);
+      const bitmap = findBitmap(input.slot.key);
       if (bitmap) drawTile(canvas, bitmap);
-      // Always ask for the exact DPI: the fallback above is a scaled copy of a neighbouring
-      // bucket, replaced as soon as the sharp tile lands.
-      if (!bitmaps.has(id)) requestTile(slot.key);
+      if (!bitmaps.has(keyId(input.slot.key))) requestTile(input.slot.key);
     };
 
     attach(initial);
@@ -404,127 +413,82 @@
     return bitmaps.get(keyId(key));
   }
 
-  /**
-   * The page as it was rendered *before* the current zoom, at full resolution.
-   *
-   * A zoom re-keys every tile, so the canvases behind them are empty; this keeps the previous
-   * picture above the placeholder and below the tiles, and a page disappears from here only
-   * once every tile of the new zoom has arrived. That is what makes a zoom switch between two
-   * sharpness levels instead of flashing white or falling back to a blurry placeholder.
-   */
-  const previousPages = new Map<number, HTMLCanvasElement>();
-  let previousVersion = $state(0);
+  interface TileLayerView {
+    id: number;
+    zoom: number;
+  }
 
-  /** Freezes the current pages before a zoom changes the tile keys. */
-  function freezePreviousPages(): void {
-    for (const page of mounted) {
-      if (page.slots.length === 0) continue;
-      const scale = Math.min(
-        1,
-        3000 / Math.max(1, page.w * dpr),
-        3000 / Math.max(1, page.h * dpr)
-      );
-      const width = Math.max(1, Math.round(page.w * dpr * scale));
-      const height = Math.max(1, Math.round(page.h * dpr * scale));
-      const canvas = previousPages.get(page.page) ?? document.createElement('canvas');
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-      ctx.clearRect(0, 0, width, height);
-      let drawn = 0;
-      for (const slot of page.slots) {
-        // Copy the *drawn canvas* rather than the cached bitmap: the bitmap cache is evicted
-        // between zoom steps, so the bitmaps are often already gone while the canvases still
-        // show the page that is on screen.
-        const tile = canvases.get(keyId(slot.key));
-        if (!tile || tile.width === 0) continue;
-        ctx.drawImage(
-          tile,
-          slot.x * dpr * scale,
-          slot.y * dpr * scale,
-          slot.w * dpr * scale,
-          slot.h * dpr * scale
-        );
-        drawn += 1;
-      }
-      if (drawn > 0) {
-        previousPages.set(page.page, canvas);
-        previousReleased.delete(page.page);
-      }
-    }
-    uiLog(`freeze ${previousPages.size} page(s) for zoom`);
-    previousVersion += 1;
-    // Safety net: if the tiles of the new zoom never arrive (a stalled request, a shell that
-    // cannot keep up), the pre-zoom picture must not stay on screen forever.
-    const frozen = [...previousPages.keys()];
+  let layerSeq = 1;
+  let activeLayer = $state(0);
+  /**
+   * One layer per zoom, newest last.
+   *
+   * A zoom re-keys every tile, so the new zoom renders into a fresh layer while the previous
+   * one keeps its own canvases - the very pixels that were on screen a moment ago, mapped onto
+   * the new page box. Nothing is copied or resampled, and the old layer goes away only once
+   * the new one has painted the tiles the reader can see.
+   *
+   * Plain data plus a version counter, deliberately: writing a $state proxy from the sync
+   * path made the effect that calls it re-run forever.
+   */
+  let layers: TileLayerView[] = [{ id: 0, zoom: 1 }];
+  let layersVersion = $state(0);
+  /** Pages per layer. Reactive, because that is what the template iterates. */
+  let layerPages = $state<Record<number, PageTiles[]>>({ 0: [] });
+
+  /** The layers, subscribed through the version counter. */
+  function layersSnapshot(): TileLayerView[] {
+    void layersVersion;
+    return layers;
+  }
+
+  function touchLayers(): void {
+    // untrack: the sync runs inside an effect, and reading the counter there would make the
+    // effect depend on the value it just wrote.
+    untrack(() => {
+      layersVersion += 1;
+    });
+  }
+
+  /** Starts a layer for the zoom about to be applied, keeping the current one on screen. */
+  function startLayer(nextZoom: number): void {
+    const id = ++layerSeq;
+    layers.push({ id, zoom: nextZoom });
+    layerPages[id] = [];
+    activeLayer = id;
+    // The visible layer and the one being painted are enough.
+    if (layers.length > 2) layers = layers.filter((candidate) => candidate.id > id - 2);
+    touchLayers();
+    // A layer that never finishes must not pin the old picture forever.
+    const watchdog = id;
     window.setTimeout(() => {
-      const pending = frozen.filter((page) => !previousReleased.has(page));
-      if (pending.length === 0) return;
-      for (const page of pending) previousReleased.add(page);
-      previousVersion += 1;
-      uiLog(`previous pictures released by timeout: ${pending.join(',')}`);
+      if (activeLayer !== watchdog || layers.length <= 1) return;
+      layers = layers.filter((candidate) => candidate.id === activeLayer);
+      touchLayers();
+      uiLog(`layer ${watchdog} dropped by timeout`);
     }, 8000);
   }
 
-  /** Pages whose frozen picture has been dropped; the canvas must be wiped, not left stale. */
-  const previousReleased = new Set<number>();
-
-  /**
-   * Drops the frozen picture once every tile of the page is drawn at this zoom.
-   *
-   * The tile canvases are opaque and cover the page, so the swap never passes through a
-   * blurrier image: the page goes from the previous zoom's picture to the new one.
-   */
-  function releasePrevious(page: number): void {
-    if (!previousPages.has(page) || previousReleased.has(page)) return;
-    const entry = mounted.find((candidate) => candidate.page === page);
+  /** Drops the older layers once the active one has painted the tiles on screen. */
+  function releaseLayers(): void {
+    if (layers.length <= 1) return;
+    const active = layers.find((candidate) => candidate.id === activeLayer);
     const el = stage;
-    if (!entry || !el) return;
-    // Only the tiles the reader can actually see matter. Waiting for the whole page kept the
-    // pre-zoom picture up for seconds at a deep zoom, where a page is dozens of tiles.
+    const pages = layerPages[activeLayer] ?? [];
+    if (!active || !el || pages.length === 0) return;
     const top = el.scrollTop;
     const bottom = top + (el.clientHeight || viewport.h);
-    const visible = entry.slots.filter((slot) => {
-      const y = entry.y + slot.y;
-      return y + slot.h > top && y < bottom;
+    const ready = pages.every((page) => {
+      const visible = page.slots.filter((slot) => {
+        const y = page.y + slot.y;
+        return y + slot.h > top && y < bottom;
+      });
+      return visible.length === 0 || visible.every((slot) => bitmaps.has(keyId(slot.key)));
     });
-    if (visible.length === 0) return;
-    if (!visible.every((slot) => bitmaps.has(keyId(slot.key)))) return;
-    previousReleased.add(page);
-    previousVersion += 1;
-    uiLog(`previous p${page} released (${visible.length}/${entry.slots.length} tiles visible)`);
-  }
-
-  /** Temporary: how many layer draws have been logged for this document. */
-  let layerLogs = 0;
-  function logLayer(message: string): void {
-    if (layerLogs >= 16) return;
-    layerLogs += 1;
-    uiLog(message);
-  }
-
-  /** Svelte action: stretches the frozen previous picture over the page box. */
-  function previousCanvas(canvas: HTMLCanvasElement, input: { page: number; version: number }) {
-    const draw = (value: { page: number; version: number }) => {
-      void value.version;
-      const source = previousPages.get(value.page);
-      logLayer(`previous p${value.page} v${value.version} src=${source ? `${source.width}x${source.height}` : 'none'} released=${previousReleased.has(value.page)}`);
-      const ctx0 = canvas.getContext('2d');
-      if (previousReleased.has(value.page)) {
-        if (ctx0) ctx0.clearRect(0, 0, canvas.width, canvas.height);
-        return;
-      }
-      if (!source) return;
-      if (canvas.width !== source.width) canvas.width = source.width;
-      if (canvas.height !== source.height) canvas.height = source.height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(source, 0, 0);
-    };
-    draw(input);
-    return { update: draw };
+    if (!ready) return;
+    layers = layers.filter((candidate) => candidate.id === activeLayer);
+    touchLayers();
+    uiLog(`layer ${activeLayer} ready, older layers dropped`);
   }
 
   // ------------------------------------------------------------------- layout
@@ -532,6 +496,7 @@
   function syncTiles(): void {
     if (!doc) {
       mounted = [];
+      layerPages[activeLayer] = [];
       return;
     }
     const el = stage;
@@ -570,6 +535,12 @@
     }
     mounted = pages;
     wantedKeys = wanted;
+    const layer = layers.find((candidate) => candidate.id === activeLayer);
+    if (layer) {
+      layer.zoom = zoom;
+      layerPages[activeLayer] = pages;
+    }
+    touchLayers();
   }
 
   let frame = 0;
@@ -713,9 +684,10 @@
 
   /** Change zoom while keeping the page point under the viewport centre in place. */
   function zoomTo(nextZoom: number): void {
-    freezePreviousPages();
     const anchor = captureAnchor(viewport.w / 2, viewport.h / 2);
-    reader.zoom = clampZoom(nextZoom);
+    const target = clampZoom(nextZoom);
+    startLayer(target);
+    reader.zoom = target;
     if (anchor) applyAnchor(anchor);
   }
 
@@ -822,17 +794,15 @@
     pointers.delete(event.pointerId);
     if (pinching && pointers.size < 2) {
       const ratio = previewScale;
-      // Freeze what is on screen *before* the zoom changes the tile keys: the tiles shown
-      // during the pinch are full resolution, so keeping them is what avoids the blur on
-      // release. Without this the page falls back to the placeholder image.
-      freezePreviousPages();
       pinching = false;
       previewScale = 1;
       if (Math.abs(ratio - 1) > 0.02) {
         reader.fitMode = false;
-        reader.zoom = clampZoom(pinchStartZoom * ratio);
-        // Keep the pinched point under the fingers: the content must not jump while the
-        // new DPI bucket renders, it only sharpens.
+        const target = clampZoom(pinchStartZoom * ratio);
+        // The tiles on screen are full resolution, so keeping them is what avoids a blur when
+        // the gesture ends; the new zoom renders into a fresh layer behind them.
+        startLayer(target);
+        reader.zoom = target;
         if (pinchAnchor) applyAnchor(pinchAnchor);
       }
       pinchAnchor = null;
@@ -1144,31 +1114,39 @@
         ? `${pinchFocus.x * pinchStartZoom}px ${pinchFocus.y * pinchStartZoom}px`
         : '0 0'}"
     >
-      {#each mounted as page (page.page)}
-        <div
-          class="page"
-          style="left:{page.x}px;top:{page.y}px;width:{page.w}px;height:{page.h}px"
-        >
-          <canvas
-            use:previousCanvas={{ page: page.page, version: previousVersion }}
-            class="thumb"
-          ></canvas>
-          {#each page.slots as slot (keyId(slot.key))}
-            <canvas
-              use:tileCanvas={slot}
-              class="tile"
-              style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
-            ></canvas>
-          {/each}
-          {#each pageHighlights(page.page) as group (group.kind)}
-            {#each group.rects as rect, index (`${group.kind}-${index}`)}
-              <span
-                class="highlight"
-                class:search={group.kind === 'search'}
-                class:selected={group.kind === 'selection'}
-                style={toCss(rect, page)}
-              ></span>
-            {/each}
+      {#each [...layersSnapshot()].reverse() as layer (layer.id)}
+        <!-- Older layers paint above the one being rendered: the reader keeps seeing the tiles
+             of the previous zoom until the new layer is complete, then it is dropped. -->
+        <div class="tile-layer">
+          {#each layerPages[layer.id] ?? [] as page (page.page)}
+            {@const target =
+              layer.id === activeLayer
+                ? null
+                : layout.pages.find((entry) => entry.page === page.page)}
+            <div
+              class="page"
+              style="left:{page.x}px;top:{page.y}px;width:{page.w}px;height:{page.h}px;transform:{target
+                ? `translate(${target.x - page.x}px, ${target.y - page.y}px) scale(${target.w / page.w})`
+                : 'none'};transform-origin:0 0"
+            >
+              {#each page.slots as slot (keyId(slot.key))}
+                <canvas
+                  use:tileCanvas={{ slot, layer: layer.id }}
+                  class="tile"
+                  style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
+                ></canvas>
+              {/each}
+              {#each pageHighlights(page.page) as group (group.kind)}
+                {#each group.rects as rect, index (`${group.kind}-${index}`)}
+                  <span
+                    class="highlight"
+                    class:search={group.kind === 'search'}
+                    class:selected={group.kind === 'selection'}
+                    style={toCss(rect, page)}
+                  ></span>
+                {/each}
+              {/each}
+            </div>
           {/each}
         </div>
       {/each}
@@ -2006,6 +1984,12 @@
     position: relative;
   }
 
+  /* Pages of one zoom, mapped onto the current layout. */
+  .tile-layer {
+    position: absolute;
+    inset: 0;
+  }
+
   .page {
     position: absolute;
     background: #fff;
@@ -2013,13 +1997,6 @@
     box-shadow: var(--shadow-page);
   }
 
-  .thumb {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    pointer-events: none;
-  }
 
   .tile {
     position: absolute;
