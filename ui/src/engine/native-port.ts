@@ -154,30 +154,62 @@ export async function createNativePort(): Promise<ReaderPort> {
   let outline: OutlineItem[] = [];
 
   async function fetchBitmap(url: string): Promise<ImageBitmap> {
-    const response = await fetch(url);
-    if (response.status === 204) throw new PortError('stale tile', 'engine');
-    if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
-    return createImageBitmap(await response.blob());
+    // A request the shell never answers (cancelled by the WebView, or a stuck render) would
+    // otherwise hold its concurrency slot forever and stop every later tile.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (response.status === 204) throw new PortError('stale tile', 'engine');
+      if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+      return await createImageBitmap(await response.blob());
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  /** Raw RGBA: the shell copies the cached tile out and the WebView wraps it in an ImageData,
-   *  which is about twice as fast as encoding and decoding PNG for every tile. */
-  async function fetchTile(key: TileKey): Promise<ImageBitmap> {
+  /** Raw RGBA, used when the WebView cannot decode a PNG blob. Costs 1 MB per tile. */
+  async function fetchTileRaw(key: TileKey): Promise<ImageBitmap> {
     const url = `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}&fmt=rgba`;
-    const response = await fetch(url);
-    if (response.status === 204) throw new PortError('stale tile', 'engine');
-    if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
-    const width = Number(response.headers.get('x-tile-width'));
-    const height = Number(response.headers.get('x-tile-height'));
-    const buffer = await response.arrayBuffer();
-    if (!width || !height || buffer.byteLength !== width * height * 4) {
-      // Older shells answer PNG for every request; decode that instead of failing.
-      return fetchBitmap(
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (response.status === 204) throw new PortError('stale tile', 'engine');
+      if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+      const width = Number(response.headers.get('x-tile-width'));
+      const height = Number(response.headers.get('x-tile-height'));
+      const buffer = await response.arrayBuffer();
+      if (!width || !height || buffer.byteLength !== width * height * 4) {
+        throw new PortError('瓦片数据不完整', 'engine');
+      }
+      return await createImageBitmap(new ImageData(new Uint8ClampedArray(buffer), width, height));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  let pngTilesFailed = false;
+
+  /**
+   * PNG tiles: the shell hands each response to the WebView through a Java byte array on a
+   * 256 MB heap, so a 1 MB raw RGBA tile per request runs the app out of memory. A text tile
+   * as PNG is a few tens of kilobytes.
+   *
+   * If this WebView cannot decode the blob (some vendors' WebView builds fail on large PNGs),
+   * fall back to raw RGBA instead of leaving the tile missing forever.
+   */
+  async function fetchTile(key: TileKey): Promise<ImageBitmap> {
+    if (pngTilesFailed) return fetchTileRaw(key);
+    try {
+      return await fetchBitmap(
         `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}`
       );
+    } catch (error) {
+      if (error instanceof PortError && error.message.includes('stale')) throw error;
+      pngTilesFailed = true;
+      return fetchTileRaw(key);
     }
-    const image = new ImageData(new Uint8ClampedArray(buffer), width, height);
-    return createImageBitmap(image);
   }
 
   async function openPath(path: string, password?: string, persisted = false): Promise<DocInfo> {

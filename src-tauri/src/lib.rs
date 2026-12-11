@@ -319,13 +319,18 @@ async fn open_document(
 /// release build is not reliably visible.
 fn diag(message: &str) {
     use std::io::Write;
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    /// Milliseconds since the shell started: enough to order the render events.
+    static START: OnceLock<Instant> = OnceLock::new();
+    let elapsed = START.get_or_init(Instant::now).elapsed().as_millis();
     let path = "/sdcard/Android/data/com.ofdbox.reader/files/diag.log";
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
     {
-        let _ = writeln!(file, "{message}");
+        let _ = writeln!(file, "[{elapsed:>8} ms] {message}");
     }
 }
 
@@ -454,9 +459,13 @@ fn render_options(state: State<'_, AppState>) -> ofdbox_reader_engine::RenderOpt
 
 /// Frontend diagnostics: lets the WebView report UI state to the shell's stderr, which is the
 /// only channel available when a headless probe cannot attach to the WebView.
+///
+/// The same lines also go to the diagnostic file, because logcat output of a release build is
+/// not reliably readable after the buffer rotates.
 #[tauri::command]
 fn frontend_log(message: String) {
     eprintln!("[ui] {message}");
+    diag(&format!("ui: {message}"));
 }
 
 /// Base URL the WebView must use for the custom protocol.

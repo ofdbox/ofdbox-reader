@@ -50,10 +50,18 @@
 
   const { port, shell = 'mobile' }: Props = $props();
 
-  const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  /**
+   * Raster density for the page.
+   *
+   * This has to follow the screen: capping it below the device ratio (it used to be 2) left a
+   * 3.5x phone rendering the document at 57% of its pixels, which shows up as soft text and
+   * aliased lines - most visibly right after a zoom, when the pre-zoom picture is stretched.
+   * Only the tiles on screen matter, so the visible tile count does not grow with this.
+   */
+  const dpr = Math.max(1, Math.min(4, window.devicePixelRatio || 1));
 
   /** Tiles mounted beyond the viewport, in CSS px, so scrolling does not show holes. */
-  const TILE_MARGIN = 320;
+  const TILE_MARGIN = 100;
 
   /** One page of the column plus the tiles currently mounted for it. */
   interface PageTiles {
@@ -177,7 +185,7 @@
 
   // ---------------------------------------------------------------- tile cache
 
-  const TILE_BUDGET_BYTES = 24 * 1024 * 1024;
+  const TILE_BUDGET_BYTES = 64 * 1024 * 1024;
 
   let generation = 0;
   /** First tiles of a document are logged once, so logcat shows where the time goes. */
@@ -191,12 +199,6 @@
   /** Bumped by every jump so a slow prefetch cannot scroll to a stale page. */
   let jumpToken = 0;
   const canvases = new Map<string, HTMLCanvasElement>();
-  /** Low-resolution page images drawn under the tiles so a zoom shows the page at once. */
-  const thumbnails = new Map<string, ImageBitmap>();
-  const thumbRequests = new Set<string>();
-  /** Re-renders the thumbnail layers when one arrives (ImageBitmaps are not reactive). */
-  let thumbVersion = $state(0);
-  const thumbId = (page: number): string => `${docSeq}/${page}`;
 
   const keyId = (key: TileKey): string =>
     `${docSeq}/${key.page}/${key.dpi}/${key.col}/${key.row}`;
@@ -206,11 +208,12 @@
     docSeq += 1;
     for (const bitmap of bitmaps.values()) bitmap.close();
     bitmaps.clear();
-    for (const bitmap of thumbnails.values()) bitmap.close();
-    thumbnails.clear();
-    thumbRequests.clear();
     inflight.clear();
     inflightPromises.clear();
+    // A frozen picture belongs to the document that was rendered when it was taken.
+    previousPages.clear();
+    previousReleased.clear();
+    previousVersion += 1;
     // Canvases are reused across documents when the tile key is identical (same page and DPI),
     // so wipe their pixels and forget them; the next sync re-registers and repaints them.
     for (const canvas of canvases.values()) {
@@ -244,6 +247,31 @@
     ctx.drawImage(bitmap, 0, 0);
   }
 
+  /**
+   * How many tile requests may be in flight at once.
+   *
+   * Every response is copied into a Java byte array before the WebView sees it, and the app
+   * heap is capped at 256 MB, so asking for a whole screen of 1 MB tiles at once used to run
+   * the process out of memory.
+   */
+  const TILE_CONCURRENCY = 6;
+  let tileSlots = TILE_CONCURRENCY;
+  const tileWaiters: (() => void)[] = [];
+
+  async function acquireTileSlot(): Promise<void> {
+    if (tileSlots > 0) {
+      tileSlots -= 1;
+      return;
+    }
+    await new Promise<void>((resolve) => tileWaiters.push(resolve));
+  }
+
+  function releaseTileSlot(): void {
+    const next = tileWaiters.shift();
+    if (next) next();
+    else tileSlots += 1;
+  }
+
   function requestTile(key: TileKey): Promise<void> {
     const id = keyId(key);
     const pending = inflightPromises.get(id);
@@ -257,7 +285,8 @@
     const promise = (async () => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          const bitmap = await port.tile(key);
+          await acquireTileSlot();
+          const bitmap = await port.tile(key).finally(() => releaseTileSlot());
           inflight.delete(id);
           if (at !== generation) {
             bitmap.close();
@@ -267,7 +296,9 @@
           const canvas = canvases.get(id);
           if (canvas) drawTile(canvas, bitmap);
           trimBitmaps();
-          if (loggedTiles < 3) {
+          releasePrevious(key.page);
+
+          if (loggedTiles < 40) {
             loggedTiles += 1;
             uiLog(
               `tile ${key.page}/${key.dpi}/${key.col}/${key.row} ${Math.round(performance.now() - started)}ms`
@@ -363,59 +394,123 @@
   }
 
   /**
-   * Fetches the page placeholder at roughly the resolution it is displayed at.
+   * The page as it was rendered *before* the current zoom, at full resolution.
    *
-   * Requesting it at the page's *device* width means the stretched placeholder is as sharp as
-   * the previous zoom was, so releasing a zoom does not visibly soften the page. The cache is
-   * keyed by width, so a new zoom fetches a new one and the old one is dropped.
+   * A zoom re-keys every tile, so the canvases behind them are empty; this keeps the previous
+   * picture above the placeholder and below the tiles, and a page disappears from here only
+   * once every tile of the new zoom has arrived. That is what makes a zoom switch between two
+   * sharpness levels instead of flashing white or falling back to a blurry placeholder.
    */
-  function ensureThumbnail(page: number, widthPx: number): void {
-    const id = `${thumbId(page)}/${widthPx}`;
-    if (thumbnails.has(id) || thumbRequests.has(id)) return;
-    thumbRequests.add(id);
-    void port
-      .thumbnail({ page, widthPx })
-      .then((bitmap) => {
-        if (thumbId(page) !== id.split('/').slice(0, 2).join('/')) {
-          bitmap.close();
-          return;
-        }
-        for (const [existing, previous] of thumbnails) {
-          if (existing !== id && existing.startsWith(`${thumbId(page)}/`)) {
-            previous.close();
-            thumbnails.delete(existing);
-          }
-        }
-        thumbnails.set(id, bitmap);
-        thumbVersion += 1;
-      })
-      .catch(() => {
-        /* the tiles still render; only the placeholder is missing */
-      })
-      .finally(() => thumbRequests.delete(id));
-  }
+  const previousPages = new Map<number, HTMLCanvasElement>();
+  let previousVersion = $state(0);
 
-  /** Newest placeholder of a page, whatever resolution it was fetched at. */
-  function placeholderFor(page: number): ImageBitmap | undefined {
-    const prefix = `${thumbId(page)}/`;
-    for (const [id, bitmap] of thumbnails) {
-      if (id.startsWith(prefix)) return bitmap;
+  /** Freezes the current pages before a zoom changes the tile keys. */
+  function freezePreviousPages(): void {
+    for (const page of mounted) {
+      if (page.slots.length === 0) continue;
+      const scale = Math.min(
+        1,
+        3000 / Math.max(1, page.w * dpr),
+        3000 / Math.max(1, page.h * dpr)
+      );
+      const width = Math.max(1, Math.round(page.w * dpr * scale));
+      const height = Math.max(1, Math.round(page.h * dpr * scale));
+      const canvas = previousPages.get(page.page) ?? document.createElement('canvas');
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.clearRect(0, 0, width, height);
+      let drawn = 0;
+      for (const slot of page.slots) {
+        // Copy the *drawn canvas* rather than the cached bitmap: the bitmap cache is evicted
+        // between zoom steps, so the bitmaps are often already gone while the canvases still
+        // show the page that is on screen.
+        const tile = canvases.get(keyId(slot.key));
+        if (!tile || tile.width === 0) continue;
+        ctx.drawImage(
+          tile,
+          slot.x * dpr * scale,
+          slot.y * dpr * scale,
+          slot.w * dpr * scale,
+          slot.h * dpr * scale
+        );
+        drawn += 1;
+      }
+      if (drawn > 0) {
+        previousPages.set(page.page, canvas);
+        previousReleased.delete(page.page);
+      }
     }
-    return undefined;
+    uiLog(`freeze ${previousPages.size} page(s) for zoom`);
+    previousVersion += 1;
+    // Safety net: if the tiles of the new zoom never arrive (a stalled request, a shell that
+    // cannot keep up), the pre-zoom picture must not stay on screen forever.
+    const frozen = [...previousPages.keys()];
+    window.setTimeout(() => {
+      const pending = frozen.filter((page) => !previousReleased.has(page));
+      if (pending.length === 0) return;
+      for (const page of pending) previousReleased.add(page);
+      previousVersion += 1;
+      uiLog(`previous pictures released by timeout: ${pending.join(',')}`);
+    }, 8000);
   }
 
-  /** Svelte action: paints the placeholder of one page into its canvas. */
-  function thumbCanvas(canvas: HTMLCanvasElement, input: { page: number; version: number }) {
+  /** Pages whose frozen picture has been dropped; the canvas must be wiped, not left stale. */
+  const previousReleased = new Set<number>();
+
+  /**
+   * Drops the frozen picture once every tile of the page is drawn at this zoom.
+   *
+   * The tile canvases are opaque and cover the page, so the swap never passes through a
+   * blurrier image: the page goes from the previous zoom's picture to the new one.
+   */
+  function releasePrevious(page: number): void {
+    if (!previousPages.has(page) || previousReleased.has(page)) return;
+    const entry = mounted.find((candidate) => candidate.page === page);
+    const el = stage;
+    if (!entry || !el) return;
+    // Only the tiles the reader can actually see matter. Waiting for the whole page kept the
+    // pre-zoom picture up for seconds at a deep zoom, where a page is dozens of tiles.
+    const top = el.scrollTop;
+    const bottom = top + (el.clientHeight || viewport.h);
+    const visible = entry.slots.filter((slot) => {
+      const y = entry.y + slot.y;
+      return y + slot.h > top && y < bottom;
+    });
+    if (visible.length === 0) return;
+    if (!visible.every((slot) => bitmaps.has(keyId(slot.key)))) return;
+    previousReleased.add(page);
+    previousVersion += 1;
+    uiLog(`previous p${page} released (${visible.length}/${entry.slots.length} tiles visible)`);
+  }
+
+  /** Temporary: how many layer draws have been logged for this document. */
+  let layerLogs = 0;
+  function logLayer(message: string): void {
+    if (layerLogs >= 16) return;
+    layerLogs += 1;
+    uiLog(message);
+  }
+
+  /** Svelte action: stretches the frozen previous picture over the page box. */
+  function previousCanvas(canvas: HTMLCanvasElement, input: { page: number; version: number }) {
     const draw = (value: { page: number; version: number }) => {
       void value.version;
-      const bitmap = placeholderFor(value.page);
-      if (!bitmap) return;
-      if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
-      if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+      const source = previousPages.get(value.page);
+      logLayer(`previous p${value.page} v${value.version} src=${source ? `${source.width}x${source.height}` : 'none'} released=${previousReleased.has(value.page)}`);
+      const ctx0 = canvas.getContext('2d');
+      if (previousReleased.has(value.page)) {
+        if (ctx0) ctx0.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+      if (!source) return;
+      if (canvas.width !== source.width) canvas.width = source.width;
+      if (canvas.height !== source.height) canvas.height = source.height;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(bitmap, 0, 0);
+      ctx.drawImage(source, 0, 0);
     };
     draw(input);
     return { update: draw };
@@ -448,7 +543,6 @@
       }
       if (slots.length === 0) continue;
       pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
-      ensureThumbnail(page.page, Math.min(3000, Math.round(page.w * dpr)));
       for (const slot of slots) requestTile(slot.key);
     }
     mounted = pages;
@@ -595,6 +689,7 @@
 
   /** Change zoom while keeping the page point under the viewport centre in place. */
   function zoomTo(nextZoom: number): void {
+    freezePreviousPages();
     const anchor = captureAnchor(viewport.w / 2, viewport.h / 2);
     reader.zoom = clampZoom(nextZoom);
     if (anchor) applyAnchor(anchor);
@@ -703,6 +798,10 @@
     pointers.delete(event.pointerId);
     if (pinching && pointers.size < 2) {
       const ratio = previewScale;
+      // Freeze what is on screen *before* the zoom changes the tile keys: the tiles shown
+      // during the pinch are full resolution, so keeping them is what avoids the blur on
+      // release. Without this the page falls back to the placeholder image.
+      freezePreviousPages();
       pinching = false;
       previewScale = 1;
       if (Math.abs(ratio - 1) > 0.02) {
@@ -1026,10 +1125,8 @@
           class="page"
           style="left:{page.x}px;top:{page.y}px;width:{page.w}px;height:{page.h}px"
         >
-          <!-- Placeholder of the whole page: a zoom shows a blurred page immediately and the
-               sharp tiles replace it, instead of flashing blank. -->
           <canvas
-            use:thumbCanvas={{ page: page.page, version: thumbVersion }}
+            use:previousCanvas={{ page: page.page, version: previousVersion }}
             class="thumb"
           ></canvas>
           {#each page.slots as slot (keyId(slot.key))}

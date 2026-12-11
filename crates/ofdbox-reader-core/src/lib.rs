@@ -1240,7 +1240,7 @@ fn thumbnail_dpi(size: Size, options: ThumbnailOptions) -> f64 {
         return max_dpi;
     }
 
-    let max_dimension = options.max_dimension.clamp(16, 2048);
+    let max_dimension = options.max_dimension.clamp(16, 4096);
     let dpi_by_size = f64::from(max_dimension) * 25.4 / max_mm;
     dpi_by_size.min(max_dpi).max(1.0)
 }
