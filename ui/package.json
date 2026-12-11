@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1",
-    "build:web": "npm run build:wasm && npm run build",
+    "build:web": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1 -Features hayro-syntax && npm run build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },

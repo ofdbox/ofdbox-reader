@@ -561,17 +561,32 @@
       const lastRow = Math.min(rows - 1, Math.ceil((bottom - page.y) / tileEdge) + 1);
       const firstCol = Math.max(0, Math.floor((viewLeft - page.x) / tileEdge) - 1);
       const lastCol = Math.min(cols - 1, Math.ceil((viewRight - page.x) / tileEdge) + 1);
+      const centre = scrollY + viewport.h / 2;
       const slots: TileSlot[] = [];
       for (let row = firstRow; row <= lastRow; row += 1) {
         for (let col = firstCol; col <= lastCol; col += 1) {
           const rect = tileRect(page.device, dpr, col, row);
-          slots.push({ key: { page: page.page, dpi: page.dpi, col, row }, ...rect });
+          const tileTop = page.y + rect.y;
+          const onScreen = tileTop + rect.h > scrollY && tileTop < scrollY + viewport.h;
+          slots.push({
+            key: { page: page.page, dpi: page.dpi, col, row },
+            ...rect,
+            priority: onScreen ? 0 : 1,
+            distance: Math.abs(tileTop + rect.h / 2 - centre)
+          });
         }
       }
       if (slots.length === 0) continue;
       pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
       for (const slot of slots) wanted.add(keyId(slot.key));
-      if (!imgTiles) for (const slot of slots) requestTile(slot.key);
+      if (!imgTiles) {
+        // Request order is what the concurrency queue and the shell see, so ask for the
+        // visible tiles nearest the centre first; the margin rows can wait.
+        const ordered = [...slots].sort(
+          (a, b) => (a.priority ?? 0) - (b.priority ?? 0) || (a.distance ?? 0) - (b.distance ?? 0)
+        );
+        for (const slot of ordered) requestTile(slot.key);
+      }
     }
     mounted = pages;
     wantedKeys = wanted;
@@ -1176,6 +1191,8 @@
                     src={imgTileUrl(slot.key)}
                     alt=""
                     decoding="async"
+                    loading={slot.priority === 0 ? 'eager' : 'lazy'}
+                    fetchpriority={slot.priority === 0 ? 'high' : 'low'}
                     draggable="false"
                     style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
                     onerror={() => void retryImgTile(slot.key)}

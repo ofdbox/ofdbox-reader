@@ -56,6 +56,15 @@ export interface TileSlot {
   y: number;
   w: number;
   h: number;
+  /**
+   * 0 when the tile intersects the viewport, 1 when it is only in the prefetch margin.
+   *
+   * Used to fetch what the reader can actually see first: a fast scroll otherwise spends its
+   * bandwidth on the rows that are already leaving the screen.
+   */
+  priority?: 0 | 1;
+  /** Distance from the viewport centre in CSS px, to order tiles within a priority. */
+  distance?: number;
 }
 
 export interface OutlineItem {
