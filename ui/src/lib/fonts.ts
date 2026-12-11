@@ -29,17 +29,55 @@ export function needsCjkFonts(fileName: string): boolean {
 }
 
 /** Load and register the bundled faces once per page/worker. */
-export function ensureCjkFonts(port: ReaderPort): Promise<void> {
+export function ensureCjkFonts(
+  port: ReaderPort,
+  onProgress?: (loaded: number, total: number) => void
+): Promise<void> {
   const install = port.setFonts;
   if (!install) return Promise.resolve();
   if (loading) return loading;
   loading = (async () => {
     const base = import.meta.env.BASE_URL || './';
-    const fonts = await Promise.all(
+    const responses = await Promise.all(
       FACES.map(async (face) => {
         const response = await fetch(`${base}${face.file}`);
         if (!response.ok) throw new Error(`font ${face.file}: HTTP ${response.status}`);
-        return { name: face.name, bytes: await response.arrayBuffer() };
+        return { name: face.name, response };
+      })
+    );
+    const total = responses.reduce(
+      (sum, entry) => sum + (Number(entry.response.headers.get('content-length')) || 0),
+      0
+    );
+    let loaded = 0;
+    const fonts = await Promise.all(
+      responses.map(async (entry) => {
+        // Streamed so the open flow can show how much of the few megabytes has arrived.
+        const reader = entry.response.body?.getReader();
+        if (!reader) {
+          const bytes = await entry.response.arrayBuffer();
+          loaded += bytes.byteLength;
+          onProgress?.(loaded, total || loaded);
+          return { name: entry.name, bytes };
+        }
+        const chunks: Uint8Array[] = [];
+        let own = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          chunks.push(value);
+          own += value.length;
+          loaded += value.length;
+          onProgress?.(loaded, total);
+        }
+        const bytes = new Uint8Array(own);
+        let offset = 0;
+        for (const chunk of chunks) {
+          bytes.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return { name: entry.name, bytes: bytes.buffer as ArrayBuffer };
       })
     );
     await install.call(port, fonts);

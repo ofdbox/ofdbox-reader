@@ -8,6 +8,7 @@
   import { strings } from '../lib/strings';
   import { displayNameOf, formatOpenedAt, sourceLabelOf } from '../lib/format';
   import { ensureCjkFonts, needsCjkFonts } from '../lib/fonts';
+  import { perfMark, perfReset } from '../lib/perf';
   import { isPasswordError } from '../lib/port';
   import { uiLog } from '../lib/ui-log';
   import type { ReaderPort } from '../lib/port';
@@ -123,8 +124,37 @@
 
   /** Browser: open the picked file through bytes. */
   async function openFile(file: File, password?: string): Promise<void> {
+    perfReset();
+    step = `读取文件…`;
+    let started = performance.now();
     const bytes = await file.arrayBuffer();
-    const info = await port.open({ name: file.name, bytes, password });
+    perfMark('file read', performance.now() - started);
+    step = '解析文档…';
+    started = performance.now();
+    let info = await port.open({ name: file.name, bytes, password });
+    perfMark('engine open', performance.now() - started);
+    // The bundled faces are 8 MB, and most documents embed what they need, so load them only
+    // when the engine reports missing fonts and reopen with them in place. Opening first is
+    // what makes the first open of a small document instant.
+    if (info.hasMissingFonts && port.setFonts && needsCjkFonts(file.name)) {
+      try {
+        step = '加载字体 0%';
+        started = performance.now();
+        await ensureCjkFonts(port, (loaded, total) => {
+          step =
+            total > 0
+              ? `加载字体 ${Math.round((loaded / total) * 100)}%`
+              : `加载字体 ${(loaded / 1048576).toFixed(1)} MB`;
+        });
+        perfMark('fonts', performance.now() - started);
+        step = '重新解析…';
+        started = performance.now();
+        info = await port.open({ name: file.name, bytes, password });
+        perfMark('reopen', performance.now() - started);
+      } catch {
+        showToast('字体加载失败，排版可能不完整');
+      }
+    }
     const path = (file as File & { path?: string }).path ?? file.name;
     finishOpen(info, file.name, path, file.size);
   }
@@ -141,13 +171,6 @@
   async function openPickedFile(file: File): Promise<void> {
     busy = true;
     try {
-      if (needsCjkFonts(file.name)) {
-        try {
-          await ensureCjkFonts(port);
-        } catch {
-          showToast('字体加载失败，排版可能不完整');
-        }
-      }
       await openFile(file);
     } catch (error) {
       if (isPasswordError(error)) {
@@ -159,6 +182,7 @@
       }
     } finally {
       busy = false;
+      step = '';
     }
   }
 
@@ -331,10 +355,19 @@
       <Icon name="folder" size={16} />
       {busy ? '打开中…' : strings.openDocument}
     </button>
-    {#if step}
+    {#if step && !busy}
       <p class="step">{step}</p>
     {/if}
   </section>
+
+  {#if busy}
+    <div class="busy-overlay" role="status" aria-live="polite">
+      <div class="busy-card">
+        <span class="busy-spinner"></span>
+        <span class="busy-text">{step || '正在打开文档…'}</span>
+      </div>
+    </div>
+  {/if}
 
   <section class="recent">
     <div class="recent-head">
@@ -381,6 +414,42 @@
 />
 
 <style>
+  .busy-overlay {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--bg) 72%, transparent);
+    backdrop-filter: blur(2px);
+    z-index: 30;
+  }
+
+  .busy-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 18px;
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: var(--shadow-page);
+    font-size: 13px;
+  }
+
+  .busy-spinner {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, currentColor 25%, transparent);
+    border-top-color: currentColor;
+    animation: busy-spin 0.8s linear infinite;
+  }
+
+  @keyframes busy-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   .step {
     margin: 10px 0 0;
     font-size: 12px;
@@ -416,6 +485,7 @@
   }
 
   .body {
+    position: relative;
     flex: 1 1 auto;
     overflow: auto;
     padding: 16px 20px 0;
