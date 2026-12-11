@@ -246,6 +246,7 @@
     inflight.clear();
     inflightPromises.clear();
     // Layers belong to the document that was rendered when they were captured.
+    firstPaint = false;
     const fresh = ++layerSeq;
     layers = [{ id: fresh, zoom: reader.zoom }];
     layerPages = { [fresh]: [] };
@@ -425,6 +426,9 @@
       const bitmap = findBitmap(input.slot.key);
       if (bitmap) drawTile(canvas, bitmap);
       if (!bitmaps.has(keyId(input.slot.key))) requestTile(input.slot.key);
+      // The bitmap may have arrived before this canvas existed; with it painted the layer can
+      // finally replace the previous one.
+      releaseLayers();
     };
 
     attach(initial);
@@ -465,6 +469,11 @@
    * Plain data plus a version counter, deliberately: writing a $state proxy from the sync
    * path made the effect that calls it re-run forever.
    */
+  /** `?layers=single` keeps only the newest layer, to compare against the swap. */
+  const useLayers =
+    new URLSearchParams(window.location.search).get('layers') !== 'single';
+  /** False until the first layer has painted: the stage is covered until then. */
+  let firstPaint = $state(false);
   let layers: TileLayerView[] = [{ id: 0, zoom: 1 }];
   let layersVersion = $state(0);
   /** Pages per layer. Reactive, because that is what the template iterates. */
@@ -490,6 +499,13 @@
   function startLayer(nextZoom: number): void {
     const id = ++layerSeq;
     layerStartedAt = Date.now();
+    if (!useLayers) {
+      layers = [{ id, zoom: nextZoom }];
+      layerPages = { [id]: [] };
+      activeLayer = id;
+      touchLayers();
+      return;
+    }
     layers.push({ id, zoom: nextZoom });
     layerPages[id] = [];
     activeLayer = id;
@@ -506,26 +522,39 @@
     }, 8000);
   }
 
-  /** Drops the older layers once the active one has painted the tiles on screen. */
-  function releaseLayers(): void {
-    if (layers.length <= 1) return;
-    const active = layers.find((candidate) => candidate.id === activeLayer);
-    const el = stage;
+  /** Whether the tiles the reader can see are painted for the active layer. */
+  function layerPainted(): boolean {
+    if (imgTiles) {
+      // Image tiles load themselves; a short grace period is the only signal available.
+      return layerStartedAt > 0 && Date.now() - layerStartedAt > 250;
+    }
     const pages = layerPages[activeLayer] ?? [];
-    if (!active || !el || pages.length === 0) return;
+    const el = stage;
+    if (!el || pages.length === 0) return false;
     const top = el.scrollTop;
     const bottom = top + (el.clientHeight || viewport.h);
-    const ready = imgTiles
-      ? // Image tiles are loaded by the element itself; give them a moment and then swap.
-        Date.now() - layerStartedAt > 400
-      : pages.every((page) => {
-          const visible = page.slots.filter((slot) => {
-            const y = page.y + slot.y;
-            return y + slot.h > top && y < bottom;
-          });
-          return visible.length === 0 || visible.every((slot) => bitmaps.has(keyId(slot.key)));
-        });
-    if (!ready) return;
+    return pages.every((page) => {
+      const visible = page.slots.filter((slot) => {
+        const y = page.y + slot.y;
+        return y + slot.h > top && y < bottom;
+      });
+      // A cached bitmap is not enough: the canvas that shows it may not exist yet (the layer
+      // renders one frame after the tiles arrive), and dropping the old layer then shows an
+      // empty page for a frame.
+      return (
+        visible.length === 0 ||
+        visible.every(
+          (slot) => bitmaps.has(keyId(slot.key)) && canvasesFor(slot.key).length > 0
+        )
+      );
+    });
+  }
+
+  /** Lifts the cover and drops the older layers once the active one is painted. */
+  function releaseLayers(): void {
+    if (!layerPainted()) return;
+    if (!firstPaint) firstPaint = true;
+    if (layers.length <= 1) return;
     layers = layers.filter((candidate) => candidate.id === activeLayer);
     touchLayers();
     uiLog(`layer ${activeLayer} ready, older layers dropped`);
@@ -1148,6 +1177,7 @@
 </script>
 
 {#snippet stageView()}
+  <div class="stage-wrap">
   <main
     class="stage"
     class:pannable={canPan}
@@ -1221,6 +1251,8 @@
       {/each}
     </div>
   </main>
+    <div class="paint-cover" class:gone={firstPaint}></div>
+  </div>
   {#if selectionToolbar && selection?.text}
     <div
       class="selection-bar"
@@ -1993,6 +2025,27 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
+  }
+
+  .stage-wrap {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  /* Covers the stage until the first page has painted, so opening never flashes blank. */
+  .paint-cover {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: var(--stage);
+    pointer-events: none;
+    transition: opacity 180ms ease;
+  }
+
+  .paint-cover.gone {
+    opacity: 0;
   }
 
   .stage {

@@ -216,6 +216,27 @@ impl Engine {
         Ok(image.map(|image| bitmap_object(image.width, image.height, &image.data)))
     }
 
+    /// PNG bytes of one tile, or `null` when the tile is out of range or stale.
+    ///
+    /// The browser decodes this directly, so the readback never copies a megabyte of pixels
+    /// into JavaScript the way the RGBA entry point does.
+    #[wasm_bindgen(js_name = tilePng)]
+    pub fn tile_png(
+        &mut self,
+        page: u32,
+        dpi: u32,
+        col: u32,
+        row: u32,
+        generation: f64,
+    ) -> Result<Option<Vec<u8>>, JsValue> {
+        let key = ofdbox_reader_view::TileKey::new(page as usize, dpi, col, row);
+        let bytes = self
+            .source
+            .tile_png(key, generation as u64)
+            .map_err(js_error)?;
+        Ok(bytes)
+    }
+
     /// RGBA8 thumbnail whose longest edge is `max_dimension` device pixels.
     #[wasm_bindgen]
     pub fn thumbnail(&mut self, page: usize, max_dimension: u32) -> Result<JsValue, JsValue> {

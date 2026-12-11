@@ -62,6 +62,7 @@ interface WasmEngine {
   pageCount(): number;
   generation(): number;
   tile(page: number, dpi: number, col: number, row: number, generation: number): BitmapPayload | undefined;
+  tilePng(page: number, dpi: number, col: number, row: number, generation: number): Uint8Array | undefined;
   thumbnail(page: number, maxDimension: number): BitmapPayload;
   renderPage(page: number, dpi: number): BitmapPayload;
   outline(): RawOutline[];
@@ -217,6 +218,18 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
     },
 
     async tile(key: TileKey) {
+      // PNG first: the engine hands over tens of kilobytes and the browser decodes them,
+      // instead of copying a megabyte of RGBA into a Uint8ClampedArray per tile.
+      const png = engine.tilePng(key.page, key.dpi, key.col, key.row, generation);
+      if (!png) throw new PortError('stale tile', 'engine');
+      try {
+        // Own the buffer: the wasm view points into linear memory.
+        const bytes = new Uint8Array(png);
+        return await createImageBitmap(new Blob([bytes.buffer], { type: 'image/png' }));
+      } catch {
+        /* fall through to the RGBA path below */
+      }
+
       const payload = engine.tile(key.page, key.dpi, key.col, key.row, generation);
       if (!payload) throw new PortError('stale tile', 'engine');
       return toBitmap(payload);
