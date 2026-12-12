@@ -115,6 +115,28 @@ fn clock_generation() -> u64 {
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(1)
 }
+/// Name a document shows in the title bar.
+///
+/// The shell keeps a document opened through a content URI as a copy in its cache, named
+/// hash-name so two sources cannot collide. That prefix is plumbing, so it is dropped here.
+fn document_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".to_owned());
+    match name.split_once('-') {
+        Some((prefix, rest))
+            if !rest.is_empty()
+                && prefix.len() == 16
+                && prefix
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit()) =>
+        {
+            rest.to_owned()
+        }
+        _ => name,
+    }
+}
 /// Build the rasterizer for a backend, falling back to the CPU path when wgpu is unavailable.
 fn build_source(budget_bytes: usize, backend: BackendKind) -> TileSource {
     if backend == BackendKind::Wgpu {
@@ -241,10 +263,7 @@ impl Engine {
 
     /// Open a document from disk without copying it into a JS buffer.
     pub fn open_path(&self, path: &Path, password: Option<String>) -> Result<DocInfo, EngineError> {
-        let name = path
-            .file_name()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document".to_owned());
+        let name = document_name(path);
         let bytes =
             std::fs::read(path).map_err(|error| EngineError::new("io", error.to_string()))?;
         self.open_bytes(&name, bytes, password)
