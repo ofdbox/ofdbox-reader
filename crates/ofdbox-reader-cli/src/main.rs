@@ -8,6 +8,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use font::SystemFonts;
+
+/// Font directories given with --font-dir; empty means the system ones.
+static FONT_DIRS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
 use ofdbox_folio::docx::{
     DocxReadOptions, DocxWriteOptions, read_flow_path, write_flow_with_report,
 };
@@ -98,6 +101,10 @@ struct ConvertArgs {
     /// Write the summary and failure details to a file.
     #[arg(long)]
     report: Option<PathBuf>,
+
+    /// Directory searched for substitute fonts instead of the system ones; repeatable.
+    #[arg(long = "font-dir")]
+    font_dirs: Vec<PathBuf>,
 }
 
 struct Stats {
@@ -125,6 +132,8 @@ fn run() -> Result<()> {
     let Cli {
         command: Command::Convert(args),
     } = Cli::parse();
+    // The engine asks this list first when a document names a font it does not embed.
+    let _ = FONT_DIRS.set(args.font_dirs.clone());
     if !(args.dpi.is_finite() && args.dpi > 0.0) {
         anyhow::bail!("--dpi must be a positive number");
     }
@@ -452,6 +461,10 @@ fn select_fixed_pages(mut fixed: FixedDocument, pages: &PageSpec) -> Result<Fixe
 }
 
 fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
+    let font_provider: Box<dyn ofdbox_folio::ir::FontProvider> = match FONT_DIRS.get() {
+        Some(dirs) if !dirs.is_empty() => Box::new(SystemFonts::with_dirs(dirs.clone())),
+        _ => Box::new(SystemFonts::new()),
+    };
     Ok(Document::open_path(
         file,
         OpenOptions {
@@ -460,7 +473,7 @@ fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
                 InputFormat::Pdf => SourceFormat::Pdf,
                 InputFormat::Docx => anyhow::bail!("DOCX does not use the Document open path"),
             }),
-            font_provider: Some(Box::new(SystemFonts::new())),
+            font_provider: Some(font_provider),
             ..OpenOptions::default()
         },
     )?)
