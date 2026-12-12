@@ -65,5 +65,9 @@ name = "preview_test"
 required-features = ["render-service"]
 
 [[example]]
+name = "zigzag_bench"
+required-features = ["wgpu27", "render-service"]
+
+[[example]]
 name = "wgpu_device_test"
 required-features = ["wgpu27"]
