@@ -776,10 +776,30 @@ fn unique_stem(path: &Path, used: &mut HashSet<String>) -> String {
             }
         })
         .collect::<String>()
-        .trim_matches('_')
+        // A name that ends in a dot or a space is legal on other systems and impossible on
+        // Windows: the path is silently "not found". Titles like "...普法讲师团的..." hit this.
+        .trim_matches(|character| matches!(character, '_' | '.' | ' '))
         .to_owned();
+    // A long document title becomes a long path, and Windows refuses one past 260 characters:
+    // a government notice with a full committee name in it could not be written at all. Keep a
+    // hash of the original so two titles that only differ at the end stay distinct.
+    const MAX_STEM: usize = 64;
+    let base = if base.chars().count() > MAX_STEM {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in base.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let keep: String = base.chars().take(MAX_STEM - 9).collect();
+        format!("{keep}-{:08x}", hash as u32)
+    } else {
+        base
+    };
     let mut candidate = if base.is_empty() {
         "document".to_owned()
+    } else if is_reserved_device_name(&base) {
+        // CON, NUL, COM1 and friends name devices, and a file cannot use them.
+        format!("{base}_")
     } else {
         base
     };
@@ -789,6 +809,16 @@ fn unique_stem(path: &Path, used: &mut HashSet<String>) -> String {
         candidate = format!("{}_{index}", candidate);
     }
     candidate
+}
+
+/// Whether the name is one of the reserved device names Windows refuses to use for a file.
+fn is_reserved_device_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let stem = upper.split('.').next().unwrap_or("");
+    matches!(stem, "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
 }
 
 fn extension(path: &Path) -> String {
