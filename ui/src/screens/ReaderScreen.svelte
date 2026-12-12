@@ -12,6 +12,7 @@
   import type { MoreAction } from '../lib/more-actions';
   import { isTauri } from '../lib/engine-select';
   import { uiLog } from '../lib/ui-log';
+  import { copyText } from '../lib/clipboard';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
   import {
     app,
@@ -1058,7 +1059,7 @@
   async function copySelection(): Promise<void> {
     if (!selection?.text) return;
     try {
-      await navigator.clipboard.writeText(selection.text);
+      if (!(await copyText(selection.text))) throw new Error('clipboard refused');
       showToast(`已复制 ${selection.text.length} 个字符`);
     } catch {
       showToast('复制失败');
