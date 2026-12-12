@@ -249,6 +249,11 @@
     inflightPromises.clear();
     // Layers belong to the document that was rendered when they were captured.
     firstPaint = false;
+    // The cover lifts when the layer has had time to paint. That clock only started on a zoom,
+    // so a freshly opened document kept the cover on screen for good - a blank page under the
+    // toolbar whenever the tiles are images (the native shells).
+    layerStartedAt = Date.now();
+    imgPainted = 0;
     const fresh = ++layerSeq;
     layers = [{ id: fresh, zoom: reader.zoom }];
     layerPages = { [fresh]: [] };
@@ -497,6 +502,8 @@
 
   /** Starts a layer for the zoom about to be applied, keeping the current one on screen. */
   let layerStartedAt = 0;
+  /** Tiles that have decoded as images; the cover waits for the first one. */
+  let imgPainted = 0;
 
   function startLayer(nextZoom: number): void {
     const id = ++layerSeq;
@@ -527,8 +534,10 @@
   /** Whether the tiles the reader can see are painted for the active layer. */
   function layerPainted(): boolean {
     if (imgTiles) {
-      // Image tiles load themselves; a short grace period is the only signal available.
-      return layerStartedAt > 0 && Date.now() - layerStartedAt > 250;
+      // Image tiles load themselves. Wait for the first one, with a grace period so a document
+      // whose tiles all fail still uncovers the stage (and its error handling).
+      if (layerStartedAt === 0) return false;
+      return imgPainted > 0 || Date.now() - layerStartedAt > 1500;
     }
     const pages = layerPages[activeLayer] ?? [];
     const el = stage;
@@ -1260,6 +1269,10 @@
                     fetchpriority={slot.priority === 0 ? 'high' : 'low'}
                     draggable="false"
                     style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
+                    onload={() => {
+                      imgPainted += 1;
+                      if (!firstPaint) releaseLayers();
+                    }}
                     onerror={() => void retryImgTile(slot.key)}
                   />
                 {:else}
