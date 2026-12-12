@@ -96,6 +96,12 @@ struct State {
     compact: CompactLevel,
     /// Rasterizer for the next document (`with_wgpu` when available).
     backend: BackendKind,
+    /// Generation the current document starts from.
+    ///
+    /// Every open moves it on: a fresh source numbers its tiles from zero again, so without this
+    /// two documents produce identical tile URLs, and the WebView's image cache answers the
+    /// second one with the first document's page.
+    generation_base: u64,
 }
 
 /// Build the rasterizer for a backend, falling back to the CPU path when wgpu is unavailable.
@@ -128,6 +134,7 @@ impl Engine {
                 fallback: None,
                 compact: CompactLevel::Safe,
                 backend: BackendKind::Cpu,
+                generation_base: 0,
             }),
             budget_bytes,
         }
@@ -210,6 +217,11 @@ impl Engine {
             .source
             .open_bytes_with_hints_and_fonts(bytes, password.as_deref(), hints, fonts, fallback)
             .map_err(open_error)?;
+        // The new source numbers its tiles from zero, which would repeat the previous
+        // document's URLs; move this document into its own range before anything is fetched.
+        let generation = state.generation_base.saturating_add(1_000);
+        state.generation_base = generation;
+        state.source.set_generation(generation);
         Ok(doc_info(&state.source, name, count))
     }
 
