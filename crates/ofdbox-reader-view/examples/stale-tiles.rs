@@ -19,7 +19,10 @@ fn main() {
         eprintln!("usage: stale-tiles <first document> <second document> [page]");
         std::process::exit(2);
     };
-    let page: usize = args.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+    let page: usize = args
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
 
     let first_bytes = read(&first);
     let second_bytes = read(&second);
@@ -43,9 +46,18 @@ fn main() {
     let again_hash = hash(&again);
 
     println!("first document tile : {} bytes", first_render.len());
-    println!("reference  (clean)  : {} bytes, hash {reference_hash:016x}", reference.len());
-    println!("second after first  : {} bytes, hash {after_hash:016x}", after.len());
-    println!("second rendered again: {} bytes, hash {again_hash:016x}", again.len());
+    println!(
+        "reference  (clean)  : {} bytes, hash {reference_hash:016x}",
+        reference.len()
+    );
+    println!(
+        "second after first  : {} bytes, hash {after_hash:016x}",
+        after.len()
+    );
+    println!(
+        "second rendered again: {} bytes, hash {again_hash:016x}",
+        again.len()
+    );
 
     if reference_hash != after_hash {
         let differing = after

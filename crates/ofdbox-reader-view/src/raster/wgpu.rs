@@ -112,10 +112,8 @@ impl WgpuRasterizer {
 
     /// Drop the decoded-image and glyph caches while keeping the shared device.
     pub fn reset(&mut self) -> Result<(), RasterError> {
-        self.backend = WgpuBackend::from_shared_with_budget(
-            Arc::clone(&self.context),
-            self.budget.clone(),
-        )?;
+        self.backend =
+            WgpuBackend::from_shared_with_budget(Arc::clone(&self.context), self.budget.clone())?;
         self.cpu_fallback = CpuRasterizer::with_shared_budget(self.budget.clone());
         Ok(())
     }

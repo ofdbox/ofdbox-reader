@@ -18,9 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ofdbox_folio::ir::{
-    CompactLevel, CompactOptions, DiagnosticCode, Page, Scene, TextPosition,
-};
+use ofdbox_folio::ir::{CompactLevel, CompactOptions, DiagnosticCode, Page, Scene, TextPosition};
 use ofdbox_folio::render::RenderPlan;
 use ofdbox_reader_core::{OpenHints, ReaderError, ReaderSession, SearchHitInfo};
 
@@ -672,7 +670,7 @@ fn strip_subset_prefix(name: &str) -> String {
 
 #[cfg(test)]
 mod missing_font_tests {
-    use super::{missing_font_name, strip_subset_prefix, ViewCore};
+    use super::{ViewCore, missing_font_name, strip_subset_prefix};
 
     #[test]
     fn invalidate_drops_the_recorded_names() {

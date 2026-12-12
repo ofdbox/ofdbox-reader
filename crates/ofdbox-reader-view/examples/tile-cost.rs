@@ -21,19 +21,20 @@ fn main() {
         eprintln!("usage: tile-cost <document> [page]");
         std::process::exit(2);
     };
-    let page: usize = args.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+    let page: usize = args
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
     let bytes = std::fs::read(&path).unwrap_or_else(|error| {
         eprintln!("cannot read {path}: {error}");
         std::process::exit(2);
     });
 
     let mut source = TileSource::new(64 * 1024 * 1024);
-    let count = source
-        .open_bytes(bytes)
-        .unwrap_or_else(|error| {
-            eprintln!("cannot open: {error}");
-            std::process::exit(2);
-        });
+    let count = source.open_bytes(bytes).unwrap_or_else(|error| {
+        eprintln!("cannot open: {error}");
+        std::process::exit(2);
+    });
     let sizes = source.core().page_sizes().to_vec();
     let (width_mm, height_mm) = sizes.get(page).copied().unwrap_or((210.0, 297.0));
     println!("{path}: {count} pages, page {page} is {width_mm:.0}x{height_mm:.0} mm");
