@@ -13,6 +13,7 @@
   import { isTauri } from '../lib/engine-select';
   import { uiLog } from '../lib/ui-log';
   import { copyText } from '../lib/clipboard';
+  import { tileMode } from '../lib/tile-mode';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
   import {
     app,
@@ -64,16 +65,18 @@
   const dpr = Math.max(1, Math.min(4, window.devicePixelRatio || 1));
 
   /**
-   * Load tiles as `<img>` instead of decoding a blob and painting a canvas.
+   * How tiles are drawn: an `<img>` pointed at the tile URL, or a canvas painted from a
+   * decoded PNG.
    *
-   * Opt in with `?tiles=img`: the WebView then decodes in its image pipeline and its HTTP
-   * cache replaces the manual bitmap cache. Only shells that can serve a tile URL take part.
+   * The choice is a setting (see `lib/tile-mode`); `?tiles=img|canvas` overrides it for one
+   * session. Only shells that can serve a tile URL take part.
    */
-  const imgTiles = untrack(() => {
-    const mode = new URLSearchParams(window.location.search).get('tiles');
-    if (!port.tileUrl) return false; // the wasm engine hands back bitmaps, not URLs
-    return mode !== 'canvas';
-  });
+  const forcedTileMode = untrack(() =>
+    new URLSearchParams(window.location.search).get('tiles')
+  );
+  const imgTiles = $derived(
+    Boolean(port.tileUrl) && (forcedTileMode ? forcedTileMode === 'img' : $tileMode === 'img')
+  );
   /** Bumped when every tile URL has to be re-requested (a stale generation answered 204). */
   let tileGeneration = $state(0);
   const imgRetries = new Map<string, number>();
@@ -698,6 +701,15 @@
       dropBitmaps();
     }
     syncTiles();
+  });
+
+  /** The tile mode is a setting: switching it rebuilds the pages with the other renderer. */
+  let lastImgTiles = untrack(() => imgTiles);
+  $effect(() => {
+    if (imgTiles === lastImgTiles) return;
+    lastImgTiles = imgTiles;
+    dropBitmaps();
+    scheduleSync();
   });
 
   $effect(() => {

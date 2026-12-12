@@ -1,12 +1,20 @@
 <script lang="ts">
   import { app, reader, setTheme } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
+  import { setTileMode, tileMode } from '../lib/tile-mode';
 
   /** Settings are UI-only until the engine port exposes cache options. */
   let memory = $state<'low' | 'balanced' | 'fast'>('balanced');
 </script>
 
 <div class="body">
+
+  <h3>瓷砖渲染</h3>
+  <div class="seg">
+    <button class:active={$tileMode === 'img'} onclick={() => setTileMode('img')}>图像</button>
+    <button class:active={$tileMode === 'canvas'} onclick={() => setTileMode('canvas')}>画布</button>
+  </div>
+  <p class="note">图像模式交给系统图像管线解码；画布模式的位图由阅读器自己持有，换文档即释放。两者都不写磁盘缓存。</p>
   <h3>阅读模式</h3>
   <div class="seg">
     <button class:active={reader.continuous} onclick={() => (reader.continuous = true)}>连续滚动</button>

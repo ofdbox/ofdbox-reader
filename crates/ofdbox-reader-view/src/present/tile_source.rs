@@ -50,6 +50,9 @@ pub struct SelectionResult {
 /// are visible; beyond this limit parsed pages are released instead of keeping the book in RAM.
 const MAX_RESIDENT_PAGES: usize = 3;
 
+/// Budget for encoded PNG tiles: several screens of a page at high DPI.
+const PNG_CACHE_BUDGET: usize = 8 * 1024 * 1024;
+
 /// Display core + raster backend + tile cache.
 pub struct TileSource {
     core: ViewCore,
@@ -59,6 +62,13 @@ pub struct TileSource {
     cache: TileCache,
     /// Recently requested pages (used to bound resident page contents).
     recent_pages: Vec<u32>,
+    /// Encoded PNG tiles, so a repeated request does not re-encode.
+    ///
+    /// Tile responses are served without a cache header, so the WebView keeps no copy and a
+    /// scroll back depends on this one.
+    png_cache: HashMap<(TileKey, u64), Vec<u8>>,
+    /// Bytes held in png_cache; cleared as a whole when it outgrows the budget.
+    png_bytes: usize,
 }
 
 impl Default for TileSource {
@@ -76,6 +86,8 @@ impl TileSource {
             cpu_thumbnail: CpuRasterizer::new(),
             cache: TileCache::new(budget_bytes),
             recent_pages: Vec::new(),
+            png_cache: HashMap::new(),
+            png_bytes: 0,
         }
     }
 
@@ -89,6 +101,8 @@ impl TileSource {
             cpu_thumbnail: CpuRasterizer::new(),
             cache: TileCache::new(budget_bytes),
             recent_pages: Vec::new(),
+            png_cache: HashMap::new(),
+            png_bytes: 0,
         })
     }
 
@@ -344,10 +358,23 @@ impl TileSource {
         key: TileKey,
         generation: u64,
     ) -> Result<Option<Vec<u8>>, TileSourceError> {
+        if let Some(bytes) = self.png_cache.get(&(key, generation)) {
+            return Ok(Some(bytes.clone()));
+        }
         let Some(image) = self.tile_rgba(key, generation)? else {
             return Ok(None);
         };
-        Ok(Some(encode_png(&image)?))
+        let png = encode_png(&image)?;
+        // Keep small tiles only: a huge one would evict the whole cache for a single entry.
+        if png.len() <= PNG_CACHE_BUDGET / 4 {
+            if self.png_bytes + png.len() > PNG_CACHE_BUDGET {
+                self.png_cache.clear();
+                self.png_bytes = 0;
+            }
+            self.png_bytes += png.len();
+            self.png_cache.insert((key, generation), png.clone());
+        }
+        Ok(Some(png))
     }
 
     /// PNGs of several tiles, rendered with one scene traversal (union + crop).
