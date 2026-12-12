@@ -64,6 +64,8 @@ interface WasmEngine {
   tile(page: number, dpi: number, col: number, row: number, generation: number): BitmapPayload | undefined;
   tilePng(page: number, dpi: number, col: number, row: number, generation: number): Uint8Array | undefined;
   applyFonts(faces: { name: string; bytes: Uint8Array }[]): number;
+  /** Names of the fonts that built pages reported as missing. */
+  missingFonts(): string[];
   thumbnail(page: number, maxDimension: number): BitmapPayload;
   renderPage(page: number, dpi: number): BitmapPayload;
   outline(): RawOutline[];
@@ -265,6 +267,11 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
 
     async refreshGeneration() {
       generation = engine.generation();
+    },
+
+    /** Missing-font names collected while the pages were built. */
+    async missingFonts(): Promise<string[]> {
+      return Array.from(engine.missingFonts());
     },
 
     /** The wasm build only has the CPU rasterizer; compaction applies immediately. */

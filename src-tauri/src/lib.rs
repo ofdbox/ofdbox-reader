@@ -416,6 +416,12 @@ fn engine_generation(state: State<'_, AppState>) -> u64 {
     state.engine.generation()
 }
 
+/// Names of the fonts that built pages reported as missing.
+#[tauri::command]
+fn missing_fonts(state: State<'_, AppState>) -> Vec<String> {
+    state.engine.missing_fonts()
+}
+
 /// Text position under a page point (millimetres); `null` when there is no text there.
 #[tauri::command]
 fn hit_test(
@@ -672,6 +678,7 @@ pub fn run() {
             selection,
             search_stream,
             cancel_search,
+            missing_fonts,
             take_pending_open
         ])
         .register_uri_scheme_protocol("ofdbox", |ctx, request| {

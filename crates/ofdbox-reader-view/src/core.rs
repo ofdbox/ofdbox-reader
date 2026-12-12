@@ -18,7 +18,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ofdbox_folio::ir::{CompactLevel, CompactOptions, Page, Scene, TextPosition};
+use ofdbox_folio::ir::{
+    CompactLevel, CompactOptions, DiagnosticCode, Page, Scene, TextPosition,
+};
 use ofdbox_folio::render::RenderPlan;
 use ofdbox_reader_core::{OpenHints, ReaderError, ReaderSession, SearchHitInfo};
 
@@ -63,6 +65,7 @@ pub struct ViewCore {
     compact_level: CompactLevel,
     compacted: HashMap<u32, Arc<Scene>>,
     plans: HashMap<u32, Arc<RenderPlan>>,
+    missing_fonts: Vec<String>,
 }
 
 impl Default for ViewCore {
@@ -80,6 +83,7 @@ impl ViewCore {
             compact_level: CompactLevel::Safe,
             compacted: HashMap::new(),
             plans: HashMap::new(),
+            missing_fonts: Vec::new(),
         }
     }
 
@@ -175,6 +179,7 @@ impl ViewCore {
         // it would render the previous document's pages.
         self.compacted.clear();
         self.plans.clear();
+        self.missing_fonts.clear();
         self.session.set_compact_level(self.compact_level);
         let page_sizes = self.session.page_sizes()?;
         self.display.reset_for_document(page_sizes);
@@ -440,6 +445,7 @@ impl ViewCore {
             return Ok(Arc::clone(scene));
         }
         let page = self.page(index)?;
+        self.record_missing_fonts(&page);
         let options = CompactOptions::for_level(self.compact_level);
         let (scene, _stats) = page.content.compact_with(&options);
         let scene = Arc::new(scene);
@@ -449,6 +455,30 @@ impl ViewCore {
         }
         self.compacted.insert(key, Arc::clone(&scene));
         Ok(scene)
+    }
+
+    /// Names of the fonts that built pages reported as missing.
+    ///
+    /// The list accumulates across the pages rendered so far, so a UI can offer to load a
+    /// substitute after the first page has been built. It is reset when a document is opened.
+    pub fn missing_fonts(&self) -> &[String] {
+        &self.missing_fonts
+    }
+
+    /// Remember the missing-font diagnostics of a page, without duplicates.
+    fn record_missing_fonts(&mut self, page: &Page) {
+        for diagnostic in &page.content.diagnostics {
+            if !matches!(
+                diagnostic.code,
+                DiagnosticCode::Font | DiagnosticCode::MissingFont
+            ) {
+                continue;
+            }
+            let name = missing_font_name(&diagnostic.message);
+            if !self.missing_fonts.contains(&name) {
+                self.missing_fonts.push(name);
+            }
+        }
     }
 
     /// Builds or reuses a render plan from the compacted display scene.
@@ -605,5 +635,63 @@ mod tests {
         assert_eq!(core.page_count(), 0);
         core.restore_display(display);
         assert_eq!(core.zoom(), 1.5);
+    }
+}
+
+/// Font name carried by a missing-font diagnostic.
+///
+/// The diagnostic messages are written for logs, so the name is recovered from the known
+/// shapes; anything else is kept verbatim rather than dropped.
+fn missing_font_name(message: &str) -> String {
+    let mut text = message;
+    for prefix in ["PDF font missing: ", "text skipped: font "] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            text = rest.strip_suffix(" could not be loaded").unwrap_or(rest);
+            break;
+        }
+    }
+    strip_subset_prefix(text.trim())
+}
+
+/// Drop the six-letter subset tag PDF producers put in front of an embedded font name.
+fn strip_subset_prefix(name: &str) -> String {
+    let bytes = name.as_bytes();
+    if bytes.len() > 7
+        && bytes[6] == b'+'
+        && bytes[..6]
+            .iter()
+            .all(|byte| byte.is_ascii_uppercase() && byte.is_ascii_alphabetic())
+    {
+        return name[7..].to_string();
+    }
+    name.to_string()
+}
+
+#[cfg(test)]
+mod missing_font_tests {
+    use super::{missing_font_name, strip_subset_prefix};
+
+    #[test]
+    fn missing_font_names_are_recovered_from_diagnostics() {
+        assert_eq!(
+            missing_font_name("PDF font missing: ABCDEF+Songti"),
+            "Songti"
+        );
+        assert_eq!(
+            missing_font_name("text skipped: font Courier could not be loaded"),
+            "Courier"
+        );
+        assert_eq!(
+            missing_font_name("3 characters are missing glyphs in the current font"),
+            "3 characters are missing glyphs in the current font"
+        );
+    }
+
+    #[test]
+    fn subset_prefixes_need_six_uppercase_letters() {
+        assert_eq!(strip_subset_prefix("ABCDEF+Song"), "Song");
+        assert_eq!(strip_subset_prefix("ABCDE+Song"), "ABCDE+Song");
+        assert_eq!(strip_subset_prefix("abcdef+Song"), "abcdef+Song");
+        assert_eq!(strip_subset_prefix("Songti"), "Songti");
     }
 }

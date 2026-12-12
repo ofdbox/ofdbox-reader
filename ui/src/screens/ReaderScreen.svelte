@@ -42,6 +42,7 @@
   TileKey,
   TileSlot
 } from '../lib/port';
+  import { ensureCjkFonts } from '../lib/fonts';
 
   interface Props {
     port: ReaderPort;
@@ -553,11 +554,44 @@
   /** Lifts the cover and drops the older layers once the active one is painted. */
   function releaseLayers(): void {
     if (!layerPainted()) return;
-    if (!firstPaint) firstPaint = true;
+    if (!firstPaint) {
+      firstPaint = true;
+      checkMissingFonts();
+    }
     if (layers.length <= 1) return;
     layers = layers.filter((candidate) => candidate.id === activeLayer);
     touchLayers();
     uiLog(`layer ${activeLayer} ready, older layers dropped`);
+  }
+
+  /** Polls the missing-font list once a page is on screen, where the diagnostics exist. */
+  let missingFonts = $state<string[]>([]);
+  let fontBusy = $state(false);
+
+  async function checkMissingFonts(): Promise<void> {
+    if (!port.missingFonts) return;
+    try {
+      missingFonts = await port.missingFonts();
+    } catch {
+      // Diagnostics are best effort.
+    }
+  }
+
+  /** Registers the bundled faces for a document whose pages reported missing fonts. */
+  async function loadMissingFonts(): Promise<void> {
+    if (fontBusy || !port.applyFonts) return;
+    fontBusy = true;
+    try {
+      // Registers the faces on the open document; the engine bumps its generation, so the
+      // pages have to be fetched again.
+      await ensureCjkFonts(port, () => {});
+      missingFonts = [];
+      reader.reloadToken += 1;
+    } catch (error) {
+      uiLog(`font load failed: ${String(error)}`);
+    } finally {
+      fontBusy = false;
+    }
   }
 
   // ------------------------------------------------------------------- layout
@@ -1252,6 +1286,19 @@
     </div>
   </main>
     <div class="paint-cover" class:gone={firstPaint}></div>
+    {#if missingFonts.length > 0}
+      <div class="font-missing" role="status">
+        <span class="font-missing-text">
+          缺少字体：{missingFonts.slice(0, 3).join('、')}{missingFonts.length > 3 ? ' 等' : ''}
+        </span>
+        <button class="font-missing-action" disabled={fontBusy} onclick={() => void loadMissingFonts()}>
+          {fontBusy ? '加载中…' : '加载替代字体'}
+        </button>
+        <button class="font-missing-close" aria-label="忽略" onclick={() => (missingFonts = [])}>
+          <Icon name="x" size={12} />
+        </button>
+      </div>
+    {/if}
   </div>
   {#if selectionToolbar && selection?.text}
     <div
@@ -2046,6 +2093,58 @@
 
   .paint-cover.gone {
     opacity: 0;
+  }
+
+  .font-missing {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: calc(100% - 32px);
+    padding: 7px 8px 7px 12px;
+    border: 1px solid var(--border-2);
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+    transform: translateX(-50%);
+    font-size: 12px;
+    color: var(--text-2);
+  }
+
+  .font-missing-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .font-missing-action {
+    flex: 0 0 auto;
+    padding: 4px 9px;
+    border: 1px solid var(--accent);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--accent);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .font-missing-action:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .font-missing-close {
+    flex: 0 0 auto;
+    display: flex;
+    padding: 3px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-3);
+    cursor: pointer;
   }
 
   .stage {

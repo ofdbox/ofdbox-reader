@@ -172,6 +172,13 @@ export interface ReaderPort {
 
   /** Refreshes the shell generation after a stale response. */
   refreshGeneration?(): Promise<void>;
+  /**
+   * Names of the fonts that built pages reported as missing.
+   *
+   * Fills up as pages are built, so poll it after the first page arrives.
+   * Implementations without a diagnostic surface omit it.
+   */
+  missingFonts?(): Promise<string[]>;
   thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;
   search(query: string): Promise<SearchHit[]>;
   outline(): Promise<OutlineItem[]>;

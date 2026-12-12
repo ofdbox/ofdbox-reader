@@ -431,6 +431,12 @@ impl Engine {
         }
     }
 
+    /// Names of the fonts that built pages reported as missing.
+    pub fn missing_fonts(&self) -> Vec<String> {
+        let state = self.state.lock().expect("engine state");
+        state.source.core().missing_fonts().to_vec()
+    }
+
     /// Release the document; the fonts stay registered for the next open.
     pub fn close(&self) {
         let mut state = self.state.lock().expect("engine state");
@@ -485,6 +491,9 @@ enum Request {
     },
     Generation {
         reply: Sender<u64>,
+    },
+    MissingFonts {
+        reply: Sender<Vec<String>>,
     },
     SetFonts {
         fonts: Vec<(String, Vec<u8>)>,
@@ -802,6 +811,12 @@ impl EngineHandle {
             .unwrap_or(0)
     }
 
+    /// Names of the fonts that built pages reported as missing.
+    pub fn missing_fonts(&self) -> Vec<String> {
+        self.call(|reply| Request::MissingFonts { reply })
+            .unwrap_or_default()
+    }
+
     /// Release the document.
     pub fn close(&self) {
         let _ = self.inner.tx.send(Request::Close);
@@ -865,6 +880,9 @@ fn worker(
             }
             Request::Generation { reply } => {
                 let _ = reply.send(engine.generation());
+            }
+            Request::MissingFonts { reply } => {
+                let _ = reply.send(engine.missing_fonts());
             }
             Request::SetFonts { fonts } => engine.set_fonts(fonts),
             Request::SetCompactLevel { level, reply } => {

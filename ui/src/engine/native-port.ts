@@ -258,6 +258,11 @@ export async function createNativePort(): Promise<ReaderPort> {
       generation = await invoke<number>('engine_generation');
     },
 
+    /** Missing-font names collected while the pages were built. */
+    async missingFonts(): Promise<string[]> {
+      return invoke<string[]>('missing_fonts');
+    },
+
     tileUrl(key: TileKey) {
       return `${base}/tile/${key.page}/${key.dpi}/${key.col}/${key.row}.png?g=${generation}`;
     },

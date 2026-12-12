@@ -242,6 +242,19 @@ impl Engine {
         "cpu".to_owned()
     }
 
+    /// Names of the fonts that built pages reported as missing, as a JS string array.
+    ///
+    /// The list fills up as pages are built, so it is polled after the first tiles arrive.
+    #[wasm_bindgen(js_name = missingFonts)]
+    pub fn missing_fonts(&self) -> Array {
+        let names = self.source.core().missing_fonts();
+        let result = Array::new_with_length(names.len() as u32);
+        for (index, name) in names.iter().enumerate() {
+            result.set(index as u32, JsValue::from_str(name));
+        }
+        result
+    }
+
     /// RGBA8 pixels of one tile, or `null` when the tile is out of range or stale.
     #[wasm_bindgen]
     pub fn tile(
