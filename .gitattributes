@@ -1,0 +1,3 @@
+# provision.sh runs on the Linux host; a CRLF checkout would fail with `$'\r': command not found`.
+*.sh text eol=lf
+deploy/**/*.conf text eol=lf
