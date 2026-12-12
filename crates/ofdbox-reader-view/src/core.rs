@@ -527,6 +527,9 @@ impl ViewCore {
         self.display.invalidate();
         self.compacted.clear();
         self.plans.clear();
+        // The scenes are rebuilt from scratch, so the missing-font list is rebuilt with them:
+        // after a substitute is registered, a font that now resolves must disappear from it.
+        self.missing_fonts.clear();
     }
 
     /// Set the content generation directly.
@@ -669,7 +672,16 @@ fn strip_subset_prefix(name: &str) -> String {
 
 #[cfg(test)]
 mod missing_font_tests {
-    use super::{missing_font_name, strip_subset_prefix};
+    use super::{missing_font_name, strip_subset_prefix, ViewCore};
+
+    #[test]
+    fn invalidate_drops_the_recorded_names() {
+        let mut core = ViewCore::new();
+        core.missing_fonts.push("Songti".to_owned());
+        assert_eq!(core.missing_fonts(), ["Songti"]);
+        core.invalidate();
+        assert!(core.missing_fonts().is_empty());
+    }
 
     #[test]
     fn missing_font_names_are_recovered_from_diagnostics() {
