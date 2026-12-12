@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node ../scripts/stamp-sw.mjs",
     "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1 -Features hayro-syntax",
     "build:web": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1 -Features hayro-syntax && npm run build",
     "preview": "vite preview",
