@@ -84,12 +84,29 @@ fn document_name(path: &str) -> String {
             .next()
             .map(str::to_owned)
     };
+    // A document reopened from the cache is a copy named `hash-original`.
+    let candidate = candidate.map(strip_cached_prefix);
     match candidate {
         Some(name) if name.contains('.') && !name.starts_with('.') => name,
         _ => "document".to_owned(),
     }
 }
 
+/// Drops the hash a cached copy is prefixed with (opened_copy_path writes hash-name).
+fn strip_cached_prefix(name: String) -> String {
+    match name.split_once('-') {
+        Some((prefix, rest))
+            if !rest.is_empty()
+                && prefix.len() == 16
+                && prefix
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit()) =>
+        {
+            rest.to_owned()
+        }
+        _ => name,
+    }
+}
 /// Last path segment of a SAF document id, e.g. `primary:Download/report.pdf` -> `report.pdf`.
 fn saf_document_name(uri: &str) -> Option<String> {
     let rest = match uri.find("/document/") {
