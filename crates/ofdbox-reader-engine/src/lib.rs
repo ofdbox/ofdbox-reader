@@ -96,14 +96,25 @@ struct State {
     compact: CompactLevel,
     /// Rasterizer for the next document (`with_wgpu` when available).
     backend: BackendKind,
-    /// Generation the current document starts from.
+    /// Lowest tile generation this process has not handed out yet.
     ///
-    /// Every open moves it on: a fresh source numbers its tiles from zero again, so without this
-    /// two documents produce identical tile URLs, and the WebView's image cache answers the
-    /// second one with the first document's page.
-    generation_base: u64,
+    /// A fresh source numbers its tiles from zero, so without this two documents produce
+    /// identical tile URLs and the WebView's image cache answers the second with the first
+    /// document's page. It starts at the clock, because tile responses are cached for a year
+    /// and a restarted process would otherwise hand out a range a previous one had cached.
+    next_generation: u64,
 }
 
+/// First tile generation of this process.
+///
+/// Milliseconds since the epoch keep one run of the app away from the URLs another run cached:
+/// tile responses are served immutable for a year, and the WebView cache survives a restart.
+fn clock_generation() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(1)
+}
 /// Build the rasterizer for a backend, falling back to the CPU path when wgpu is unavailable.
 fn build_source(budget_bytes: usize, backend: BackendKind) -> TileSource {
     if backend == BackendKind::Wgpu {
@@ -134,7 +145,7 @@ impl Engine {
                 fallback: None,
                 compact: CompactLevel::Safe,
                 backend: BackendKind::Cpu,
-                generation_base: 0,
+                next_generation: clock_generation(),
             }),
             budget_bytes,
         }
@@ -211,16 +222,19 @@ impl Engine {
         // preset from the settings dialog.
         let backend = state.backend;
         let compact = state.compact;
+        // The source is about to be replaced; its generation is the last one on screen.
+        let previous_generation = state.source.core().generation();
         state.source = build_source(self.budget_bytes, backend);
         state.source.set_compact_level(compact);
         let count = state
             .source
             .open_bytes_with_hints_and_fonts(bytes, password.as_deref(), hints, fonts, fallback)
             .map_err(open_error)?;
-        // The new source numbers its tiles from zero, which would repeat the previous
-        // document's URLs; move this document into its own range before anything is fetched.
-        let generation = state.generation_base.saturating_add(1_000);
-        state.generation_base = generation;
+        // Hand the new document a generation above every one this process has used. Taking the
+        // old source's value covers the bumps a document makes for itself (compaction, fonts),
+        // so the new one can never repeat a URL that is still cached.
+        let generation = previous_generation.max(state.next_generation);
+        state.next_generation = generation.saturating_add(1);
         state.source.set_generation(generation);
         Ok(doc_info(&state.source, name, count))
     }
