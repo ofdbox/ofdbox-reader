@@ -136,6 +136,19 @@ impl Engine {
             .or_else(|| collected.first().map(|(_, bytes)| Arc::clone(bytes)));
         let fallback = self.fallback.clone();
         self.fonts = collected.clone();
+        // Before a document is open these faces are only remembered: `open` hands them to the
+        // session so the layout runs once, against the final font chain, instead of placing the
+        // pages with placeholder metrics and moving everything afterwards.
+        if !self.source.core().is_open() {
+            let result = Object::new();
+            set(
+                &result,
+                "generation",
+                JsValue::from_f64(self.source.core().generation() as f64),
+            );
+            set(&result, "info", JsValue::NULL);
+            return Ok(result.into());
+        }
         let mut page_count = {
             let session = self.source.core_mut().session_mut();
             session
