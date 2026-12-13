@@ -65,7 +65,7 @@ interface WasmEngine {
   tilePng(page: number, dpi: number, col: number, row: number, generation: number): Uint8Array | undefined;
   applyFonts(faces: { name: string; bytes: Uint8Array }[]): {
     generation: number;
-    info: RawDocInfo;
+    info: RawDocInfo | null;
   };
   /** Names of the fonts that built pages reported as missing. */
   missingFonts(): string[];
@@ -266,13 +266,17 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
     },
 
     /** Registers faces on the open document and returns the new generation. */
-    applyFonts(fonts: FontFaceInput[]): { generation: number; info: DocInfo } {
+    applyFonts(fonts: FontFaceInput[]): { generation: number; info: DocInfo | null } {
       const result = engine.applyFonts(
         fonts.map((font) => ({ name: font.name, bytes: new Uint8Array(font.bytes) }))
       );
       generation = result.generation;
       // A flow document is laid out again once the faces arrive, so the page list may differ.
-      return { generation: result.generation, info: normalizeInfo(result.info) };
+      // No document open yet: the faces are remembered for the next open.
+      return {
+        generation: result.generation,
+        info: result.info ? normalizeInfo(result.info) : null,
+      };
     },
 
     async refreshGeneration() {

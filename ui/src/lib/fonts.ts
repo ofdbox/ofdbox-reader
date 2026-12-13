@@ -152,7 +152,7 @@ export function ensureCjkFonts(
     // again once the faces exist, and their page count can change.
     let lastInfo: DocInfo | undefined;
     const apply = async (faces: { name: string; bytes: ArrayBuffer }[]) => {
-      if (port.applyFonts) lastInfo = port.applyFonts(faces).info;
+      if (port.applyFonts) lastInfo = port.applyFonts(faces).info ?? undefined;
       else await install.call(port, faces);
     };
     if (fromDisk.length > 0) await apply(fromDisk);
