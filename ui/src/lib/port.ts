@@ -168,7 +168,7 @@ export interface ReaderPort {
    *
    * Lets the reader add a font once it arrives instead of reopening the document.
    */
-  applyFonts?(faces: FontFaceInput[]): number;
+  applyFonts?(faces: FontFaceInput[]): { generation: number; info: DocInfo };
 
   /** Refreshes the shell generation after a stale response. */
   refreshGeneration?(): Promise<void>;

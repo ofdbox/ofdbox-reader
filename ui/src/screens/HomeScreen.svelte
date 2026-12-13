@@ -145,7 +145,7 @@
       try {
         step = '加载字体 0%';
         started = performance.now();
-        await ensureCjkFonts(
+        const relaid = await ensureCjkFonts(
           port,
           (loaded, total) => {
             step =
@@ -160,6 +160,9 @@
         // reader repaint the pages that were already drawn without them.
         if (port.applyFonts) {
           await port.refreshGeneration?.();
+          // A flow document was laid out again with the faces in place, so its page list may
+          // differ from the one the first open produced.
+          if (relaid && relaid.pageCount !== info.pageCount) info = relaid;
           reader.reloadToken += 1;
         } else {
           step = '重新解析…';

@@ -52,6 +52,8 @@ pub struct Engine {
     fonts: Vec<(String, Arc<[u8]>)>,
     /// Face used when a document names a font that is not embedded and not provided.
     fallback: Option<Arc<[u8]>>,
+    /// Name of the open document, so a re-layout can report it back.
+    name: String,
 }
 
 #[wasm_bindgen]
@@ -70,6 +72,7 @@ impl Engine {
             budget_bytes,
             fonts: Vec::new(),
             fallback: None,
+            name: String::new(),
         }
     }
 
@@ -105,11 +108,12 @@ impl Engine {
 
     /// Register font faces on the *open* document and repaint.
     ///
-    /// The document is not parsed again: the session installs the faces, clears its shaped
-    /// text, and the display generation is bumped so the tiles are re-rendered. Returns the new
-    /// generation, which the caller needs to re-request tiles.
+    /// The document is not parsed again: the session installs the faces, and a flow document
+    /// (DOCX, Markdown) is laid out again because its pages were built against the fonts that
+    /// existed at open. Returns the new generation, which the caller needs to re-request tiles,
+    /// and the page count, which a re-layout can change.
     #[wasm_bindgen(js_name = applyFonts)]
-    pub fn apply_fonts(&mut self, fonts: JsValue) -> Result<f64, JsValue> {
+    pub fn apply_fonts(&mut self, fonts: JsValue) -> Result<JsValue, JsValue> {
         let array = Array::from(&fonts);
         let mut collected: Vec<(String, Arc<[u8]>)> = Vec::with_capacity(array.length() as usize);
         for index in 0..array.length() {
@@ -132,19 +136,40 @@ impl Engine {
             .or_else(|| collected.first().map(|(_, bytes)| Arc::clone(bytes)));
         let fallback = self.fallback.clone();
         self.fonts = collected.clone();
-        let session = self.source.core_mut().session_mut();
-        session
-            .set_local_fonts_shared(collected)
-            .map_err(|error| js_error(&error.to_string()))?;
-        // The family map only matches by name; a document that asks for something nobody
-        // provides still needs the fallback face, or it renders no text at all.
-        if let Some(bytes) = fallback {
+        let page_count = {
+            let session = self.source.core_mut().session_mut();
             session
-                .set_fallback_font_shared(bytes)
+                .set_local_fonts_shared(collected)
                 .map_err(|error| js_error(&error.to_string()))?;
-        }
+            // The family map only matches by name; a document that asks for something nobody
+            // provides still needs the fallback face, or it renders no text at all.
+            if let Some(bytes) = fallback {
+                session
+                    .set_fallback_font_shared(bytes)
+                    .map_err(|error| js_error(&error.to_string()))?;
+            }
+            // A flow document was laid out against whatever fonts existed at open - usually none
+            // on the web - so the pages it holds are placeholders. Lay it out again now that the
+            // faces are here; paged formats return their current count untouched.
+            session
+                .relayout()
+                .map_err(|error| js_error(&error.to_string()))?
+        };
         self.source.invalidate();
-        Ok(self.source.core().generation() as f64)
+        // The re-layout can change the page count and the page sizes, so the caller gets the
+        // whole `DocInfo` back rather than a count it cannot turn into a layout.
+        let result = Object::new();
+        set(
+            &result,
+            "generation",
+            JsValue::from_f64(self.source.core().generation() as f64),
+        );
+        set(
+            &result,
+            "info",
+            self.doc_info(&self.name, page_count).into(),
+        );
+        Ok(result.into())
     }
 
     /// Open a document from bytes; returns the `DocInfo` object.
@@ -159,6 +184,7 @@ impl Engine {
         password: Option<String>,
     ) -> Result<JsValue, JsValue> {
         let password = password.as_deref();
+        self.name = name.clone();
         let count = if is_markdown(&name) {
             let hints = ofdbox_reader_view::OpenHints {
                 format: Some(ofdbox_reader_view::SourceFormat::Markdown),
@@ -186,8 +212,14 @@ impl Engine {
                 )
                 .map_err(open_error)?
         };
+        let info = self.doc_info(&name, count);
+        Ok(info.into())
+    }
+
+    /// `DocInfo` of the open document, as the JavaScript side expects it.
+    fn doc_info(&self, name: &str, count: usize) -> Object {
         let info = Object::new();
-        set(&info, "name", JsValue::from_str(&name));
+        set(&info, "name", JsValue::from_str(name));
         set(&info, "pageCount", JsValue::from_f64(count as f64));
         set(
             &info,
@@ -208,7 +240,7 @@ impl Engine {
             "outline",
             outline_array(self.source.core().session().outline()).into(),
         );
-        Ok(info.into())
+        info
     }
 
     /// Number of pages in the open document.

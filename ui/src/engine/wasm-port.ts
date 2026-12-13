@@ -63,7 +63,10 @@ interface WasmEngine {
   generation(): number;
   tile(page: number, dpi: number, col: number, row: number, generation: number): BitmapPayload | undefined;
   tilePng(page: number, dpi: number, col: number, row: number, generation: number): Uint8Array | undefined;
-  applyFonts(faces: { name: string; bytes: Uint8Array }[]): number;
+  applyFonts(faces: { name: string; bytes: Uint8Array }[]): {
+    generation: number;
+    info: RawDocInfo;
+  };
   /** Names of the fonts that built pages reported as missing. */
   missingFonts(): string[];
   thumbnail(page: number, maxDimension: number): BitmapPayload;
@@ -199,6 +202,18 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
   const engine = new glue.Engine(options.budgetMb ?? 32);
   let generation = engine.generation();
 
+  /** One shape for the document metadata, whether it came from `open` or a re-layout. */
+  function normalizeInfo(info: RawDocInfo): DocInfo {
+    return {
+      name: info.name,
+      pageCount: info.pageCount,
+      pageSizesMm: info.pageSizesMm,
+      hasMissingFonts: info.hasMissingFonts,
+      encrypted: false,
+      outline: flattenOutline(info.outline),
+    };
+  }
+
   return {
     kind: 'wasm',
 
@@ -210,14 +225,7 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
         throw toPortError(error);
       }
       generation = engine.generation();
-      return {
-        name: info.name,
-        pageCount: info.pageCount,
-        pageSizesMm: info.pageSizesMm,
-        hasMissingFonts: info.hasMissingFonts,
-        encrypted: false,
-        outline: flattenOutline(info.outline)
-      };
+      return normalizeInfo(info);
     },
 
     async tile(key: TileKey) {
@@ -258,11 +266,13 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
     },
 
     /** Registers faces on the open document and returns the new generation. */
-    applyFonts(fonts: FontFaceInput[]): number {
-      generation = engine.applyFonts(
+    applyFonts(fonts: FontFaceInput[]): { generation: number; info: DocInfo } {
+      const result = engine.applyFonts(
         fonts.map((font) => ({ name: font.name, bytes: new Uint8Array(font.bytes) }))
       );
-      return generation;
+      generation = result.generation;
+      // A flow document is laid out again once the faces arrive, so the page list may differ.
+      return { generation: result.generation, info: normalizeInfo(result.info) };
     },
 
     async refreshGeneration() {

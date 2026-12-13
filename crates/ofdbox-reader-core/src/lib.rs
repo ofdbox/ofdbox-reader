@@ -356,6 +356,28 @@ impl SharedFontProvider {
         }
     }
 
+    /// Current locally registered faces, so a re-layout can open the document again with them.
+    fn local_fonts(&self) -> Vec<(String, Arc<[u8]>)> {
+        self.state
+            .lock()
+            .map(|state| {
+                state
+                    .fonts
+                    .iter()
+                    .map(|(name, bytes)| (name.clone(), Arc::clone(bytes)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Current fallback face, if one was registered.
+    fn fallback_font(&self) -> Option<Arc<[u8]>> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| state.fallback.clone())
+    }
+
     fn set_fonts(&self, fonts: HashMap<String, Arc<[u8]>>) {
         if let Ok(mut state) = self.state.lock() {
             state.fonts = fonts;
@@ -633,6 +655,21 @@ impl ReaderDocument {
     ///
     /// The desktop keeps both a text session and a tile display core, so font bytes
     /// are shared through [`Arc`] instead of copying a full CJK font twice.
+    /// Source format of the open document.
+    pub fn format(&self) -> ofdbox_folio::ir::SourceFormat {
+        self.text.format()
+    }
+
+    /// Faces registered locally, so a re-layout can open the document again with them.
+    pub fn local_fonts(&self) -> Vec<(String, Arc<[u8]>)> {
+        self.fonts.local_fonts()
+    }
+
+    /// Fallback face, if one was registered.
+    pub fn fallback_font(&self) -> Option<Arc<[u8]>> {
+        self.fonts.fallback_font()
+    }
+
     pub fn set_local_fonts_shared(&mut self, fonts: Vec<(String, Arc<[u8]>)>) {
         self.fonts.set_fonts(font_map(fonts));
         self.text.clear_cache();
@@ -1274,6 +1311,27 @@ fn lookup_local_font(
 
     None
 }
+/// Where an open document came from.
+///
+/// Kept for [`ReaderSession::relayout`]: flow formats are laid out at open time against the
+/// fonts that exist then, so the same input has to be run again once more fonts are registered.
+#[derive(Clone)]
+enum OpenSource {
+    /// Bytes handed in by the caller.
+    Bytes {
+        bytes: Vec<u8>,
+        password: Option<String>,
+        hints: OpenHints,
+    },
+    /// Path the shell opened directly.
+    #[cfg(not(target_arch = "wasm32"))]
+    Path {
+        path: std::path::PathBuf,
+        password: Option<String>,
+        hints: OpenHints,
+    },
+}
+
 /// One reading session.
 pub struct ReaderSession {
     document: Option<ReaderDocument>,
@@ -1282,6 +1340,10 @@ pub struct ReaderSession {
     thumbnail_options: ThumbnailOptions,
     font_policy: FontMatchPolicy,
     compact_level: CompactLevel,
+    /// Input the document was opened from, so `relayout` can run it again with the fonts that
+    /// arrived afterwards. Flow formats (DOCX, Markdown) are laid out at open time, so a font
+    /// injected later has no effect until the layout runs again.
+    source: Option<OpenSource>,
 }
 
 impl Default for ReaderSession {
@@ -1293,6 +1355,7 @@ impl Default for ReaderSession {
             thumbnail_options: ThumbnailOptions::default(),
             font_policy: FontMatchPolicy::default(),
             compact_level: CompactLevel::Safe,
+            source: None,
         }
     }
 }
@@ -1348,6 +1411,11 @@ impl ReaderSession {
         bytes: Vec<u8>,
         password: Option<&str>,
     ) -> Result<usize, ReaderError> {
+        self.source = Some(OpenSource::Bytes {
+            bytes: bytes.clone(),
+            password: password.map(str::to_owned),
+            hints: OpenHints::default(),
+        });
         let mut document = ReaderDocument::open_bytes_with_password(bytes, password)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
@@ -1365,6 +1433,11 @@ impl ReaderSession {
         fonts: Vec<(String, Arc<[u8]>)>,
         fallback: Option<Arc<[u8]>>,
     ) -> Result<usize, ReaderError> {
+        self.source = Some(OpenSource::Bytes {
+            bytes: bytes.clone(),
+            password: password.map(str::to_owned),
+            hints: OpenHints::default(),
+        });
         let mut document = ReaderDocument::open_bytes_with_fonts(bytes, password, fonts, fallback)?;
         let count = document.page_count();
         document.set_font_policy(self.font_policy.clone());
@@ -1383,6 +1456,11 @@ impl ReaderSession {
         fonts: Vec<(String, Arc<[u8]>)>,
         fallback: Option<Arc<[u8]>>,
     ) -> Result<usize, ReaderError> {
+        self.source = Some(OpenSource::Bytes {
+            bytes: bytes.clone(),
+            password: password.map(str::to_owned),
+            hints: hints.clone(),
+        });
         let mut document = ReaderDocument::open_bytes_with_hints_and_fonts(
             bytes, password, hints, fonts, fallback,
         )?;
@@ -1412,6 +1490,11 @@ impl ReaderSession {
         hints: OpenHints,
         cache: ReaderCacheOptions,
     ) -> Result<usize, ReaderError> {
+        self.source = Some(OpenSource::Bytes {
+            bytes: bytes.clone(),
+            password: password.map(str::to_owned),
+            hints: hints.clone(),
+        });
         let mut document =
             ReaderDocument::open_bytes_with_hints_and_cache(bytes, password, hints, cache)?;
         let count = document.page_count();
@@ -1431,6 +1514,11 @@ impl ReaderSession {
         hints: OpenHints,
         cache: ReaderCacheOptions,
     ) -> Result<usize, ReaderError> {
+        self.source = Some(OpenSource::Path {
+            path: path.as_ref().to_path_buf(),
+            password: password.map(str::to_owned),
+            hints: hints.clone(),
+        });
         let mut document =
             ReaderDocument::open_path_with_hints_and_cache(path, password, hints, cache)?;
         let count = document.page_count();
@@ -1439,6 +1527,61 @@ impl ReaderSession {
         self.document = Some(document);
         self.current = 0;
         Ok(count)
+    }
+
+    /// Open the document again with the fonts registered now.
+    ///
+    /// Flow formats (DOCX, Markdown) are laid out when they are opened, against whatever fonts
+    /// exist then - a font registered afterwards never reaches the pages, and the placeholders
+    /// the fallback metrics produced stay on screen. Re-running the open with the current fonts
+    /// lays the document out again; the page count can change, so it is returned.
+    pub fn relayout(&mut self) -> Result<usize, ReaderError> {
+        // Only the flow formats tie their layout to the fonts: OFD and PDF carry their own
+        // positions, so re-parsing them to place glyphs again would cost a full open for nothing.
+        let flow = matches!(
+            self.document.as_ref().map(ReaderDocument::format),
+            Some(ofdbox_folio::ir::SourceFormat::Docx | ofdbox_folio::ir::SourceFormat::Markdown)
+        );
+        if !flow {
+            return Ok(self.page_count());
+        }
+        let Some(source) = self.source.clone() else {
+            return Ok(self.page_count());
+        };
+        let (fonts, fallback) = self
+            .document
+            .as_ref()
+            .map(|document| (document.local_fonts(), document.fallback_font()))
+            .unwrap_or_default();
+        match source {
+            OpenSource::Bytes {
+                bytes,
+                password,
+                hints,
+            } => self.open_bytes_with_hints_and_fonts(
+                bytes,
+                password.as_deref(),
+                hints,
+                fonts,
+                fallback,
+            ),
+            #[cfg(not(target_arch = "wasm32"))]
+            OpenSource::Path {
+                path,
+                password,
+                hints,
+            } => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|error| ReaderError::Text(ofdbox_folio::Error::Io(error)))?;
+                self.open_bytes_with_hints_and_fonts(
+                    bytes,
+                    password.as_deref(),
+                    hints,
+                    fonts,
+                    fallback,
+                )
+            }
+        }
     }
 
     /// Whether a document is open.

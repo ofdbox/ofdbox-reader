@@ -9,7 +9,7 @@
  * Markdown always ask, PDFs only when the engine reports missing fonts.
  */
 
-import type { ReaderPort } from './port';
+import type { DocInfo, ReaderPort } from './port';
 
 /** A shipped face; the aliases are how a document or the OS may name it. */
 interface ShippedFace {
@@ -102,8 +102,8 @@ async function localFaceBytes(face: ShippedFace): Promise<ArrayBuffer | null> {
   }
 }
 
-let loading: Promise<void> | null = null;
-let loadingFallback: Promise<void> | null = null;
+let loading: Promise<DocInfo | undefined> | null = null;
+let loadingFallback: Promise<DocInfo | undefined> | null = null;
 
 /**
  * Whether opening this file can need local faces.
@@ -126,9 +126,9 @@ export function ensureCjkFonts(
   port: ReaderPort,
   onProgress?: (loaded: number, total: number) => void,
   options?: { only?: 'fallback' }
-): Promise<void> {
+): Promise<DocInfo | undefined> {   // the document metadata after the faces were applied
   const install = port.setFonts;
-  if (!install) return Promise.resolve();
+  if (!install) return Promise.resolve(undefined);
   const fallbackOnly = options?.only === 'fallback';
   const cached = fallbackOnly ? loadingFallback : loading;
   if (cached) return cached;
@@ -148,8 +148,11 @@ export function ensureCjkFonts(
       else toFetch.push(face);
     }
     // Apply on the open document when the shell allows it; otherwise the caller has to reopen.
+    // The result carries the document metadata a re-layout produced: flow formats get laid out
+    // again once the faces exist, and their page count can change.
+    let lastInfo: DocInfo | undefined;
     const apply = async (faces: { name: string; bytes: ArrayBuffer }[]) => {
-      if (port.applyFonts) port.applyFonts(faces);
+      if (port.applyFonts) lastInfo = port.applyFonts(faces).info;
       else await install.call(port, faces);
     };
     if (fromDisk.length > 0) await apply(fromDisk);
@@ -198,6 +201,7 @@ export function ensureCjkFonts(
       })
     );
     await apply(fonts);
+    return lastInfo;
   })().catch((error: unknown) => {
     if (fallbackOnly) loadingFallback = null;
     else loading = null;
