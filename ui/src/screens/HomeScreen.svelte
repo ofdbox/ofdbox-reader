@@ -112,6 +112,30 @@
     knownName?: string
   ): Promise<void> {
     if (!port.openPath) throw new Error('native port missing');
+    // The same rule as the byte path: the faces go in first, so the one layout the open runs
+    // already uses the final metrics.
+    const format = path.split('.').pop()?.toLowerCase() ?? '';
+    const systemFaces = format === 'ofd' || format === 'docx' || format === 'md' || format === 'markdown';
+    if ((port.setFonts || port.applyFonts) && systemFaces) {
+      try {
+        step = '加载字体 0%';
+        const fontsStarted = performance.now();
+        await ensureCjkFonts(
+          port,
+          (loaded, total) => {
+            step =
+              total > 0
+                ? `加载字体 ${Math.round((loaded / total) * 100)}%`
+                : `加载字体 ${(loaded / 1048576).toFixed(1)} MB`;
+          },
+          { only: 'fallback' }
+        );
+        perfMark('fonts', performance.now() - fontsStarted);
+      } catch {
+        showToast('字体加载失败，排版可能不完整');
+      }
+    }
+    step = '解析文档…';
     const info = await port.openPath(path, password, persisted);
     // Android hands over a content:// URI; only some providers put a readable name in it.
     // A recent entry knows its name; the copy the shell keeps would otherwise title it.
@@ -129,23 +153,18 @@
     let started = performance.now();
     const bytes = await file.arrayBuffer();
     perfMark('file read', performance.now() - started);
-    step = '解析文档…';
-    started = performance.now();
-    let info = await port.open({ name: file.name, bytes, password });
-    perfMark('engine open', performance.now() - started);
-    // The bundled faces are 8 MB, and most documents embed what they need, so load them only
-    // when the engine reports missing fonts and reopen with them in place. Opening first is
-    // what makes the first open of a small document instant.
+    // A flow document is laid out once, when it is opened, and its pages do not move afterwards.
+    // The faces therefore have to be in place BEFORE the open: applying them to an open document
+    // would lay it out a second time and shift every page.
     const format = file.name.split('.').pop()?.toLowerCase() ?? '';
-    // OFD packages name the system faces without embedding them and the engine only notices a
-    // missing face while painting, so trust the format here; a PDF usually embeds its fonts and
-    // is left to the engine's own report.
+    // OFD packages name the system faces without embedding them, so the format is trusted here;
+    // a PDF usually embeds what it needs and keeps the engine's own report as its only cue.
     const systemFaces = format === 'ofd' || format === 'docx' || format === 'md' || format === 'markdown';
-    if (port.setFonts && (systemFaces || info.hasMissingFonts)) {
+    if ((port.setFonts || port.applyFonts) && systemFaces) {
       try {
         step = '加载字体 0%';
-        started = performance.now();
-        const relaid = await ensureCjkFonts(
+        const fontsStarted = performance.now();
+        await ensureCjkFonts(
           port,
           (loaded, total) => {
             step =
@@ -153,27 +172,17 @@
                 ? `加载字体 ${Math.round((loaded / total) * 100)}%`
                 : `加载字体 ${(loaded / 1048576).toFixed(1)} MB`;
           },
-          systemFaces && !info.hasMissingFonts ? { only: 'fallback' } : undefined
+          { only: 'fallback' }
         );
-        perfMark('fonts', performance.now() - started);
-        // The faces were applied to the open document; refresh the generation and let the
-        // reader repaint the pages that were already drawn without them.
-        if (port.applyFonts) {
-          await port.refreshGeneration?.();
-          // A flow document was laid out again with the faces in place, so its page list may
-          // differ from the one the first open produced.
-          if (relaid && relaid.pageCount !== info.pageCount) info = relaid;
-          reader.reloadToken += 1;
-        } else {
-          step = '重新解析…';
-          started = performance.now();
-          info = await port.open({ name: file.name, bytes, password });
-          perfMark('reopen', performance.now() - started);
-        }
+        perfMark('fonts', performance.now() - fontsStarted);
       } catch {
         showToast('字体加载失败，排版可能不完整');
       }
     }
+    step = '解析文档…';
+    started = performance.now();
+    const info = await port.open({ name: file.name, bytes, password });
+    perfMark('engine open', performance.now() - started);
     const path = (file as File & { path?: string }).path ?? file.name;
     finishOpen(info, file.name, path, file.size);
   }
