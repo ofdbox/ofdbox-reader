@@ -1958,10 +1958,31 @@ fn local_range(
 
 #[cfg(test)]
 mod tests {
-    use super::{FontMatchPolicy, SharedFontProvider};
+    use super::{FontMatchPolicy, ReaderSession, SharedFontProvider};
     use ofdbox_folio::ir::{FontProvider, FontRequest, Size};
     use std::collections::HashMap;
     use std::sync::Arc;
+
+    #[test]
+    fn relayout_runs_a_flow_document_again_from_the_saved_input() {
+        // Markdown is the flow format that needs no package: its layout runs at open, which is
+        // exactly the case a font injected afterwards has to be able to redo.
+        let mut session = ReaderSession::default();
+        let hints = super::OpenHints {
+            format: Some(ofdbox_folio::ir::SourceFormat::Markdown),
+            base_dir: None,
+        };
+        let count = session
+            .open_bytes_with_hints(b"# Title\n\nSome body text.\n".to_vec(), None, hints)
+            .expect("open markdown");
+        assert!(count >= 1);
+
+        // The page count may change once real metrics are available; what matters here is that
+        // re-running the open succeeds from the stored input, twice, which is what a later font
+        // or a settings change relies on.
+        assert_eq!(session.relayout().expect("first relayout"), count);
+        assert_eq!(session.relayout().expect("second relayout"), count);
+    }
 
     #[test]
     fn provider_matches_alias_and_falls_back() {
