@@ -136,7 +136,7 @@ impl Engine {
             .or_else(|| collected.first().map(|(_, bytes)| Arc::clone(bytes)));
         let fallback = self.fallback.clone();
         self.fonts = collected.clone();
-        let page_count = {
+        let mut page_count = {
             let session = self.source.core_mut().session_mut();
             session
                 .set_local_fonts_shared(collected)
@@ -156,6 +156,13 @@ impl Engine {
                 .map_err(|error| js_error(&error.to_string()))?
         };
         self.source.invalidate();
+        // The page grid is a cached slice: after a re-layout it still holds the old pages, so
+        // `pageCount()` and the DocInfo returned below would disagree.
+        page_count = self
+            .source
+            .core_mut()
+            .refresh_pages()
+            .map_err(|error| js_error(&error.to_string()))?;
         // The re-layout can change the page count and the page sizes, so the caller gets the
         // whole `DocInfo` back rather than a count it cannot turn into a layout.
         let result = Object::new();

@@ -231,6 +231,17 @@ impl ViewCore {
         self.session.is_open()
     }
 
+    /// Rebuild the cached page list after a re-layout changed it.
+    ///
+    /// A flow document is laid out again when the fonts arrive, which can change the page
+    /// count and the page sizes. `session.page_sizes()` then disagrees with `display`, whose
+    /// slice backs `page_count()` and the page grid; rebuilding it keeps the two in step.
+    pub fn refresh_pages(&mut self) -> Result<usize, ReaderError> {
+        let page_sizes = self.session.page_sizes()?;
+        self.display.reset_for_document(page_sizes);
+        Ok(self.page_count())
+    }
+
     /// Page count.
     pub fn page_count(&self) -> usize {
         self.display.page_count()
