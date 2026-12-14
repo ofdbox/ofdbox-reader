@@ -42,6 +42,15 @@ const FACES: ShippedFace[] = [
     aliases: ['ofdbox-song', '宋体', 'SimSun', 'STSong', 'Songti SC', 'FangSong', '仿宋']
   },
   {
+    // Calibri and Cambria set the line height of most Word documents. Carlito carries the
+    // same metrics under the SIL OFL, so substituting it keeps the lines where Word put
+    // them; a CJK face would make every line about 15% taller.
+    id: 'latin',
+    file: 'fonts/ofdbox-latin.ttf',
+    role: 'face',
+    aliases: ['ofdbox-latin', 'Carlito', 'Calibri', 'Caladea', 'Cambria']
+  },
+  {
     // Forms and invoices set Latin runs in Courier New and rely on its 0.6 em advance;
     // substituting a proportional CJK face makes those glyphs overflow and clip.
     id: 'mono',
