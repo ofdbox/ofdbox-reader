@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use font::SystemFonts;
 
 /// Font directories given with --font-dir; empty means the system ones.
@@ -37,6 +37,21 @@ struct Cli {
 enum Command {
     /// Convert files or directories in batch.
     Convert(ConvertArgs),
+    /// Write the laid-out text of each page as JSON, for comparing against another
+    /// implementation.
+    DumpPages(DumpPagesArgs),
+}
+
+#[derive(Args)]
+struct DumpPagesArgs {
+    /// Document to lay out.
+    input: PathBuf,
+    /// Where the JSON goes.
+    #[arg(long)]
+    out: PathBuf,
+    /// Directory searched for substitute fonts instead of the system ones; repeatable.
+    #[arg(long = "font-dir")]
+    font_dirs: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -129,9 +144,10 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let Cli {
-        command: Command::Convert(args),
-    } = Cli::parse();
+    let args = match Cli::parse().command {
+        Command::Convert(args) => args,
+        Command::DumpPages(args) => return dump_pages(args),
+    };
     // The engine asks this list first when a document names a font it does not embed.
     let _ = FONT_DIRS.set(args.font_dirs.clone());
     if !(args.dpi.is_finite() && args.dpi > 0.0) {
@@ -276,6 +292,87 @@ fn run() -> Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Lay a document out and write the text of every page with its position, so the result can be
+/// compared paragraph by paragraph against another implementation.
+fn dump_pages(args: DumpPagesArgs) -> Result<()> {
+    let _ = FONT_DIRS.set(args.font_dirs.clone());
+    let mut stats = Stats {
+        docs: 0,
+        pages: 0,
+        failed: 0,
+        skipped: Vec::new(),
+        diagnostics: BTreeMap::new(),
+        render_notes: Vec::new(),
+        layout_notes: Vec::new(),
+        fonts: BTreeMap::new(),
+    };
+    let fixed = create_fixed(&args.input, &mut stats)?;
+    let mut pages: Vec<Vec<(f64, f64, String)>> = Vec::new();
+    for page in &fixed.pages {
+        let mut texts = Vec::new();
+        collect_texts(&page.content.root.children, &mut texts);
+        texts.sort_by(|left, right| {
+            left.0
+                .partial_cmp(&right.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        pages.push(texts);
+    }
+    let mut json = String::from("{\"pages\":[");
+    for (index, texts) in pages.iter().enumerate() {
+        if index > 0 {
+            json.push(',');
+        }
+        json.push_str(&format!("{{\"page\":{},\"texts\":[", index + 1));
+        for (order, (y, x, text)) in texts.iter().enumerate() {
+            if order > 0 {
+                json.push(',');
+            }
+            json.push_str(&format!(
+                "{{\"y\":{y:.2},\"x\":{x:.2},\"text\":{}}}",
+                json_string(text)
+            ));
+        }
+        json.push_str("]}");
+    }
+    json.push_str("]}");
+    std::fs::write(&args.out, json)
+        .with_context(|| format!("failed to write {}", args.out.display()))?;
+    println!("pages={} -> {}", pages.len(), args.out.display());
+    Ok(())
+}
+
+fn collect_texts(elements: &[ofdbox_folio::ir::Element], out: &mut Vec<(f64, f64, String)>) {
+    for element in elements {
+        match element {
+            ofdbox_folio::ir::Element::Text(text) => {
+                out.push((text.transform.f, text.transform.e, text.run.text.clone()));
+            }
+            ofdbox_folio::ir::Element::Group(group) => collect_texts(&group.children, out),
+            _ => {}
+        }
+    }
+}
+
+/// Minimal JSON string encoding: the text layer may hold quotes and backslashes.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if (other as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", other as u32)),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
