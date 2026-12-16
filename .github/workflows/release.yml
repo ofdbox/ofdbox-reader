@@ -83,8 +83,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y fonts-noto-cjk fonts-liberation
           # The reader's system-font lookup reads files directly from each font directory.
-          sudo cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /usr/share/fonts/
-          sudo cp /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf /usr/share/fonts/
+          for font in \
+            /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc \
+            /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf \
+            /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; do
+            if sudo test -f "$font"; then sudo cp "$font" /usr/share/fonts/; fi
+          done
 
       - run: cargo fmt --all -- --check
       - name: Clippy the non-GUI crates
