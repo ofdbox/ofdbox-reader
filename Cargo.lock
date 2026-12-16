@@ -4996,6 +4996,7 @@ name = "ofdbox-reader-engine"
 version = "0.1.0"
 dependencies = [
  "ofdbox-folio",
+ "ofdbox-reader-core",
  "ofdbox-reader-view",
  "pollster 1.0.1",
  "serde",
@@ -5025,6 +5026,7 @@ dependencies = [
  "console_error_panic_hook",
  "js-sys",
  "ofdbox-folio",
+ "ofdbox-reader-core",
  "ofdbox-reader-view",
  "wasm-bindgen",
  "web-sys",

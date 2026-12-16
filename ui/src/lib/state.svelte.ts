@@ -11,7 +11,7 @@ const BOOKMARKS_KEY = 'ofdbox.reader.bookmarks.v1';
 
 export type Screen = 'home' | 'reader';
 export type SheetKind = null | 'browse' | 'more' | 'search' | 'settings';
-export type BrowseTab = 'thumbs' | 'outline' | 'bookmarks';
+export type BrowseTab = 'thumbs' | 'outline' | 'attachments' | 'bookmarks';
 
 export interface RecentEntry {
   /** Display name (file name). */

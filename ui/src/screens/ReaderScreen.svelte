@@ -185,7 +185,9 @@
         ? '页面'
         : app.browseTab === 'outline'
           ? '目录'
-          : '书签'
+          : app.browseTab === 'attachments'
+            ? '附件'
+            : '书签'
   );
 
   /** "A4 210 × 297 mm" style label for the status bar. */
@@ -204,7 +206,7 @@
   }
 
   /** Icon rail selection: clicking the active entry collapses the panel. */
-  function selectPanel(tab: 'thumbs' | 'outline' | 'bookmarks'): void {
+  function selectPanel(tab: 'thumbs' | 'outline' | 'attachments' | 'bookmarks'): void {
     if (!app.railHidden && !railSearch && app.browseTab === tab) {
       app.railHidden = true;
       return;
@@ -1004,6 +1006,10 @@
         app.browseTab = 'thumbs';
         app.sheet = 'browse';
         break;
+      case 'attachments':
+        app.browseTab = 'attachments';
+        app.sheet = 'browse';
+        break;
       case 'search':
         app.sheet = 'search';
         break;
@@ -1491,6 +1497,12 @@
         class:on={!app.railHidden && !railSearch && app.browseTab === 'outline'}
         onclick={() => selectPanel('outline')}
         title="大纲"><Icon name="list" size={17} /></button
+      >
+      <button
+        class="rail-btn"
+        class:on={!app.railHidden && !railSearch && app.browseTab === 'attachments'}
+        onclick={() => selectPanel('attachments')}
+        title="附件"><Icon name="file" size={17} /></button
       >
       <button
         class="rail-btn"

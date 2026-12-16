@@ -11,6 +11,7 @@ import { TILE_PX, dpiBucket, pageDeviceSize, tileSize } from './geometry';
 import type { PageSize } from './geometry';
 import { PortError } from './port';
 import type {
+  AttachmentInfo,
   DocInfo,
   OpenInput,
   OutlineItem,
@@ -125,6 +126,16 @@ export class MockPort implements ReaderPort {
   async outline(): Promise<OutlineItem[]> {
     this.assertOpen();
     return OUTLINE;
+  }
+
+  async attachments(): Promise<AttachmentInfo[]> {
+    this.assertOpen();
+    return [];
+  }
+
+  async saveAttachment(_id: number, _name: string): Promise<boolean> {
+    this.assertOpen();
+    return false;
   }
 
   /** Synthetic text layer: 30 lines of 20 characters, 8 mm apart. */

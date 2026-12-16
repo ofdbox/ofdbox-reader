@@ -16,6 +16,7 @@
 //! ```
 
 use js_sys::{Array, Object, Reflect, Uint8Array};
+use ofdbox_reader_core::{AttachmentId, AttachmentInfo};
 use ofdbox_reader_view::{TileSource, TileSourceError};
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
@@ -355,6 +356,23 @@ impl Engine {
         outline_array(self.source.core().session().outline()).into()
     }
 
+    /// Document attachments as `{ id, name, format, size }` objects.
+    #[wasm_bindgen]
+    pub fn attachments(&self) -> JsValue {
+        attachments_array(self.source.core().session().attachments()).into()
+    }
+
+    /// Attachment content by id.
+    #[wasm_bindgen(js_name = attachmentBytes)]
+    pub fn attachment_bytes(&mut self, id: f64) -> Result<Vec<u8>, JsValue> {
+        let id = attachment_id(id)?;
+        self.source
+            .core_mut()
+            .session_mut()
+            .attachment_bytes(id)
+            .map_err(js_error)
+    }
+
     /// Search, grouped per page with highlight rectangles in page millimetres.
     #[wasm_bindgen]
     pub fn search(&mut self, query: String) -> Result<JsValue, JsValue> {
@@ -518,6 +536,33 @@ fn outline_array(items: &[ofdbox_folio::ir::OutlineItem]) -> Array {
         array.push(&node);
     }
     array
+}
+
+fn attachments_array(items: &[AttachmentInfo]) -> Array {
+    let array = Array::new();
+    for item in items {
+        let node = Object::new();
+        set(&node, "id", JsValue::from_f64(item.id.get() as f64));
+        set(&node, "name", JsValue::from_str(&item.name));
+        set(
+            &node,
+            "format",
+            item.format
+                .as_deref()
+                .map_or(JsValue::NULL, JsValue::from_str),
+        );
+        set(&node, "size", JsValue::from_f64(item.size as f64));
+        array.push(&node);
+    }
+    array
+}
+
+fn attachment_id(value: f64) -> Result<AttachmentId, JsValue> {
+    if value.is_finite() && value.fract() == 0.0 && value >= 1.0 && value <= u64::MAX as f64 {
+        Ok(AttachmentId::new(value as u64))
+    } else {
+        Err(js_error(format!("invalid attachment id: {value}")))
+    }
 }
 
 fn get_number(value: &JsValue, key: &str) -> Result<f64, JsValue> {

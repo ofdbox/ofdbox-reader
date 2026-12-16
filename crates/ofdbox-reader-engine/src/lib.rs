@@ -16,6 +16,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use ofdbox_reader_core::{AttachmentId, AttachmentInfo as CoreAttachmentInfo};
 use ofdbox_reader_view::{BackendKind, CompactLevel, TileImage, TileKey, TileSource, encode_png};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +41,27 @@ pub struct OutlineItem {
     pub title: String,
     pub page: usize,
     pub depth: usize,
+}
+
+/// One embedded attachment of the open document.
+#[derive(Clone, Debug, Serialize)]
+pub struct AttachmentInfo {
+    pub id: u64,
+    pub name: String,
+    pub format: Option<String>,
+    pub size: u64,
+}
+
+fn attachment_infos(items: &[CoreAttachmentInfo]) -> Vec<AttachmentInfo> {
+    items
+        .iter()
+        .map(|item| AttachmentInfo {
+            id: item.id.get(),
+            name: item.name.clone(),
+            format: item.format.clone(),
+            size: item.size,
+        })
+        .collect()
 }
 
 /// One search result page with highlight rectangles in page millimetres.
@@ -363,6 +385,23 @@ impl Engine {
         out
     }
 
+    /// Embedded attachments of the open document.
+    pub fn attachments(&self) -> Vec<AttachmentInfo> {
+        let state = self.state.lock().expect("engine state");
+        attachment_infos(state.source.core().session().attachments())
+    }
+
+    /// Read one attachment's content.
+    pub fn attachment_bytes(&self, id: u64) -> Result<Vec<u8>, EngineError> {
+        let mut state = self.state.lock().expect("engine state");
+        state
+            .source
+            .core_mut()
+            .session_mut()
+            .attachment_bytes(AttachmentId::new(id))
+            .map_err(|error| EngineError::new("engine", error.to_string()))
+    }
+
     /// Text position at a page point (millimetres), for text selection.
     pub fn hit_test(&self, page: usize, x: f64, y: f64) -> Result<Option<TextPos>, EngineError> {
         let mut state = self.state.lock().expect("engine state");
@@ -530,6 +569,13 @@ enum Request {
     },
     Outline {
         reply: Sender<Vec<OutlineItem>>,
+    },
+    Attachments {
+        reply: Sender<Vec<AttachmentInfo>>,
+    },
+    AttachmentBytes {
+        id: u64,
+        reply: Sender<Result<Vec<u8>, EngineError>>,
     },
     Stats {
         reply: Sender<EngineStats>,
@@ -807,6 +853,18 @@ impl EngineHandle {
             .unwrap_or_default()
     }
 
+    /// Embedded attachments of the open document.
+    pub fn attachments(&self) -> Vec<AttachmentInfo> {
+        self.call(|reply| Request::Attachments { reply })
+            .unwrap_or_default()
+    }
+
+    /// Read one attachment's content.
+    pub fn attachment_bytes(&self, id: u64) -> Result<Vec<u8>, EngineError> {
+        self.call(|reply| Request::AttachmentBytes { id, reply })
+            .unwrap_or_else(|| Err(EngineError::new("engine", "document thread stopped")))
+    }
+
     /// Text position at a page point (millimetres).
     pub fn hit_test(&self, page: usize, x: f64, y: f64) -> Result<Option<TextPos>, EngineError> {
         self.call(|reply| Request::HitTest { page, x, y, reply })
@@ -919,6 +977,12 @@ fn worker(
             }
             Request::Outline { reply } => {
                 let _ = reply.send(engine.outline());
+            }
+            Request::Attachments { reply } => {
+                let _ = reply.send(engine.attachments());
+            }
+            Request::AttachmentBytes { id, reply } => {
+                let _ = reply.send(engine.attachment_bytes(id));
             }
             Request::Stats { reply } => {
                 let _ = reply.send(engine.stats());

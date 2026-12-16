@@ -27,8 +27,8 @@ One bundle serves both shells: the shell is picked from the viewport width (with
 `?shell=desktop` overrides for testing), so the PC browser build costs nothing extra in phase 2 and
 is the fastest place to develop the desktop shell before Tauri is wired.
 
-Not in scope for v1: text selection/copy on touch, cross-page selection, attachments (PC parity
-P2), reflow mode, annotations, OCR, cloud sync, multi-tab, printing.
+Not in scope for v1: text selection/copy on touch, cross-page selection, reflow mode,
+annotations, OCR, cloud sync, multi-tab, printing.
 
 ## 2. Decisions at a glance
 
@@ -96,7 +96,7 @@ One UI, two shells, two engine ports, one engine core.
   │ screens/    home (recents) · reader                         │
   │ reader/     scroll container · tile canvases · gestures ·   │
   │             tile queue · overlay layer                      │
-  │ sheets/     thumbnails · outline · bookmarks · search ·     │
+  │ sheets/     thumbs · outline · attachments · search         │
   │             more (night, share, export, settings)           │
   │ platform/    ReaderPort  ·  Capabilities                    │
   └───────────────┬──────────────────────────┬──────────────────┘
@@ -116,7 +116,7 @@ One UI, two shells, two engine ports, one engine core.
 ```
 
 What is reused as-is: `ReaderSession`/`ReaderDocument` (open, pages, text, search, outline,
-thumbnails), `DocumentLayout` + `PageSlot`, `TileKey`/`tile_range`/`tile_size`,
+attachments, thumbnails), `DocumentLayout` + `PageSlot`, `TileKey`/`tile_range`/`tile_size`,
 `dpi_bucket`/`dpi_for_zoom`/`page_device_size`, `CpuRasterizer`, `TileCache`, `TileSource`
 (rasterize + PNG + LRU), `tile_uri_at`/`parse_tile_uri`.
 
@@ -151,6 +151,8 @@ interface ReaderPort {
   tile(key: TileKey): Promise<ImageBitmap>;
   thumbnail(input: { page: number; widthPx: number }): Promise<ImageBitmap>;
   outline(): Promise<OutlineItem[]>;
+  attachments(): Promise<AttachmentInfo[]>;
+  saveAttachment(id: number, name: string): Promise<boolean>;
   search(query: string): Promise<SearchHit[]>;
   pageText(page: number): Promise<string>;
   setFonts(fonts: { name: string; bytes: ArrayBuffer }[]): Promise<void>;
@@ -230,7 +232,7 @@ The web PC build replaces `desktop/` only when it passes a parity checklist:
 | 8 | Settings (compaction, memory profile, theme, backend info) | required | |
 | 9 | Status bar (file, page, zoom, mode, page size, DPI, compaction, parse time) | required | renderer/badge shows `native` or `wasm`, not GPU/CPU |
 | 10 | Keyboard shortcuts (`←/→/PgUp/PgDn/Space/Home/End/+/-/0/f/p/c/o/Ctrl+C/Esc`) | required | |
-| 11 | Attachments sidebar | P2 | |
+| 11 | Attachments sidebar (list + save/download) | required | |
 | 12 | Text selection + copy | P2 | shares the touch-selection work |
 | 13 | Zero-copy GPU tiles (iced only) | **not ported** | see below |
 
@@ -519,7 +521,7 @@ ofdbox-reader/
   ui/                          # shared frontend (npm package, not part of the Cargo workspace)
     src/screens/               # home, reader
     src/components/            # top bar, page pill, sheet, thumb
-    src/panels/                # browse (thumbs/outline/bookmarks), search, more, settings
+    src/panels/                # browse (thumbs/outline/attachments/bookmarks), search, more, settings
     src/lib/                   # geometry, port, mock-port, state, strings, icons
     src/app.css                # design tokens (see docs/mobile-design-spec.md)
     index.html, vite.config.ts

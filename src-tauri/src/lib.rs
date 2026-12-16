@@ -14,7 +14,8 @@ mod android_name;
 use std::borrow::Cow;
 
 use ofdbox_reader_engine::{
-    DocInfo, EngineError, EngineHandle, EngineStats, SearchBatch, SearchHit, SelectionInfo, TextPos,
+    AttachmentInfo, DocInfo, EngineError, EngineHandle, EngineStats, SearchBatch, SearchHit,
+    SelectionInfo, TextPos,
 };
 use ofdbox_reader_view::parse_tile_uri;
 use tauri::http::{Response, StatusCode, header};
@@ -66,6 +67,32 @@ fn read_document(app: &tauri::AppHandle, path: &str) -> std::io::Result<Vec<u8>>
         return Ok(bytes);
     }
     std::fs::read(path)
+}
+
+/// Write attachment bytes to a plain path or to a file URI returned by the save dialog.
+fn write_attachment_file(
+    app: &tauri::AppHandle,
+    path: &str,
+    bytes: &[u8],
+) -> Result<(), EngineError> {
+    if path.starts_with("content://") || path.starts_with("file://") {
+        let file_path: FilePath = path
+            .parse()
+            .map_err(|_| EngineError::new("io", "invalid attachment destination URI"))?;
+        let mut options = FsOpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        let mut file = app
+            .fs()
+            .open(file_path, options)
+            .map_err(|error| EngineError::new("io", error.to_string()))?;
+        use std::io::Write;
+        file.write_all(bytes)
+            .map_err(|error| EngineError::new("io", error.to_string()))?;
+        file.flush()
+            .map_err(|error| EngineError::new("io", error.to_string()))?;
+        return Ok(());
+    }
+    std::fs::write(path, bytes).map_err(|error| EngineError::new("io", error.to_string()))
 }
 
 /// File name to show for a path or URI.
@@ -439,6 +466,29 @@ fn missing_fonts(state: State<'_, AppState>) -> Vec<String> {
     state.engine.missing_fonts()
 }
 
+/// Embedded attachments of the open document.
+#[tauri::command]
+fn attachments(state: State<'_, AppState>) -> Vec<AttachmentInfo> {
+    state.engine.attachments()
+}
+
+/// Read one attachment and write it to the path chosen in the save dialog.
+#[tauri::command]
+async fn save_attachment(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: u64,
+    path: String,
+) -> Result<(), EngineError> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = engine.attachment_bytes(id)?;
+        write_attachment_file(&app, &path, &bytes)
+    })
+    .await
+    .map_err(|error| EngineError::new("engine", error.to_string()))?
+}
+
 /// Text position under a page point (millimetres); `null` when there is no text there.
 #[tauri::command]
 fn hit_test(
@@ -692,6 +742,8 @@ pub fn run() {
             search_stream,
             cancel_search,
             missing_fonts,
+            attachments,
+            save_attachment,
             take_pending_open
         ])
         .register_uri_scheme_protocol("ofdbox", |ctx, request| {

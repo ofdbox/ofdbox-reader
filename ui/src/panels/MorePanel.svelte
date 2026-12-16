@@ -15,6 +15,7 @@
 
   const actions: { id: MoreAction; label: string; icon: string }[] = $derived([
     { id: 'outline', label: strings.outline, icon: 'list' },
+    { id: 'attachments', label: strings.attachments, icon: 'file' },
     { id: 'thumbs', label: strings.thumbnails, icon: 'grid' },
     { id: 'search', label: strings.search, icon: 'search' },
     { id: 'bookmark', label: strings.bookmarks, icon: 'bookmark' },

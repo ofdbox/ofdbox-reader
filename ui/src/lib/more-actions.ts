@@ -2,6 +2,7 @@
 export type MoreAction =
   | 'outline'
   | 'thumbs'
+  | 'attachments'
   | 'search'
   | 'bookmark'
   | 'theme'

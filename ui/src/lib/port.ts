@@ -73,6 +73,16 @@ export interface OutlineItem {
   depth: number;
 }
 
+/** One embedded file of the open document. */
+export interface AttachmentInfo {
+  id: number;
+  name: string;
+  /** MIME type or file extension supplied by the document; null when unknown. */
+  format: string | null;
+  /** Size in bytes. */
+  size: number;
+}
+
 export interface SearchHit {
   page: number;
   snippet: string;
@@ -182,6 +192,13 @@ export interface ReaderPort {
   thumbnail(input: ThumbnailInput): Promise<ImageBitmap>;
   search(query: string): Promise<SearchHit[]>;
   outline(): Promise<OutlineItem[]>;
+  /** Embedded files of the open document. */
+  attachments(): Promise<AttachmentInfo[]>;
+  /**
+   * Read one attachment and hand it to the user: a browser download in wasm, a save
+   * dialog plus a native write in Tauri. Resolves false when the save is cancelled.
+   */
+  saveAttachment(id: number, name: string): Promise<boolean>;
   /**
    * Register local font faces; applied to the next `open` because DOCX/Markdown layout
    * happens at open time. Implementations without local fonts omit it.

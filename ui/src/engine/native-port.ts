@@ -7,10 +7,11 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { PortError } from '../lib/port';
 import { uiLog } from '../lib/ui-log';
 import type {
+  AttachmentInfo,
   DocInfo,
   OutlineItem,
   ReaderPort,
@@ -303,6 +304,32 @@ export async function createNativePort(): Promise<ReaderPort> {
 
     async outline() {
       return outline;
+    },
+
+    async attachments(): Promise<AttachmentInfo[]> {
+      try {
+        return await invoke<AttachmentInfo[]>('attachments');
+      } catch (error) {
+        throw toPortError(error);
+      }
+    },
+
+    async saveAttachment(id: number, name: string): Promise<boolean> {
+      const filename =
+        name.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'attachment.bin';
+      let path: string | null;
+      try {
+        path = await saveDialog({ defaultPath: filename });
+      } catch (error) {
+        throw toPortError(error);
+      }
+      if (!path) return false;
+      try {
+        await invoke('save_attachment', { id, path });
+        return true;
+      } catch (error) {
+        throw toPortError(error);
+      }
     },
 
     /** Compaction applies immediately; the backend is picked up by the next document. */

@@ -9,6 +9,7 @@
 import { PortError } from '../lib/port';
 import { reportEngineProgress, reportEngineReady } from '../lib/boot';
 import type {
+  AttachmentInfo,
   DocInfo,
   FontFaceInput,
   OutlineItem,
@@ -56,6 +57,14 @@ interface RawDocInfo extends DocInfo {
   outline: RawOutline[] | OutlineItem[];
 }
 
+/** Attachment metadata as the wasm glue returns it. */
+interface RawAttachment {
+  id: number;
+  name: string;
+  format: string | null;
+  size: number;
+}
+
 /** The wasm-bindgen surface implemented in `crates/ofdbox-reader-wasm`. */
 interface WasmEngine {
   open(name: string, bytes: Uint8Array, password?: string): RawDocInfo;
@@ -72,6 +81,8 @@ interface WasmEngine {
   thumbnail(page: number, maxDimension: number): BitmapPayload;
   renderPage(page: number, dpi: number): BitmapPayload;
   outline(): RawOutline[];
+  attachments(): RawAttachment[];
+  attachmentBytes(id: number): Uint8Array;
   search(query: string): RawHit[];
   setFonts(fonts: { name: string; bytes: Uint8Array }[]): void;
   setCompactLevel(level: string): number;
@@ -120,6 +131,11 @@ function toBitmap(payload: BitmapPayload): Promise<ImageBitmap> {  const { data,
   const pixels = new Uint8ClampedArray(expected);
   pixels.set(data.subarray(0, expected));
   return createImageBitmap(new ImageData(pixels, width, height));
+}
+
+function filenameOf(name: string): string {
+  const base = name.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+  return base && base !== '.' && base !== '..' ? base : 'attachment.bin';
 }
 
 function flattenOutline(items: RawOutline[] | OutlineItem[], depth = 0, out: OutlineItem[] = []): OutlineItem[] {
@@ -299,6 +315,42 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
 
     async outline() {
       return flattenOutline(engine.outline());
+    },
+
+    async attachments(): Promise<AttachmentInfo[]> {
+      return engine.attachments().map((item) => ({
+        id: item.id,
+        name: item.name,
+        format: item.format ?? null,
+        size: item.size
+      }));
+    },
+
+    async saveAttachment(id: number, name: string): Promise<boolean> {
+      let bytes: Uint8Array;
+      try {
+        bytes = engine.attachmentBytes(id);
+      } catch (error) {
+        throw toPortError(error);
+      }
+      const data = new Uint8Array(bytes.length);
+      data.set(bytes);
+      const url = URL.createObjectURL(
+        new Blob([data.buffer], { type: 'application/octet-stream' })
+      );
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filenameOf(name);
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } finally {
+        // Give the browser time to start the download before revoking the URL.
+        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+      return true;
     },
 
     async close() {

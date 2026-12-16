@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ofdbox-folio.workspace = true
+ofdbox-reader-core.workspace = true
 ofdbox-reader-view.workspace = true
 console_error_panic_hook = "0.1"
 js-sys = "0.3"

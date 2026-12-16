@@ -1,12 +1,13 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
   import Thumb from '../components/Thumb.svelte';
-  import { app, reader } from '../lib/state.svelte';
+  import { app, reader, showToast } from '../lib/state.svelte';
+  import { formatBytes } from '../lib/format';
   import { clearThumbnailCache } from '../lib/thumbnail-scheduler';
   import { uiLog } from '../lib/ui-log';
   import type { BrowseTab } from '../lib/state.svelte';
   import { strings } from '../lib/strings';
-  import type { OutlineItem, ReaderPort } from '../lib/port';
+  import type { AttachmentInfo, OutlineItem, ReaderPort } from '../lib/port';
 
   interface Props {
     port: ReaderPort;
@@ -57,6 +58,8 @@
   const pages = $derived(doc ? Array.from({ length: doc.pageCount }, (_, index) => index) : []);
 
   let outline = $state<OutlineItem[]>([]);
+  let attachments = $state<AttachmentInfo[]>([]);
+  let savingAttachment = $state<number | null>(null);
 
   // Thumbnails are mounted lazily: a 1658-page document would otherwise create one canvas and
   // one synchronous wasm render per page when the sheet opens, which freezes the UI.
@@ -149,9 +152,50 @@
     };
   });
 
+  // Attachment lists belong to a document, so reload whenever a document is opened.
+  $effect(() => {
+    void doc;
+    void reader.reloadToken;
+    let alive = true;
+    attachments = [];
+    port
+      .attachments()
+      .then((items) => {
+        if (alive) attachments = items;
+      })
+      .catch((error) => {
+        if (!alive) return;
+        attachments = [];
+        uiLog(`attachments failed: ${String(error)}`);
+      });
+    return () => {
+      alive = false;
+    };
+  });
+
+  function attachmentDetails(attachment: AttachmentInfo): string {
+    const size = attachment.size > 0 ? formatBytes(attachment.size) : '0 B';
+    return [attachment.format, size].filter(Boolean).join(' · ');
+  }
+
+  async function saveAttachment(attachment: AttachmentInfo): Promise<void> {
+    if (savingAttachment !== null) return;
+    savingAttachment = attachment.id;
+    try {
+      const saved = await port.saveAttachment(attachment.id, attachment.name);
+      if (saved) showToast(strings.attachmentSaved(attachment.name));
+    } catch (error) {
+      uiLog(`attachment save failed: ${String(error)}`);
+      showToast(strings.attachmentSaveFailed(attachment.name));
+    } finally {
+      savingAttachment = null;
+    }
+  }
+
   const tabs: { id: BrowseTab; label: string }[] = [
     { id: 'thumbs', label: strings.thumbnails },
     { id: 'outline', label: strings.outline },
+    { id: 'attachments', label: strings.attachments },
     { id: 'bookmarks', label: strings.bookmarks }
   ];
 </script>
@@ -168,7 +212,13 @@
     </button>
   {/each}
   <span class="spacer"></span>
-  <span class="count">{doc ? strings.pages(doc.pageCount) : ''}</span>
+  <span class="count"
+    >{doc
+      ? app.browseTab === 'attachments'
+        ? `${attachments.length} 个`
+        : strings.pages(doc.pageCount)
+      : ''}</span
+  >
 </div>
 
 <div class="body" bind:this={body} onscroll={onPanelScroll}>
@@ -214,6 +264,33 @@
             >
               <span class="outline-title">{item.title}</span>
               <span class="outline-page">{item.page + 1}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  {:else if app.browseTab === 'attachments'}
+    {#if attachments.length === 0}
+      <p class="empty">{strings.attachmentsEmpty}</p>
+    {:else}
+      <ul class="attachments">
+        {#each attachments as attachment (attachment.id)}
+          <li class="attachment">
+            <span class="attachment-icon"><Icon name="file" size={16} /></span>
+            <span class="attachment-text">
+              <span class="attachment-name" title={attachment.name}>{attachment.name}</span>
+              {#if attachmentDetails(attachment)}
+                <span class="attachment-meta">{attachmentDetails(attachment)}</span>
+              {/if}
+            </span>
+            <button
+              class="attachment-save"
+              onclick={() => saveAttachment(attachment)}
+              disabled={savingAttachment !== null}
+              title={strings.saveAttachment}
+              aria-label={`${strings.saveAttachment} ${attachment.name}`}
+            >
+              <Icon name="download" size={15} />
             </button>
           </li>
         {/each}
@@ -379,6 +456,78 @@
     font-family: 'Inter', var(--font-ui);
     font-size: 11px;
     color: var(--muted-2);
+  }
+
+  .attachments {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .attachment {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 8px 9px 12px;
+    border-radius: var(--r-card);
+  }
+
+  .attachment:hover {
+    background: var(--surface-2);
+  }
+
+  .attachment-icon {
+    display: inline-flex;
+    flex: none;
+    color: var(--muted);
+  }
+
+  .attachment-text {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .attachment-name {
+    overflow: hidden;
+    font-size: 12.5px;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .attachment-meta {
+    overflow: hidden;
+    font-family: 'Inter', var(--font-ui);
+    font-size: 10.5px;
+    color: var(--muted-2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .attachment-save {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--r-tab);
+    color: var(--muted);
+  }
+
+  .attachment-save:hover:not(:disabled) {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  .attachment-save:disabled {
+    opacity: 0.45;
   }
 
   .empty {
