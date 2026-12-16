@@ -1034,7 +1034,7 @@ impl App {
             .clear();
     }
 
-    /// Requests missing thumbnails near the viewport, visible pages first.
+    /// Requests missing thumbnails for the visible pages.
     fn request_thumbnails(&mut self) {
         if self.sidebar != Some(SidebarTab::Thumbnails) {
             self.clear_thumbnail_focus();
@@ -1056,19 +1056,11 @@ impl App {
                 && !self.thumbnails_inflight.contains(&page)
         };
         let mut candidates = Vec::with_capacity(THUMBNAIL_BATCH);
-        for page in visible.clone() {
+        for page in visible {
             if candidates.len() >= THUMBNAIL_BATCH {
                 break;
             }
             if missing(page) {
-                candidates.push(page);
-            }
-        }
-        for page in window {
-            if candidates.len() >= THUMBNAIL_BATCH {
-                break;
-            }
-            if !visible.contains(&page) && missing(page) {
                 candidates.push(page);
             }
         }

@@ -4,7 +4,7 @@
 //! This thread owns the `ViewCore`; the UI thread sends commands and receives plain,
 //! `Send` results (`Arc<Scene>`, RGBA thumbnails, outline/attachment/search lists).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -285,6 +285,28 @@ impl WorkerHandle {
     }
 }
 
+/// Pending thumbnail requests; rendered one at a time only while the worker is idle so
+/// they never sit in front of page or tile commands.
+type PendingThumbnails = VecDeque<(usize, u32)>;
+
+fn render_thumbnail(
+    core: &mut ViewCore,
+    rasterizer: &mut CpuRasterizer,
+    page: usize,
+    max_dimension: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let page = core.page(page).map_err(|error| error.to_string())?;
+    let size = page.display_size();
+    let longest = size.width.max(size.height).max(1.0);
+    let dpi = (f64::from(max_dimension) * 25.4 / longest)
+        .min(ThumbnailOptions::default().max_dpi)
+        .clamp(4.0, 300.0);
+    let image = rasterizer
+        .rasterize_page(&page, dpi)
+        .map_err(|error| error.to_string())?;
+    Ok((image.width, image.height, image.data))
+}
+
 pub fn spawn(
     mut events: iced::futures::channel::mpsc::Sender<WorkerEvent>,
     thumbnail_focus: ThumbnailFocus,
@@ -313,6 +335,10 @@ pub fn spawn(
             // Set after opening: page 0 is parsed immediately instead of waiting for idle.
             let mut prefetch_initial = false;
             let mut last_activity = std::time::Instant::now();
+            let mut pending_thumbnails: PendingThumbnails = PendingThumbnails::new();
+            // Kept across thumbnails so decoded images and glyphs are reused instead of
+            // rebuilt for every page of the sidebar.
+            let mut thumbnail_rasterizer: Option<CpuRasterizer> = None;
             loop {
                 let command = match receiver.recv_timeout(std::time::Duration::from_millis(8)) {
                     Ok(command) => Some(command),
@@ -351,6 +377,8 @@ pub fn spawn(
                                     tile_backend = None;
                                     warmup_request = None;
                                     tile_keys.clear();
+                                    pending_thumbnails.clear();
+                                    thumbnail_rasterizer = None;
                                     prefetch_focus = Some(0);
                                     prefetch_initial = true;
                                     let event = WorkerEvent::Opened {
@@ -478,42 +506,11 @@ pub fn spawn(
                                 }
                                 continue;
                             }
-                            let Some(core) = core.as_mut() else {
+                            if core.is_none() {
                                 continue;
-                            };
-                            let rendered: Result<_, String> = (|| {
-                                let page = core.page(page).map_err(|error| error.to_string())?;
-                                let size = page.display_size();
-                                let longest = size.width.max(size.height).max(1.0);
-                                let dpi = (f64::from(max_dimension) * 25.4 / longest)
-                                    .min(ThumbnailOptions::default().max_dpi)
-                                    .clamp(4.0, 300.0);
-                                let mut rasterizer = CpuRasterizer::with_shared_budget(shared_image_budget());
-                                rasterizer
-                                    .rasterize_page(&page, dpi)
-                                    .map_err(|error| error.to_string())
-                            })();
-                            match rendered {
-                                Ok(image) => {
-                                    let event = WorkerEvent::Thumbnail {
-                                        page,
-                                        width: image.width,
-                                        height: image.height,
-                                        rgba: image.data,
-                                    };
-                                    if events.try_send(event).is_err() {
-                                        break;
-                                    }
-                                }
-                                Err(message) => {
-                                    log::warn!("thumbnail for page {} failed: {message}", page + 1);
-                                    if events
-                                        .try_send(WorkerEvent::ThumbnailFailed { page })
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
+                            }
+                            if !pending_thumbnails.iter().any(|(queued, _)| *queued == page) {
+                                pending_thumbnails.push_back((page, max_dimension));
                             }
                         }
                         WorkerCommand::Search(query) => {
@@ -1007,16 +1004,65 @@ pub fn spawn(
                         || last_activity.elapsed() >= std::time::Duration::from_millis(250))
                     && let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus)
                 {
-                        if prefetch_initial && core.has_page_plan(focus) {
+                    if prefetch_initial && core.has_page_plan(focus) {
+                        prefetch_initial = false;
+                    }
+                    // One page per idle slice keeps scrolling commands responsive.
+                    if let Some(target) = next_prefetch_target(core, focus, prefetch_initial) {
+                        last_activity = std::time::Instant::now();
+                        if core.prefetch(target).is_ok() && target == focus {
                             prefetch_initial = false;
                         }
-                        // One page per idle slice keeps scrolling commands responsive.
-                        if let Some(target) = next_prefetch_target(core, focus, prefetch_initial) {
-                            last_activity = std::time::Instant::now();
-                            if core.prefetch(target).is_ok() && target == focus {
-                                prefetch_initial = false;
+                    }
+                }
+
+                // Thumbnails are expensive on image-heavy PDFs (each page parse can take
+                // seconds), so render at most one per idle slice: page and tile commands
+                // arriving meanwhile are handled before the next thumbnail.
+                if idle
+                    && !polled_any
+                    && tile_keys.is_empty()
+                    && pending_thumbnails.front().is_some_and(|_| {
+                        last_activity.elapsed() >= std::time::Duration::from_millis(250)
+                    })
+                    && let Some(core) = core.as_mut()
+                    && let Some((page, max_dimension)) = pending_thumbnails.pop_front()
+                {
+                    if !thumbnail_is_needed(&thumbnail_focus, page) {
+                        if events
+                            .try_send(WorkerEvent::ThumbnailSkipped { page })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    let rasterizer = thumbnail_rasterizer.get_or_insert_with(|| {
+                        CpuRasterizer::with_shared_budget(shared_image_budget())
+                    });
+                    last_activity = std::time::Instant::now();
+                    match render_thumbnail(core, rasterizer, page, max_dimension) {
+                        Ok((width, height, rgba)) => {
+                            let event = WorkerEvent::Thumbnail {
+                                page,
+                                width,
+                                height,
+                                rgba,
+                            };
+                            if events.try_send(event).is_err() {
+                                break;
                             }
                         }
+                        Err(message) => {
+                            log::warn!("thumbnail for page {} failed: {message}", page + 1);
+                            if events
+                                .try_send(WorkerEvent::ThumbnailFailed { page })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         })

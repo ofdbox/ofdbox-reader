@@ -99,10 +99,15 @@ async function pickOnce(): Promise<string | null> {
       openDialog({
         multiple: false,
         directory: false,
-        // The Android picker turns these extensions into MIME types, and `ofd` has none, so
-        // listing extensions hid OFD files entirely. `*/*` is passed through as a MIME type
-        // and keeps every document selectable.
-        filters: [{ name: '全部文件', extensions: ['*/*'] }]
+        // Desktop dialogs need real extension patterns: an invalid pattern such as `*/*`
+        // makes the Windows picker match no files at all. Android instead derives MIME
+        // types from extensions, and only `*/*` keeps OFD (which has no MIME type) visible.
+        filters: /Android/i.test(navigator.userAgent)
+          ? [{ name: '全部文件', extensions: ['*/*'] }]
+          : [
+              { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'md', 'markdown'] },
+              { name: '所有文件', extensions: ['*'] }
+            ],
       }),
       lost,
       new Promise<never>((_, reject) =>
