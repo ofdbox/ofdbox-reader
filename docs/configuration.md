@@ -33,21 +33,21 @@ to 0–3).
 
 ## PDF backend
 
-The PDF reader can use either the default `lopdf` source or the lazy
-`hayro-syntax` source. The hayro source is built only when the
-`hayro-syntax` feature is enabled:
+PDF documents are read with folio's lazy `hayro-syntax` source. The reader compiles that
+source in unconditionally and does not ship the `lopdf` reader; `hayro-syntax` needs
+Rust 1.92.
 
 ```powershell
-cargo run -p ofdbox-reader-cli --features hayro-syntax -- convert --to png input.pdf
-cargo run -p ofdbox-reader-desktop --features hayro-syntax
+cargo run -p ofdbox-reader-cli -- convert --to png input.pdf
 ```
-
-At runtime, set:
 
 | Variable | Meaning |
 |---|---|
-| `OFDBOX_PDF_BACKEND=hayro` | Use the hayro-syntax PDF source |
-| `OFDBOX_PDF_MMAP=0` | Disable mmap for local PDFs (mmap is on by default for hayro) |
+| `OFDBOX_PDF_MMAP=0` | Disable mmap for local PDFs (mmap is on by default) |
+
+The hayro source does not populate PDF outlines or attachments yet: folio's PDF adapter
+returns empty lists for both, so those sidebar panels stay empty for PDF documents. The
+outline round-trip tests in `ofdbox-reader-cli` are ignored for that reason.
 
 The mmap path is used by `Document::open_path`; in-memory inputs still use a
 byte buffer. The mapped file must not be modified while the document is open.

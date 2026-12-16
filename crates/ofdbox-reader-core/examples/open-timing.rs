@@ -1,7 +1,7 @@
 //! Times the phases of opening a document, to find why large files feel slow.
 //!
 //! ```text
-//! cargo run -p ofdbox-reader-core --example open-timing -- <file> [--features hayro-syntax]
+//! cargo run -p ofdbox-reader-core --example open-timing -- <file>
 //! ```
 //!
 //! The phases mirror what `ofdbox-reader-engine` does when the shell opens a document:

@@ -14,10 +14,6 @@ categories = ["command-line-utilities"]
 name = "ofdbox"
 path = "src/main.rs"
 
-[features]
-hayro-syntax = ["ofdbox-folio/hayro-syntax"]
-lopdf-pdf = ["ofdbox-folio/lopdf-pdf"]
-
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

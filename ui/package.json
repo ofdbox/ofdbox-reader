@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && node ../scripts/stamp-sw.mjs",
-    "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1 -Features hayro-syntax",
-    "build:web": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1 -Features hayro-syntax && npm run build",
+    "build:wasm": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1",
+    "build:web": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/build-wasm.ps1 && npm run build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },

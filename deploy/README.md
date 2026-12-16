@@ -78,7 +78,7 @@ pwsh ./scripts/deploy-web.ps1 -Config <path>  # explicit target file
 ```
 
 The script refuses to upload when the engine is smaller than 4 MB, which is what a build
-without `-Features hayro-syntax` looks like.
+without the wasm engine looks like.
 
 ## Why `sw.js` is stamped
 

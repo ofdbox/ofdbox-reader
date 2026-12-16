@@ -28,7 +28,3 @@ tauri-plugin-dialog = "2.8"
 tauri-plugin-fs = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-[features]
-# Use the hayro PDF reader instead of the lopdf one. It needs Rust 1.92 and a newer
-# toolchain than the default build, so it stays opt-in.
-hayro-syntax = ["ofdbox-folio/hayro-syntax", "ofdbox-reader-view/hayro-syntax"]

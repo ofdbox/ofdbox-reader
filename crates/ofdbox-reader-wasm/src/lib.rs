@@ -29,20 +29,6 @@ pub fn start() {
     console_error_panic_hook::set_once();
 }
 
-/// Selects the PDF reader used for documents opened afterwards.
-///
-/// `"hayro"` and `"lopdf"` force a backend, anything else restores the default. The
-/// browser cannot read `OFDBOX_PDF_BACKEND`, so the UI calls this instead.
-#[wasm_bindgen(js_name = setPdfBackend)]
-pub fn set_pdf_backend(backend: &str) {
-    let choice = match backend {
-        "hayro" => Some(ofdbox_folio::PdfBackend::Hayro),
-        "lopdf" => Some(ofdbox_folio::PdfBackend::Lopdf),
-        _ => None,
-    };
-    ofdbox_folio::set_pdf_backend(choice);
-}
-
 /// One open document plus its render caches.
 #[wasm_bindgen]
 pub struct Engine {
@@ -149,33 +135,33 @@ impl Engine {
             set(&result, "info", JsValue::NULL);
             return Ok(result.into());
         }
-        let mut page_count = {
+        {
             let session = self.source.core_mut().session_mut();
             session
                 .set_local_fonts_shared(collected)
-                .map_err(|error| js_error(&error.to_string()))?;
+                .map_err(|error| js_error(error.to_string()))?;
             // The family map only matches by name; a document that asks for something nobody
             // provides still needs the fallback face, or it renders no text at all.
             if let Some(bytes) = fallback {
                 session
                     .set_fallback_font_shared(bytes)
-                    .map_err(|error| js_error(&error.to_string()))?;
+                    .map_err(|error| js_error(error.to_string()))?;
             }
             // A flow document was laid out against whatever fonts existed at open - usually none
             // on the web - so the pages it holds are placeholders. Lay it out again now that the
             // faces are here; paged formats return their current count untouched.
             session
                 .relayout()
-                .map_err(|error| js_error(&error.to_string()))?
-        };
+                .map_err(|error| js_error(error.to_string()))?;
+        }
         self.source.invalidate();
         // The page grid is a cached slice: after a re-layout it still holds the old pages, so
         // `pageCount()` and the DocInfo returned below would disagree.
-        page_count = self
+        let page_count = self
             .source
             .core_mut()
             .refresh_pages()
-            .map_err(|error| js_error(&error.to_string()))?;
+            .map_err(|error| js_error(error.to_string()))?;
         // The re-layout can change the page count and the page sizes, so the caller gets the
         // whole `DocInfo` back rather than a count it cannot turn into a layout.
         let result = Object::new();

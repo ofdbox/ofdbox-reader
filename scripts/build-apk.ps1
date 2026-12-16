@@ -1,6 +1,6 @@
 # Builds a signed Android APK for the reader.
 #
-#   scripts/build-apk.ps1 [-Target aarch64] [-Features hayro-syntax] [-DebugBuild]
+#   scripts/build-apk.ps1 [-Target aarch64] [-DebugBuild]
 #
 # Produces src-tauri/gen/android/app/build/outputs/apk/universal/<profile>/ and copies a
 # signed copy to .dsh-build/apk-out/ofdbox-reader-<version>-<abi>.apk.
@@ -18,7 +18,6 @@
 [CmdletBinding()]
 param(
     [string]$Target = 'aarch64',
-    [string[]]$Features = @('hayro-syntax'),
     # Not named -Debug: CmdletBinding already reserves that common parameter.
     [switch]$DebugBuild,
     [string]$Keystore,
@@ -96,12 +95,11 @@ try {
     Pop-Location
 }
 
-$featureArgs = if ($Features.Count -gt 0) { @('--features', ($Features -join ',')) } else { @() }
 $debugArgs = if ($DebugBuild) { @('--debug') } else { @() }
 Write-Host "building the APK for $Target"
 Push-Location $root
 try {
-    & cargo-tauri android build --apk --target $Target @featureArgs @debugArgs `
+    & cargo-tauri android build --apk --target $Target @debugArgs `
         --ci
     if ($LASTEXITCODE -ne 0) { throw 'cargo tauri android build failed' }
 } finally {

@@ -6,14 +6,14 @@ default-members = ["crates/ofdbox-reader-core", "crates/ofdbox-reader-view", "cr
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ofdbox/ofdbox-reader"
 homepage = "https://github.com/ofdbox/ofdbox-reader"
 
 [workspace.dependencies]
 base64 = "0.23"
-ofdbox-folio = { path = "../ofdbox-folio/crates/ofdbox-folio", default-features = false, features = ["ofd", "pdf", "docx", "markdown", "layout", "cpu"] }
+ofdbox-folio = { path = "../ofdbox-folio/crates/ofdbox-folio", default-features = false, features = ["ofd", "pdf", "docx", "markdown", "layout", "cpu", "hayro-syntax"] }
 ofdbox-reader-core = { path = "crates/ofdbox-reader-core" }
 ofdbox-reader-view = { path = "crates/ofdbox-reader-view" }
 png = "0.18"

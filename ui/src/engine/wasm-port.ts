@@ -86,8 +86,6 @@ interface Glue {
   // The web build accepts a URL, bytes or a Response (see the generated glue).
   default: (input?: { module_or_path?: string | URL | Response | Uint8Array }) => Promise<unknown>;
   Engine: new (budgetMb?: number) => WasmEngine;
-  /** Present when the bundle was built with the `hayro-syntax` feature. */
-  setPdfBackend?: (backend: string) => void;
 }
 
 export interface WasmPortOptions {
@@ -189,15 +187,6 @@ export async function createWasmPort(options: WasmPortOptions = {}): Promise<Rea
         ? { module_or_path: engineBinary }
         : undefined
   );
-
-  // The export only exists in a build with the `hayro-syntax` feature; prefer that reader
-  // when it is compiled in, since it scores better on the compatibility corpus. `?backend=`
-  // still overrides it.
-  const requested = typeof location === 'undefined'
-    ? null
-    : new URLSearchParams(location.search).get('backend');
-  if (requested) glue.setPdfBackend?.(requested);
-  else if (glue.setPdfBackend) glue.setPdfBackend('hayro');
 
   const engine = new glue.Engine(options.budgetMb ?? 32);
   let generation = engine.generation();

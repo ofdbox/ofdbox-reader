@@ -9,9 +9,6 @@ homepage.workspace = true
 description = "OFDBox Reader 的显示核心：视图参数 → 帧计划 → tile 光栅/合成"
 
 [features]
-default = ["lopdf-pdf"]
-# The lopdf based PDF reader; turn default features off for a hayro-only build.
-lopdf-pdf = ["ofdbox-reader-core/lopdf-pdf", "ofdbox-folio/lopdf-pdf"]
 # Enables the canvas2d presenter (wasm targets only).
 canvas = []
 # Enables the wgpu raster backend (reuses the compute pipeline of ofdbox-folio-render).
@@ -24,11 +21,9 @@ wgpu27 = ["ofdbox-folio/gpu27", "dep:wgpu27"]
 # Native only: the service opens documents by path and is not available on wasm32.
 render-service = ["ofdbox-folio/threaded-render"]
 
-hayro-syntax = ["ofdbox-reader-core/hayro-syntax"]
-
 [dependencies]
-ofdbox-folio = { workspace = true, default-features = false, features = ["ofd", "pdf", "docx", "markdown", "layout", "cpu"] }
-ofdbox-reader-core = { workspace = true, default-features = false }
+ofdbox-folio.workspace = true
+ofdbox-reader-core.workspace = true
 png.workspace = true
 thiserror.workspace = true
 wgpu = { version = "30", optional = true }

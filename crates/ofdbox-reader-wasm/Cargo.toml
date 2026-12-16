@@ -12,15 +12,11 @@ description = "OFDBox Reader engine port for the browser: wasm-bindgen over the 
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-ofdbox-folio = { workspace = true, default-features = false, features = ["ofd", "pdf", "docx", "markdown", "layout", "cpu"] }
-ofdbox-reader-view = { workspace = true, default-features = false }
+ofdbox-folio.workspace = true
+ofdbox-reader-view.workspace = true
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["console"] }
-[features]
-# Forwards to the hayro PDF backend; the browser has no environment variables, so the
-# UI selects it through `setPdfBackend`.
-hayro-syntax = ["ofdbox-folio/hayro-syntax", "ofdbox-reader-view/hayro-syntax"]
