@@ -79,7 +79,12 @@ jobs:
           fi
 
       - name: Install fonts for the layout tests
-        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk fonts-liberation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk fonts-liberation
+          # The reader's system-font lookup reads files directly from each font directory.
+          sudo cp /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc /usr/share/fonts/
+          sudo cp /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf /usr/share/fonts/
 
       - run: cargo fmt --all -- --check
       - name: Clippy the non-GUI crates
