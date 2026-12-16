@@ -309,15 +309,16 @@ jobs:
       - name: Collect the packages
         run: |
           set -euo pipefail
-          deb=$(find target src-tauri/target -path '*/release/bundle/deb/*.deb' -type f 2>/dev/null | head -n 1)
-          appimage=$(find target src-tauri/target -path '*/release/bundle/appimage/*.AppImage' -type f 2>/dev/null | head -n 1)
-          if [ -z "$deb" ] || [ -z "$appimage" ]; then
-            echo "missing Linux bundle (deb=$deb appimage=$appimage)"
+          shopt -s nullglob
+          debs=(target/release/bundle/deb/*.deb src-tauri/target/release/bundle/deb/*.deb)
+          appimages=(target/release/bundle/appimage/*.AppImage src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [ ${#debs[@]} -eq 0 ] || [ ${#appimages[@]} -eq 0 ]; then
+            echo "missing Linux bundle (deb=${#debs[@]} appimage=${#appimages[@]})"
             exit 1
           fi
           mkdir -p build/out
-          cp "$deb" "build/out/ofdbox-reader-${VERSION}-linux-x64-tauri.deb"
-          cp "$appimage" "build/out/ofdbox-reader-${VERSION}-linux-x64-tauri.AppImage"
+          cp "${debs[0]}" "build/out/ofdbox-reader-${VERSION}-linux-x64-tauri.deb"
+          cp "${appimages[0]}" "build/out/ofdbox-reader-${VERSION}-linux-x64-tauri.AppImage"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-linux-tauri
