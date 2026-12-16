@@ -1,0 +1,59 @@
+# Changelog
+
+All notable changes to OFDBox Reader are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-17
+
+First public release of OFDBox Reader: iced desktop, Tauri 2 desktop and Android shells,
+the web build, and the batch CLI over the shared Rust display core.
+
+### Added
+
+- **PDF**: lazy `hayro-syntax` reader with memory-mapped opening, password-protected
+  documents, document outlines (explicit and named destinations, `/GoTo` actions, nested
+  entries) and embedded file attachments.
+- **UI**: browse tabs for thumbnails, outline, attachments and bookmarks; attachments list
+  with a save/download action on Tauri and web; page navigation, zoom/fit modes, themes,
+  continuous and single-page scrolling.
+- **Search and selection**: streaming page-by-page search with highlight rectangles, text
+  selection and copy, and hit testing.
+- **Fonts**: bundled CJK fallback faces and system font matching, including lazy on-demand
+  loading for the web build.
+- **Desktop and mobile**: iced desktop app with GPU tiles; Tauri 2 app for Windows and
+  Linux (NSIS, `.deb`, `.AppImage`) and Android (APK); shared Svelte 5 UI.
+- **CLI**: batch conversion between OFD, PDF, DOCX and PNG, DOCX normalization, PDF→OFD
+  vector mode and page-text JSON dumps.
+- **CI and release**: formatting, clippy and workspace tests with Linux and Windows fonts;
+  wasm and web checks; manual Android workflow; tag-driven release pipeline that verifies
+  versions/changelog and builds all desktop, Android and web artifacts.
+
+### Changed
+
+- The PDF backend uses only `hayro-syntax`; the optional `lopdf` backend was removed from
+  the reader.
+- The workspace MSRV is Rust 1.92 (required by `hayro-syntax`) and the UI needs Node.js 22.
+
+### Fixed
+
+- PDF password failures are classified as password-required or password-incorrect instead
+  of a generic parse error.
+- Android builds invoke the `cargo-tauri` subcommand required by Gradle, and the release
+  pipeline collects Linux Tauri packages even when only the root Cargo target directory
+  exists.
+- Desktop window titles strip the cache-name prefix on documents restored from a content
+  URI; document tile generations no longer repeat cached tile URLs across documents or
+  reloads.
+
+### Notes
+
+- Release signing for Android uses repository secrets (`ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`); without them a manual dry run builds
+  a debug APK.
+- PDF handling in the hayro reader is still being completed for some optional features
+  (see `docs/configuration.md` and the folio notes on inline images, shading patterns and
+  complex colour spaces).
+- The first release of the `ofdbox-folio` dependency used here is 0.1.1.
+
+[0.1.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.0
