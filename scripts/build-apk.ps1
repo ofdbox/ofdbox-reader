@@ -1,6 +1,6 @@
 # Builds a signed Android APK for the reader.
 #
-#   scripts/build-apk.ps1 [-Target aarch64] [-DebugBuild]
+#   scripts/build-apk.ps1 [-Target aarch64] [-DebugBuild] [-SkipUiBuild]
 #
 # Produces src-tauri/gen/android/app/build/outputs/apk/universal/<profile>/ and copies a
 # signed copy to .dsh-build/apk-out/ofdbox-reader-<version>-<abi>.apk.
@@ -9,17 +9,19 @@
 #   - JDK 17 in JAVA_HOME, Android SDK in ANDROID_HOME, NDK in ANDROID_NDK_HOME
 #     (all three are registered as user environment variables on this machine);
 #   - the wasm32/NDK targets and the wasm-bindgen CLI for the UI artifact;
+#   - the Tauri CLI: `cargo-tauri` or the npm `tauri` command on PATH;
 #   - a signing keystore; pass one with -Keystore, otherwise the script creates
 #     .dsh-build/apk-out/ofdbox-reader.keystore on first use (development key only).
 #
-# The Tauri CLI is passed --ignore-version-mismatches because the npm @tauri-apps/api
-# package is ahead of the Rust crates; remove it once both are aligned.
+# Pass -SkipUiBuild when ui/dist is already built (for example from a CI artifact);
+# the wasm engine package under ui/src/engine/pkg must exist for the UI build.
 
 [CmdletBinding()]
 param(
     [string]$Target = 'aarch64',
     # Not named -Debug: CmdletBinding already reserves that common parameter.
     [switch]$DebugBuild,
+    [switch]$SkipUiBuild,
     [string]$Keystore,
     [string]$KeystorePassword = 'ofdbox-dev',
     [string]$KeyAlias = 'ofdbox'
@@ -84,24 +86,32 @@ if (-not (Test-Path $Keystore)) {
 
 # The UI bundle is embedded by tauri-build, so build it first. Drop any packaged artifacts
 # that may have been copied into dist: they would be embedded too and double the APK size.
-Write-Host 'building the UI bundle'
-Push-Location (Join-Path $root 'ui')
-try {
-    Get-ChildItem dist -Filter '*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
-    Get-ChildItem dist -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
-    & $npm run build
-    if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
-} finally {
-    Pop-Location
+if (-not $SkipUiBuild) {
+    Write-Host 'building the UI bundle'
+    Push-Location (Join-Path $root 'ui')
+    try {
+        Get-ChildItem dist -Filter '*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
+        Get-ChildItem dist -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
+        & $npm run build
+        if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
+    } finally {
+        Pop-Location
+    }
+}
+
+$tauriCommand = Get-Command cargo-tauri -ErrorAction SilentlyContinue
+if (-not $tauriCommand) { $tauriCommand = Get-Command tauri -ErrorAction SilentlyContinue }
+if (-not $tauriCommand) {
+    throw 'Tauri CLI not found: install cargo-tauri or the npm @tauri-apps/cli package'
 }
 
 $debugArgs = if ($DebugBuild) { @('--debug') } else { @() }
 Write-Host "building the APK for $Target"
 Push-Location $root
 try {
-    & cargo-tauri android build --apk --target $Target @debugArgs `
+    & $tauriCommand.Source android build --apk --target $Target @debugArgs `
         --ci
-    if ($LASTEXITCODE -ne 0) { throw 'cargo tauri android build failed' }
+    if ($LASTEXITCODE -ne 0) { throw 'tauri android build failed' }
 } finally {
     Pop-Location
 }
