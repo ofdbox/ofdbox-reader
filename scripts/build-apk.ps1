@@ -1,9 +1,14 @@
 # Builds a signed Android APK for the reader.
 #
-#   scripts/build-apk.ps1 [-Target aarch64] [-DebugBuild] [-SkipUiBuild]
+#   scripts/build-apk.ps1 [-Target aarch64] [-DebugBuild] [-SkipUiBuild] [-TestBuild]
 #
 # Produces src-tauri/gen/android/app/build/outputs/apk/universal/<profile>/ and copies a
-# signed copy to .dsh-build/apk-out/ofdbox-reader-<version>-<abi>.apk.
+# signed copy to .dsh-build/apk-out/ofdbox-reader-<version>-<abi>.apk (or
+# ofdbox-reader-test-<version>-<abi>.apk with -TestBuild).
+#
+# -TestBuild sets OFDBOX_TEST_BUILD for Gradle, which switches the applicationId to
+# com.ofdbox.reader.test and the launcher label to OFDBox Reader Test, so a test APK can be
+# installed next to the release app.
 #
 # Requirements:
 #   - JDK 17 in JAVA_HOME, Android SDK in ANDROID_HOME, NDK in ANDROID_NDK_HOME
@@ -23,6 +28,8 @@ param(
     # Not named -Debug: CmdletBinding already reserves that common parameter.
     [switch]$DebugBuild,
     [switch]$SkipUiBuild,
+    # Test identity (package and app name) so it installs alongside the release app.
+    [switch]$TestBuild,
     [string]$Keystore,
     [string]$KeystorePassword = 'ofdbox-dev',
     [string]$KeyAlias = 'ofdbox'
@@ -39,6 +46,19 @@ function Resolve-Tool([string]$name, [string]$envVar, [string]$fallback) {
     if ($value -and (Test-Path $value)) { return $value }
     if ($fallback -and (Test-Path $fallback)) { return $fallback }
     throw "$name not found: set $envVar or install it"
+}
+
+# Native tools write warnings to stderr, which Windows PowerShell 5.1 turns into terminating
+# errors while ErrorActionPreference is Stop.
+function Invoke-Native([string]$label, [scriptblock]$command) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $command
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($LASTEXITCODE -ne 0) { throw "$label failed (exit $LASTEXITCODE)" }
 }
 
 $jdk = Resolve-Tool 'JDK' 'JAVA_HOME' 'C:\Users\zjy11\AppData\Local\Programs\jdk17'
@@ -93,28 +113,43 @@ if (-not $SkipUiBuild) {
     try {
         Get-ChildItem dist -Filter '*.apk' -ErrorAction SilentlyContinue | Remove-Item -Force
         Get-ChildItem dist -Filter '*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force
-        & $npm run build
-        if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
+        Invoke-Native 'npm run build' { & $npm run build }
     } finally {
         Pop-Location
     }
 }
 
-$debugArgs = if ($DebugBuild) { @('--debug') } else { @() }
+$previousTestBuild = $env:OFDBOX_TEST_BUILD
+if ($TestBuild) {
+    $env:OFDBOX_TEST_BUILD = '1'
+} else {
+    Remove-Item Env:OFDBOX_TEST_BUILD -ErrorAction SilentlyContinue
+}
+
+$buildArgs = @('tauri', 'android', 'build', '--apk')
+if ($DebugBuild) { $buildArgs += '--debug' }
+$buildArgs += @('--ci', '--target', $Target)
 Write-Host "building the APK for $Target"
-Push-Location $root
 try {
-    & cargo tauri android build --apk --target $Target @debugArgs `
-        --ci
-    if ($LASTEXITCODE -ne 0) { throw 'tauri android build failed' }
+    Push-Location $root
+    try {
+        Invoke-Native 'tauri android build' { & cargo @buildArgs }
+    } finally {
+        Pop-Location
+    }
 } finally {
-    Pop-Location
+    if ($null -eq $previousTestBuild) {
+        Remove-Item Env:OFDBOX_TEST_BUILD -ErrorAction SilentlyContinue
+    } else {
+        $env:OFDBOX_TEST_BUILD = $previousTestBuild
+    }
 }
 
 $profile = if ($DebugBuild) { 'debug' } else { 'release' }
 $version = (Select-String -Path (Join-Path $root 'src-tauri/tauri.conf.json') -Pattern '"version"\s*:\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
-$final = Join-Path $outDir "ofdbox-reader-$version-$Target.apk"
+$prefix = if ($TestBuild) { 'ofdbox-reader-test' } else { 'ofdbox-reader' }
+$final = Join-Path $outDir "$prefix-$version-$Target.apk"
 $apkRoot = Join-Path $root "src-tauri/gen/android/app/build/outputs/apk"
 $unsigned = Get-ChildItem $apkRoot -Recurse -Filter "*universal-$profile-unsigned.apk" |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1

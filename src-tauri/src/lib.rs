@@ -23,18 +23,27 @@ use tauri::{Manager, State};
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions as FsOpenOptions};
 
 /// Fonts bundled with the app (Noto GB2312 subsets, SIL OFL 1.1; see ui/public/fonts/OFL.txt).
+/// The aliases mirror `ui/src/lib/fonts.ts`: Android has no system font directory for
+/// `SystemFonts` to search, so an unmatched Latin family (Calibri/Cambria) would otherwise
+/// fall back to the CJK face and break DOCX pagination.
 const FONTS: &[(&str, &[u8])] = &[
     (
-        "ofdbox-hei-gb2312.ttf",
+        "ofdbox-hei\n黑体\nSimHei\nHeiti\nMicrosoft YaHei\n微软雅黑",
         include_bytes!("../../ui/public/fonts/ofdbox-hei-gb2312.ttf"),
     ),
     (
-        "ofdbox-kai-gb2312.ttf",
+        "ofdbox-kai\n楷体\nKaiTi\nSTKaiti\nKaiTi_GB2312",
         include_bytes!("../../ui/public/fonts/ofdbox-kai-gb2312.ttf"),
     ),
     (
-        "ofdbox-song-gb2312.ttf",
+        "ofdbox-song\n宋体\nSimSun\nSTSong\nSongti SC\nFangSong\n仿宋",
         include_bytes!("../../ui/public/fonts/ofdbox-song-gb2312.ttf"),
+    ),
+    (
+        // Calibri and Cambria set the line height of most Word documents; substituting the
+        // CJK face makes lines about 15% taller and changes pagination and float placement.
+        "ofdbox-latin\nCarlito\nCalibri\nCaladea\nCambria",
+        include_bytes!("../../ui/public/fonts/ofdbox-latin.ttf"),
     ),
     (
         // Courier New is what forms and invoices use for Latin runs, and its 0.6 em advance is
@@ -756,7 +765,25 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{document_name, percent_decode, saf_document_name};
+    use super::{FONTS, document_name, percent_decode, saf_document_name};
+
+    #[test]
+    fn bundled_fonts_cover_latin_and_cjk_aliases() {
+        let mut aliases = std::collections::HashSet::new();
+        for (names, _) in FONTS {
+            aliases.extend(names.split('\n'));
+        }
+        for wanted in [
+            "Calibri",
+            "Cambria",
+            "Carlito",
+            "宋体",
+            "黑体",
+            "Courier New",
+        ] {
+            assert!(aliases.contains(wanted), "missing font alias {wanted}");
+        }
+    }
 
     #[test]
     fn percent_decodes_uri_escapes() {

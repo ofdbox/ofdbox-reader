@@ -14,12 +14,18 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Test APKs install next to the release app: different applicationId and launcher label.
+val testBuild = providers.environmentVariable("OFDBOX_TEST_BUILD")
+    .map { it == "1" }
+    .getOrElse(false)
+
 android {
     compileSdk = 37
     namespace = "com.ofdbox.reader"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.ofdbox.reader"
+        manifestPlaceholders["appLabel"] = if (testBuild) "OFDBox Reader Test" else "OFDBox Reader"
+        applicationId = if (testBuild) "com.ofdbox.reader.test" else "com.ofdbox.reader"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()

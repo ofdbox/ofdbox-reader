@@ -94,6 +94,10 @@ The signed APK is written to `.dsh-build/apk-out/ofdbox-reader-<version>-<abi>.a
 `-Keystore`, `-KeystorePassword` and `-KeyAlias` for a release key; the manual Android
 workflow can also build with repository secrets.
 
+For local testing, `-TestBuild` produces `ofdbox-reader-test-<version>-<abi>.apk` with the
+application id `com.ofdbox.reader.test` and the launcher label `OFDBox Reader Test`, so it can
+be installed next to the release app.
+
 ### CLI
 
 ```powershell
