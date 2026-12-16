@@ -112,6 +112,9 @@ try {
 }
 
 $profile = if ($DebugBuild) { 'debug' } else { 'release' }
+$version = (Select-String -Path (Join-Path $root 'src-tauri/tauri.conf.json') -Pattern '"version"\s*:\s*"([^"]+)"' |
+    Select-Object -First 1).Matches[0].Groups[1].Value
+$final = Join-Path $outDir "ofdbox-reader-$version-$Target.apk"
 $apkRoot = Join-Path $root "src-tauri/gen/android/app/build/outputs/apk"
 $unsigned = Get-ChildItem $apkRoot -Recurse -Filter "*universal-$profile-unsigned.apk" |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -120,20 +123,20 @@ if (-not $unsigned) {
     $signed = Get-ChildItem $apkRoot -Recurse -Filter "*universal-$profile*.apk" |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $signed) { throw "no APK found under $apkRoot" }
+    Copy-Item -Force $signed.FullName $final
     Write-Host "APK is already signed: $($signed.FullName)"
+    Write-Host "copied APK: $final"
     exit 0
 }
 
-$aligned = Join-Path $outDir 'aligned.apk'
-$version = (Select-String -Path (Join-Path $root 'src-tauri/tauri.conf.json') -Pattern '"version"\s*:\s*"([^"]+)"' |
-    Select-Object -First 1).Matches[0].Groups[1].Value
-$final = Join-Path $outDir "ofdbox-reader-$version-$Target.apk"
+$aligned = Join-Path ([IO.Path]::GetTempPath()) "ofdbox-reader-aligned-$PID.apk"
 
 & $zipalign -p -f 4 $unsigned.FullName $aligned
 if ($LASTEXITCODE -ne 0) { throw 'zipalign failed' }
 & $apksigner sign --ks $Keystore --ks-pass "pass:$KeystorePassword" --key-pass "pass:$KeystorePassword" `
     --out $final $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
+Remove-Item -Force $aligned -ErrorAction SilentlyContinue
 $certificate = & $apksigner verify --print-certs $final 2>&1
 $certificate | Select-Object -First 2 | ForEach-Object { Write-Host $_ }
 

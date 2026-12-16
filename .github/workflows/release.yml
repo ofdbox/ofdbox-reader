@@ -412,7 +412,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: .dsh-build/apk-out/*.apk
+          path: .dsh-build/apk-out/ofdbox-reader-*.apk
           if-no-files-found: error
 
   publish:
