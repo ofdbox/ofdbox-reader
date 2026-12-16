@@ -81,6 +81,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows
+      - name: Create the frontend dist placeholder
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path ui/dist | Out-Null
       - name: Clippy the workspace
         shell: pwsh
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
