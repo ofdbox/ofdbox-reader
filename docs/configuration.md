@@ -45,9 +45,9 @@ cargo run -p ofdbox-reader-cli -- convert --to png input.pdf
 |---|---|
 | `OFDBOX_PDF_MMAP=0` | Disable mmap for local PDFs (mmap is on by default) |
 
-The hayro source does not populate PDF outlines or attachments yet: folio's PDF adapter
-returns empty lists for both, so those sidebar panels stay empty for PDF documents. The
-outline round-trip tests in `ofdbox-reader-cli` are ignored for that reason.
+Folio 0.1.1 reads PDF outlines and embedded file attachments through the hayro source. The
+iced desktop app shows both in its sidebar panels; the Tauri and web UI show PDF outlines
+but do not have an attachments panel yet.
 
 The mmap path is used by `Document::open_path`; in-memory inputs still use a
 byte buffer. The mapped file must not be modified while the document is open.

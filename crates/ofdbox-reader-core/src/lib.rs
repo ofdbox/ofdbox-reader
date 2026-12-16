@@ -440,28 +440,6 @@ impl ReaderError {
     }
 }
 
-/// Turns folio's hayro decryption failure into the password error the UI switches on.
-///
-/// The hayro source reports a missing and a wrong password as the same
-/// `Decryption(PasswordProtected)` message, wrapped in a text error by the PDF adapter. The
-/// reader knows whether the caller supplied a password, so it can tell "prompt for a password"
-/// from "the password was wrong".
-fn pdf_password_error(error: ofdbox_folio::Error, password: Option<&str>) -> ReaderError {
-    use ofdbox_folio::pdf::PdfError;
-
-    if let ofdbox_folio::Error::Pdf(PdfError::Parse(message)) = &error
-        && message.contains("Decryption(PasswordProtected)")
-    {
-        let kind = if password.is_some() {
-            PdfError::PasswordIncorrect
-        } else {
-            PdfError::PasswordRequired
-        };
-        return ReaderError::Text(ofdbox_folio::Error::Pdf(kind));
-    }
-    ReaderError::Text(error)
-}
-
 impl ReaderDocument {
     /// Open an OFD, PDF or DOCX document from bytes; the format is detected from content.
     pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
@@ -557,8 +535,7 @@ impl ReaderDocument {
             ..OpenOptions::default()
         };
         options.cache.max_bytes = cache.page_bytes;
-        let text = TextDocument::open_path(path, options)
-            .map_err(|error| pdf_password_error(error, password))?;
+        let text = TextDocument::open_path(path, options)?;
         Self::from_text(text, provider, cache)
     }
 
@@ -637,8 +614,7 @@ impl ReaderDocument {
                 ..OpenOptions::default()
             };
             options.cache.max_bytes = cache.page_bytes;
-            TextDocument::open_bytes(bytes, options)
-                .map_err(|error| pdf_password_error(error, password))?
+            TextDocument::open_bytes(bytes, options)?
         };
         if text.page_count() == 0 {
             return Err(ReaderError::EmptyDocument);
