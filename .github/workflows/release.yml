@@ -1,0 +1,455 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (e.g. v0.1.0); leave empty with dry_run to test the build"
+        required: false
+        type: string
+      dry_run:
+        description: "Build all artifacts without checking release metadata or publishing"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  verify:
+    name: Verify release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-verify
+
+      - name: Check versions and release metadata
+        id: meta
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          versions=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].version' | sort -u)
+          if [ "$(printf '%s\n' "$versions" | wc -l)" -ne 1 ]; then
+            echo "workspace package versions differ:"
+            echo "$versions"
+            exit 1
+          fi
+          version="$versions"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          tauri_version=$(jq -r .version src-tauri/tauri.conf.json)
+          ui_version=$(jq -r .version ui/package.json)
+          if [ "$tauri_version" != "$version" ] || [ "$ui_version" != "$version" ]; then
+            echo "version mismatch: workspace=$version tauri.conf.json=$tauri_version ui/package.json=$ui_version"
+            exit 1
+          fi
+          if [ "${DRY_RUN:-false}" != "true" ]; then
+            if [ "$RELEASE_TAG" != "v$version" ]; then
+              echo "tag $RELEASE_TAG does not match workspace version v$version"
+              exit 1
+            fi
+            if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+              echo "CHANGELOG.md has no section for $version"
+              exit 1
+            fi
+          fi
+
+      - name: Install fonts for the layout tests
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk fonts-liberation
+
+      - run: cargo fmt --all -- --check
+      - name: Clippy the non-GUI crates
+        run: >-
+          cargo clippy
+          -p ofdbox-reader-core
+          -p ofdbox-reader-view
+          -p ofdbox-reader-cli
+          -p ofdbox-reader-wasm
+          --all-targets --locked -- -D warnings
+      - name: Test the non-GUI crates
+        run: >-
+          cargo test
+          -p ofdbox-reader-core
+          -p ofdbox-reader-view
+          -p ofdbox-reader-cli
+          --locked --no-fail-fast
+
+  build-web:
+    name: Build web
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-web
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-0.2.129-${{ runner.os }}-${{ runner.arch }}
+      - name: Install wasm-bindgen CLI
+        run: command -v wasm-bindgen >/dev/null || cargo install wasm-bindgen-cli --version 0.2.129
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the wasm engine
+        run: pwsh -NoProfile -File scripts/build-wasm.ps1
+      - name: Smoke-test the wasm engine
+        run: node scripts/smoke-wasm.mjs crates/ofdbox-reader-core/tests/fixtures/encrypted_owner.pdf
+      - name: Install UI dependencies
+        run: npm ci --prefix ui
+      - name: Check the UI
+        run: npm run check --prefix ui
+      - name: Build the UI
+        run: npm run build --prefix ui
+      - name: Package the web bundle
+        run: |
+          set -euo pipefail
+          mkdir -p build/web
+          tar -C ui/dist -czf "build/web/ofdbox-reader-${VERSION}-web.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: build/web/*.tar.gz
+          if-no-files-found: error
+
+  build-desktop-windows-iced:
+    name: Build desktop (Windows, iced)
+    needs: [verify]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-iced
+      - name: Build the iced app
+        shell: pwsh
+        run: cargo build -p ofdbox-reader-desktop --release --locked
+      - name: Package the iced app
+        shell: pwsh
+        run: |
+          if (-not (Test-Path target/release/ofdbox-reader-desktop.exe)) { throw 'iced executable not found' }
+          New-Item -ItemType Directory -Force -Path build/out | Out-Null
+          $zip = "build/out/ofdbox-reader-$env:VERSION-windows-x64-iced.zip"
+          Compress-Archive -Path target/release/ofdbox-reader-desktop.exe -DestinationPath $zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-iced
+          path: build/out/*.zip
+          if-no-files-found: error
+
+  build-desktop-linux-iced:
+    name: Build desktop (Linux, iced)
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Install the iced build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libxcb1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-iced
+      - name: Build the iced app
+        run: cargo build -p ofdbox-reader-desktop --release --locked
+      - name: Package the iced app
+        run: |
+          set -euo pipefail
+          test -f target/release/ofdbox-reader-desktop
+          mkdir -p build/out
+          tar -C target/release -czf "build/out/ofdbox-reader-${VERSION}-linux-x64-iced.tar.gz" ofdbox-reader-desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-iced
+          path: build/out/*.tar.gz
+          if-no-files-found: error
+
+  build-desktop-windows-tauri:
+    name: Build desktop (Windows, Tauri)
+    needs: [verify, build-web]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dl
+      - name: Extract the web bundle
+        shell: bash
+        run: |
+          mkdir -p ui/dist
+          tar -C ui/dist -xzf dl/*.tar.gz
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build the Tauri app
+        shell: pwsh
+        run: tauri build --bundles nsis --ci
+      - name: Collect the installer
+        shell: pwsh
+        run: |
+          $installer = @('target\release\bundle\nsis', 'src-tauri\target\release\bundle\nsis') |
+            ForEach-Object { if (Test-Path $_) { Get-ChildItem $_ -Filter '*.exe' -Recurse } } |
+            Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer not found' }
+          New-Item -ItemType Directory -Force -Path build/out | Out-Null
+          $out = "build/out/ofdbox-reader-$env:VERSION-windows-x64-tauri-setup.exe"
+          Copy-Item $installer.FullName $out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-tauri
+          path: build/out/*.exe
+          if-no-files-found: error
+
+  build-desktop-linux-tauri:
+    name: Build desktop (Linux, Tauri)
+    needs: [verify, build-web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dl
+      - name: Extract the web bundle
+        run: |
+          mkdir -p ui/dist
+          tar -C ui/dist -xzf dl/*.tar.gz
+      - name: Install the Tauri Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libxdo-dev libssl-dev libxkbcommon-dev libwayland-dev
+          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2 || true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-tauri
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Build the Tauri app
+        run: tauri build --bundles deb,appimage --ci
+      - name: Collect the packages
+        run: |
+          set -euo pipefail
+          deb=$(find target src-tauri/target -path '*/release/bundle/deb/*.deb' -type f 2>/dev/null | head -n 1)
+          appimage=$(find target src-tauri/target -path '*/release/bundle/appimage/*.AppImage' -type f 2>/dev/null | head -n 1)
+          if [ -z "$deb" ] || [ -z "$appimage" ]; then
+            echo "missing Linux bundle (deb=$deb appimage=$appimage)"
+            exit 1
+          fi
+          mkdir -p build/out
+          cp "$deb" "build/out/ofdbox-reader-${VERSION}-linux-x64-tauri.deb"
+          cp "$appimage" "build/out/ofdbox-reader-${VERSION}-linux-x64-tauri.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-tauri
+          path: build/out/*
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android APK
+    needs: [verify, build-web]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dl
+      - name: Extract the web bundle
+        shell: bash
+        run: |
+          mkdir -p ui/dist
+          tar -C ui/dist -xzf dl/*.tar.gz
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Resolve Android toolchain paths
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          if (-not $sdk -or -not (Test-Path $sdk)) { throw 'Android SDK not found on the runner' }
+          $ndk = $env:ANDROID_NDK_HOME
+          if (-not $ndk -or -not (Test-Path $ndk)) {
+            $ndk = Get-ChildItem (Join-Path $sdk 'ndk') -Directory -ErrorAction SilentlyContinue |
+              Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $ndk) { throw 'Android NDK not found on the runner' }
+          "ANDROID_HOME=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ANDROID_SDK_ROOT=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ANDROID_NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NDK_HOME=$ndk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, i686-linux-android, x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+      - name: Decode the signing keystore
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if (-not $env:ANDROID_KEYSTORE_BASE64) {
+            if ($env:DRY_RUN -eq 'true') {
+              Write-Host 'No keystore secret: the dry run builds a debug APK'
+              exit 0
+            }
+            throw 'ANDROID_KEYSTORE_BASE64 secret is missing'
+          }
+          $path = Join-Path $env:RUNNER_TEMP 'ofdbox-reader.keystore'
+          [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+          "KEYSTORE_PATH=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build the APK
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if (-not $env:KEYSTORE_PATH) {
+            ./scripts/build-apk.ps1 -DebugBuild -SkipUiBuild
+          } else {
+            if (-not $env:ANDROID_KEYSTORE_PASSWORD) { throw 'ANDROID_KEYSTORE_PASSWORD secret is missing' }
+            $alias = if ($env:ANDROID_KEY_ALIAS) { $env:ANDROID_KEY_ALIAS } else { 'ofdbox' }
+            ./scripts/build-apk.ps1 -SkipUiBuild -Keystore $env:KEYSTORE_PATH `
+              -KeystorePassword $env:ANDROID_KEYSTORE_PASSWORD -KeyAlias $alias
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: .dsh-build/apk-out/*.apk
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    if: ${{ !inputs.dry_run }}
+    needs:
+      - verify
+      - build-web
+      - build-desktop-windows-iced
+      - build-desktop-linux-iced
+      - build-desktop-windows-tauri
+      - build-desktop-linux-tauri
+      - build-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "tag $TAG does not match workspace version v$VERSION"
+            exit 1
+          fi
+          ls -l artifacts
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { found = 1; print; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "no CHANGELOG section for $VERSION"
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+          else
+            gh release create "$TAG" artifacts/* \
+              --title "OFDBox Reader $TAG" \
+              --notes-file release-notes.md \
+              --verify-tag
+          fi

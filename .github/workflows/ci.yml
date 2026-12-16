@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  linux:
+    name: Linux core
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux
+      - name: Install fonts for the layout tests
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk fonts-liberation
+      - name: Clippy the non-GUI crates
+        run: >-
+          cargo clippy
+          -p ofdbox-reader-core
+          -p ofdbox-reader-view
+          -p ofdbox-reader-cli
+          -p ofdbox-reader-wasm
+          --all-targets --locked -- -D warnings
+      - name: Test the non-GUI crates
+        run: >-
+          cargo test
+          -p ofdbox-reader-core
+          -p ofdbox-reader-view
+          -p ofdbox-reader-cli
+          --locked --no-fail-fast
+
+  windows:
+    name: Windows workspace
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - name: Clippy the workspace
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test the workspace
+        shell: pwsh
+        run: cargo test --workspace --locked --no-fail-fast
+
+  wasm-web:
+    name: Wasm and web UI
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-web
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen
+          key: wasm-bindgen-0.2.129-${{ runner.os }}-${{ runner.arch }}
+      - name: Install wasm-bindgen CLI
+        run: command -v wasm-bindgen >/dev/null || cargo install wasm-bindgen-cli --version 0.2.129
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the wasm engine
+        run: pwsh -NoProfile -File scripts/build-wasm.ps1
+      - name: Smoke-test the wasm engine
+        run: node scripts/smoke-wasm.mjs crates/ofdbox-reader-core/tests/fixtures/encrypted_owner.pdf
+      - name: Install UI dependencies
+        run: npm ci --prefix ui
+      - name: Check the UI
+        run: npm run check --prefix ui
+      - name: Build the UI
+        run: npm run build --prefix ui
