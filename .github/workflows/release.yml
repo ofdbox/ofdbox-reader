@@ -6,14 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to release (e.g. v0.1.0); leave empty with dry_run to test the build"
+        description: "Tag to release (e.g. v0.1.0); leave empty to build the artifacts without releasing"
         required: false
         type: string
-      dry_run:
-        description: "Build all artifacts without checking release metadata or publishing"
-        required: false
-        default: false
-        type: boolean
+      # An empty tag turns a manual run into a build-only dry run; there is no separate
+      # checkbox, so pressing Run workflow cannot fail on a forgotten release setting.
 
 permissions:
   contents: read
@@ -49,7 +46,7 @@ jobs:
       - name: Check versions and release metadata
         id: meta
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
@@ -60,6 +57,7 @@ jobs:
             exit 1
           fi
           version="$versions"
+          echo "workspace version $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           tauri_version=$(jq -r .version src-tauri/tauri.conf.json)
           ui_version=$(jq -r .version ui/package.json)
@@ -67,15 +65,17 @@ jobs:
             echo "version mismatch: workspace=$version tauri.conf.json=$tauri_version ui/package.json=$ui_version"
             exit 1
           fi
-          if [ "${DRY_RUN:-false}" != "true" ]; then
-            if [ "$RELEASE_TAG" != "v$version" ]; then
-              echo "tag $RELEASE_TAG does not match workspace version v$version"
-              exit 1
-            fi
-            if ! grep -q "^## \[$version\]" CHANGELOG.md; then
-              echo "CHANGELOG.md has no section for $version"
-              exit 1
-            fi
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            echo "build-only run: skipping the tag and changelog checks"
+            exit 0
+          fi
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "tag $RELEASE_TAG does not match workspace version v$version"
+            exit 1
+          fi
+          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+            echo "CHANGELOG.md has no section for $version"
+            exit 1
           fi
 
       - name: Install fonts for the layout tests
@@ -377,7 +377,7 @@ jobs:
         shell: pwsh
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          DRY_RUN: ${{ inputs.dry_run }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
         run: |
           if (-not $env:ANDROID_KEYSTORE_BASE64) {
             if ($env:DRY_RUN -eq 'true') {
@@ -411,7 +411,7 @@ jobs:
 
   publish:
     name: Publish release
-    if: ${{ !inputs.dry_run }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.tag != '' }}
     needs:
       - verify
       - build-web
