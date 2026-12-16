@@ -369,11 +369,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-android
-      - uses: actions/setup-node@v4
+      - uses: actions/cache@v4
         with:
-          node-version: 22
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: cargo-tauri-2.12.6-windows-${{ runner.arch }}
       - name: Install the Tauri CLI
-        run: npm install -g @tauri-apps/cli@^2
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
+            cargo install tauri-cli --version 2.12.6
+          }
       - name: Decode the signing keystore
         shell: pwsh
         env:

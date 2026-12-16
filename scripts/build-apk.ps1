@@ -9,7 +9,8 @@
 #   - JDK 17 in JAVA_HOME, Android SDK in ANDROID_HOME, NDK in ANDROID_NDK_HOME
 #     (all three are registered as user environment variables on this machine);
 #   - the wasm32/NDK targets and the wasm-bindgen CLI for the UI artifact;
-#   - the Tauri CLI: `cargo-tauri` or the npm `tauri` command on PATH;
+#   - the Tauri CLI as `cargo-tauri`: the Android Gradle build invokes `cargo tauri`;
+#   - node/npm when the UI bundle has to be built (not needed with -SkipUiBuild);
 #   - a signing keystore; pass one with -Keystore, otherwise the script creates
 #     .dsh-build/apk-out/ofdbox-reader.keystore on first use (development key only).
 #
@@ -45,18 +46,6 @@ $sdk = Resolve-Tool 'Android SDK' 'ANDROID_HOME' 'C:\Users\zjy11\AppData\Local\P
 $ndk = Resolve-Tool 'Android NDK' 'ANDROID_NDK_HOME' (Get-ChildItem (Join-Path $sdk 'ndk') -Directory |
     Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName)
 
-# npm is not on PATH everywhere (it lives in a per-user install on this machine).
-$npm = $null
-$foundNpm = Get-Command npm.cmd -ErrorAction SilentlyContinue
-if ($foundNpm) { $npm = $foundNpm.Source }
-if (-not $npm) {
-    $candidate = Join-Path $env:LOCALAPPDATA 'Programs/node-v22/npm.cmd'
-    if (Test-Path $candidate) { $npm = $candidate }
-}
-if (-not $npm) { throw 'npm not found: put node on PATH or install it under %LOCALAPPDATA%\Programs' }
-$nodeDir = Split-Path $npm -Parent
-$env:PATH = "$nodeDir;" + $env:PATH
-
 $buildTools = Get-ChildItem (Join-Path $sdk 'build-tools') -Directory |
     Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
 $zipalign = Join-Path $buildTools 'zipalign.exe'
@@ -87,6 +76,18 @@ if (-not (Test-Path $Keystore)) {
 # The UI bundle is embedded by tauri-build, so build it first. Drop any packaged artifacts
 # that may have been copied into dist: they would be embedded too and double the APK size.
 if (-not $SkipUiBuild) {
+    # npm is not on PATH everywhere (it lives in a per-user install on this machine).
+    $npm = $null
+    $foundNpm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($foundNpm) { $npm = $foundNpm.Source }
+    if (-not $npm) {
+        $candidate = Join-Path $env:LOCALAPPDATA 'Programs/node-v22/npm.cmd'
+        if (Test-Path $candidate) { $npm = $candidate }
+    }
+    if (-not $npm) { throw 'npm not found: put node on PATH or install it under %LOCALAPPDATA%\Programs' }
+    $nodeDir = Split-Path $npm -Parent
+    $env:PATH = "$nodeDir;" + $env:PATH
+
     Write-Host 'building the UI bundle'
     Push-Location (Join-Path $root 'ui')
     try {
@@ -99,17 +100,11 @@ if (-not $SkipUiBuild) {
     }
 }
 
-$tauriCommand = Get-Command cargo-tauri -ErrorAction SilentlyContinue
-if (-not $tauriCommand) { $tauriCommand = Get-Command tauri -ErrorAction SilentlyContinue }
-if (-not $tauriCommand) {
-    throw 'Tauri CLI not found: install cargo-tauri or the npm @tauri-apps/cli package'
-}
-
 $debugArgs = if ($DebugBuild) { @('--debug') } else { @() }
 Write-Host "building the APK for $Target"
 Push-Location $root
 try {
-    & $tauriCommand.Source android build --apk --target $Target @debugArgs `
+    & cargo tauri android build --apk --target $Target @debugArgs `
         --ci
     if ($LASTEXITCODE -ne 0) { throw 'tauri android build failed' }
 } finally {

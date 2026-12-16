@@ -70,6 +70,11 @@ jobs:
           path: ~/.cargo/bin/wasm-bindgen.exe
           key: wasm-bindgen-0.2.129-windows-${{ runner.arch }}
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: cargo-tauri-2.12.6-windows-${{ runner.arch }}
+
       - name: Install wasm-bindgen CLI
         shell: pwsh
         run: |
@@ -77,14 +82,18 @@ jobs:
             cargo install wasm-bindgen-cli --version 0.2.129
           }
 
+      - name: Install the Tauri CLI
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cargo-tauri -ErrorAction SilentlyContinue)) {
+            cargo install tauri-cli --version 2.12.6
+          }
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
-
-      - name: Install the Tauri CLI
-        run: npm install -g @tauri-apps/cli@^2
 
       - name: Install UI dependencies
         run: npm ci --prefix ui
