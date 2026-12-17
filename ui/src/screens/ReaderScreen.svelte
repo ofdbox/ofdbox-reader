@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import TopBar from '../components/TopBar.svelte';
+  import TitleBar from '../components/TitleBar.svelte';
   import Icon from '../lib/Icon.svelte';
   import PagePill from '../components/PagePill.svelte';
   import Sheet from '../components/Sheet.svelte';
@@ -1192,16 +1193,6 @@
     return `left:${rect[0] * sx}px;top:${rect[1] * sy}px;width:${rect[2] * sx}px;height:${rect[3] * sy}px`;
   }
 
-  /** Window controls for the custom title bar (the Tauri window has no decorations). */
-  async function windowAction(action: 'minimize' | 'maximize' | 'close'): Promise<void> {
-    if (!isTauri()) return;
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    const current = getCurrentWindow();
-    if (action === 'minimize') await current.minimize();
-    else if (action === 'maximize') await current.toggleMaximize();
-    else await current.close();
-  }
-
   async function toggleFullscreen(): Promise<void> {
     if (!isTauri()) {
       if (document.fullscreenElement) await document.exitFullscreen();
@@ -1349,30 +1340,7 @@
 {/snippet}
 
 {#if shell === 'desktop'}
-  <header class="titlebar" data-tauri-drag-region>
-    <div class="tb-left">
-      <span class="tb-logo"><Icon name="file" size={13} /></span>
-      <span class="tb-brand">OFDBox Reader</span>
-      {#if doc}
-        <span class="tb-sep">|</span>
-        <span class="tb-doc" title={doc.name}>{doc.name}</span>
-      {/if}
-    </div>
-    <span class="tb-grow"></span>
-    {#if isTauri()}
-      <div class="win-group">
-        <button class="win" onclick={() => void windowAction('minimize')} aria-label="最小化">
-          <Icon name="minus" size={14} />
-        </button>
-        <button class="win" onclick={() => void windowAction('maximize')} aria-label="最大化">
-          <Icon name="expand" size={12} />
-        </button>
-        <button class="win close" onclick={() => void windowAction('close')} aria-label="关闭">
-          <Icon name="x" size={14} />
-        </button>
-      </div>
-    {/if}
-  </header>
+  <TitleBar docName={doc?.name ?? ''} />
 
   <div class="toolbar">
     <div class="tb-side">
@@ -1654,86 +1622,6 @@
   /* ---------------------------------------------------------------- desktop shell */
   /* Sizes come from design/ofdbox-reader-desktop (node n12): title 40, command 56,
      status 28, buttons 34/28, rail 56, panel 288. */
-
-  .titlebar {
-    display: flex;
-    flex: none;
-    align-items: center;
-    height: 40px;
-    padding: 0 0 0 14px;
-    gap: 10px;
-    background: var(--bar);
-    border-bottom: 1px solid var(--hairline);
-    user-select: none;
-  }
-
-  .tb-left {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    height: 40px;
-    min-width: 0;
-  }
-
-  .tb-logo {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
-    background: var(--brand);
-    color: #fff;
-  }
-
-  .tb-brand {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .tb-sep {
-    font-size: 11px;
-    color: #c9ced8;
-  }
-
-  .tb-doc {
-    overflow: hidden;
-    max-width: 40%;
-    font-size: 12px;
-    color: var(--muted);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .tb-grow {
-    flex: 1 1 auto;
-  }
-
-  .win-group {
-    display: flex;
-    align-items: center;
-  }
-
-  .win {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 44px;
-    height: 44px;
-    border-radius: 8px;
-    color: var(--muted);
-  }
-
-  .win:hover {
-    background: var(--surface-2);
-    color: var(--ink);
-  }
-
-  .win.close:hover {
-    background: #e5484d;
-    color: #fff;
-  }
 
   .toolbar {
     display: flex;

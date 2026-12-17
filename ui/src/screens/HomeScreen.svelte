@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from '../lib/Icon.svelte';
   import Sheet from '../components/Sheet.svelte';
+  import TitleBar from '../components/TitleBar.svelte';
   import PasswordSheet from '../components/PasswordSheet.svelte';
   import SettingsPanel from '../panels/SettingsPanel.svelte';
   import { app, addRecent, clearRecents, loadBookmarks, reader, recents, removeRecent, showToast } from '../lib/state.svelte';
@@ -362,13 +363,17 @@
   }
 </script>
 
-<header class="head">
-  <span class="mark"><Icon name="file" size={14} /></span>
-  <h1>{strings.appName}</h1>
-  <button class="icon-btn" onclick={() => (app.sheet = 'settings')} aria-label={strings.settings}>
-    <Icon name="settings" size={19} />
-  </button>
-</header>
+{#if wide}
+  <TitleBar onsettings={() => (app.sheet = 'settings')} />
+{:else}
+  <header class="head">
+    <span class="mark"><Icon name="file" size={14} /></span>
+    <h1>{strings.appName}</h1>
+    <button class="icon-btn" onclick={() => (app.sheet = 'settings')} aria-label={strings.settings}>
+      <Icon name="settings" size={19} />
+    </button>
+  </header>
+{/if}
 
 <div
   class="body"
