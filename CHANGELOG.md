@@ -4,6 +4,40 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-17
+
+Usability and reliability fix release for the desktop and Android shells after the first
+public release.
+
+### Added
+
+- **Desktop title bars**: Tauri now shows the custom title bar on the home screen as well
+  as the reader, with dragging, settings, and minimize/maximize/close controls; iced uses
+  the same custom title bar design instead of native window decorations.
+- **Android test builds**: `scripts/build-apk.ps1 -TestBuild` builds a separately installed
+  `com.ofdbox.reader.test` package labelled "OFDBox Reader Test".
+
+### Changed
+
+- **Thumbnails**: iced renders thumbnail CPU rasterization on a dedicated thread so it can
+  overlap page parsing and body interaction, and shortens the between-thumbnail idle wait
+  from 250 ms to 10 ms.
+
+### Fixed
+
+- Desktop file picker on Windows/Tauri could show no selectable files because the dialog
+  filter was passed as `*/*`; platform-appropriate filters are now used.
+- iced could stall on image-heavy documents: the idle prefetcher looped over two pages
+  because the display core keeps only one compacted plan, permanently blocking pending
+  thumbnails and delaying page commands.
+- Tauri's home screen had no title bar or window controls, so the window could not be
+  dragged or closed before opening a document.
+- Android DOCX layout could add extra pages or a blank page because bundled fallback fonts
+  were missing Latin faces and Calibri/Cambria aliases; the bundled font set now mirrors
+  the web aliases and gives Latin runs their expected metrics.
+- The release workflow now uploads only the final signed APK and ignores intermediate
+  alignment artifacts.
+
 ## [0.1.0] - 2026-12-17
 
 First public release of OFDBox Reader: iced desktop, Tauri 2 desktop and Android shells,
@@ -56,4 +90,5 @@ the web build, and the batch CLI over the shared Rust display core.
   complex colour spaces).
 - The first release of the `ofdbox-folio` dependency used here is 0.1.1.
 
+[0.1.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.0
