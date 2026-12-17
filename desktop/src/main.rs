@@ -23,7 +23,8 @@ use iced::mouse;
 use iced::widget::pick_list;
 use iced::widget::shader;
 use iced::widget::{
-    Space, button, column, container, image, row, scrollable, stack, text, text_input, toggler,
+    Space, button, column, container, image, mouse_area, row, scrollable, stack, text, text_input,
+    toggler,
 };
 use iced::window;
 use iced::{
@@ -47,12 +48,13 @@ use worker::{SharedTarget, WorkerCommand, WorkerEvent};
 
 /// Window chrome measurements, in logical pixels.
 ///
-/// The window keeps its native decorations, so the in-app chrome is only the command bar and
-/// the status bar. Each owns its hairline, hence the one-pixel-short constants.
+/// The window uses a custom title bar, so the in-app chrome owns the title bar, command
+/// bar and status bar. Each row owns its hairline, hence the one-pixel-short constants.
+const TITLEBAR_HEIGHT: f32 = 40.0;
 const COMMAND_BAR_HEIGHT: f32 = 55.0;
 const STATUS_HEIGHT: f32 = 25.0;
 /// Total vertical space consumed by the chrome rows, hairlines included.
-const CHROME_HEIGHT: f32 = COMMAND_BAR_HEIGHT + STATUS_HEIGHT + 2.0;
+const CHROME_HEIGHT: f32 = TITLEBAR_HEIGHT + COMMAND_BAR_HEIGHT + STATUS_HEIGHT + 3.0;
 const RAIL_WIDTH: f32 = 52.0;
 const SIDEBAR_WIDTH: f32 = 288.0;
 const SCROLL_STEP: f64 = 48.0;
@@ -393,6 +395,10 @@ enum Message {
     /// The window size has been stable for the debounce delay; rebuild the frame plan.
     ResizeTick(u64),
     WindowFound(Option<window::Id>),
+    WindowDrag,
+    WindowMinimize,
+    WindowMaximize,
+    WindowClose,
     ScaleFactor(f32),
     PasswordInput(String),
     PasswordSubmit,
@@ -1151,6 +1157,18 @@ impl App {
         }
     }
 
+    /// Runs a window action immediately when the window id is known, or resolves it
+    /// through iced when the boot lookup raced the first click.
+    fn window_task(&self, action: fn(window::Id) -> Task<Message>) -> Task<Message> {
+        match self.window_id {
+            Some(id) => action(id),
+            None => window::latest().then(move |id| match id {
+                Some(id) => action(id),
+                None => Task::none(),
+            }),
+        }
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenFileFrom(path) => {
@@ -1553,6 +1571,12 @@ impl App {
                     return window::scale_factor(id).map(Message::ScaleFactor);
                 }
             }
+            Message::WindowDrag => return self.window_task(window::drag),
+            Message::WindowMinimize => {
+                return self.window_task(|id| window::minimize(id, true));
+            }
+            Message::WindowMaximize => return self.window_task(window::toggle_maximize),
+            Message::WindowClose => return self.window_task(window::close),
             Message::ScaleFactor(factor) => {
                 self.dpr = factor.max(0.5);
                 self.refresh_plan();
@@ -1726,6 +1750,8 @@ impl App {
         body = body.push(self.stage(skin));
 
         let base = column![
+            self.title_bar(skin),
+            hairline(skin),
             self.command_bar(skin),
             hairline(skin),
             body,
@@ -1747,6 +1773,60 @@ impl App {
             content = stack![content, self.font_overlay(skin)].into();
         }
         content
+    }
+
+    /// Custom title bar: brand identity, dragging and window controls. The native window
+    /// decorations are disabled so the desktop shell matches the design on every platform.
+    fn title_bar(&self, skin: Skin) -> Element<'_, Message> {
+        let logo = container(centered(Icon::new(Glyph::File, skin.on_accent).view(12.0)))
+            .width(Length::Fixed(22.0))
+            .height(Length::Fixed(22.0))
+            .style(move |_| container::Style {
+                background: Some(skin.accent.into()),
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: 6.0.into(),
+                },
+                ..container::Style::default()
+            });
+
+        let mut identity = row![logo, label("OFDBox Reader".to_owned(), 12.0, skin.text)]
+            .spacing(9)
+            .align_y(Alignment::Center);
+        if !self.doc_name.is_empty() {
+            identity = identity
+                .push(label("|".to_owned(), 11.0, skin.text_faint))
+                .push(label(short_title(&self.doc_name), 12.0, skin.text_muted));
+        }
+
+        let drag = mouse_area(
+            container(identity)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding([0, 14])
+                .align_y(Alignment::Center),
+        )
+        .on_press(Message::WindowDrag)
+        .on_double_click(Message::WindowMaximize);
+
+        let controls = row![
+            window_control(skin, Glyph::Minus, 14.0, Message::WindowMinimize),
+            window_control(skin, Glyph::Expand, 12.0, Message::WindowMaximize),
+            window_control(skin, Glyph::Close, 14.0, Message::WindowClose),
+        ]
+        .align_y(Alignment::Center);
+
+        container(
+            row![drag, controls]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(TITLEBAR_HEIGHT))
+        .style(ui::chrome(skin))
+        .into()
     }
 
     /// Primary command bar: document identity and actions on the left, page/zoom in the
@@ -3127,6 +3207,23 @@ fn icon_button<'a>(
         .into()
 }
 
+/// Window control in the custom title bar. Kept square so minimize/maximize/close sit
+/// against the window edge like native caption buttons.
+fn window_control<'a>(
+    skin: Skin,
+    glyph: Glyph,
+    icon_size: f32,
+    message: Message,
+) -> Element<'a, Message> {
+    button(centered(Icon::new(glyph, skin.text_muted).view(icon_size)))
+        .width(Length::Fixed(44.0))
+        .height(Length::Fixed(TITLEBAR_HEIGHT))
+        .padding(0)
+        .style(ui::ghost_button(skin))
+        .on_press(message)
+        .into()
+}
+
 /// Compact segment inside a bordered control group.
 fn segment<'a>(skin: Skin, glyph: Glyph, size: f32, message: Message) -> Element<'a, Message> {
     button(centered(Icon::new(glyph, skin.text_muted).view(size)))
@@ -3637,6 +3734,7 @@ fn main() -> iced::Result {
     install_logger();
     iced::application(App::new, App::update, App::view)
         .title("OFDBox Reader · iced")
+        .decorations(false)
         .window_size(Size::new(1200.0, 860.0))
         .theme(App::theme)
         .subscription(App::subscription)
