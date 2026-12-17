@@ -6,10 +6,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use ofdbox_folio::ir::{CompactLevel, Group, Scene, Size};
+use ofdbox_folio::ir::{CompactLevel, Group, Page as IrPage, Scene, Size};
 use ofdbox_folio::render::{RenderPlan, WgpuBackend, WgpuContext, WgpuTarget};
 use ofdbox_reader_core::{
     AttachmentId, AttachmentInfo, OutlineItem, ReaderCacheOptions, SearchHitInfo, TextPosition,
@@ -289,22 +290,73 @@ impl WorkerHandle {
 /// they never sit in front of page or tile commands.
 type PendingThumbnails = VecDeque<(usize, u32)>;
 
-fn render_thumbnail(
-    core: &mut ViewCore,
-    rasterizer: &mut CpuRasterizer,
+/// One parsed page waiting for its thumbnail to be rasterized off the document thread.
+struct ThumbnailJob {
     page: usize,
     max_dimension: u32,
+    content: Arc<IrPage>,
+}
+
+fn render_thumbnail_page(
+    page: &IrPage,
+    rasterizer: &mut CpuRasterizer,
+    max_dimension: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    let page = core.page(page).map_err(|error| error.to_string())?;
     let size = page.display_size();
     let longest = size.width.max(size.height).max(1.0);
     let dpi = (f64::from(max_dimension) * 25.4 / longest)
         .min(ThumbnailOptions::default().max_dpi)
         .clamp(4.0, 300.0);
     let image = rasterizer
-        .rasterize_page(&page, dpi)
+        .rasterize_page(page, dpi)
         .map_err(|error| error.to_string())?;
     Ok((image.width, image.height, image.data))
+}
+
+/// Spawns the thumbnail raster worker for one opened document. Page parsing stays on
+/// the document thread, but the CPU rasterizer runs here so it overlaps with the next
+/// page parse and with body/tile commands.
+fn spawn_thumbnail_worker(
+    thumbnail_focus: ThumbnailFocus,
+) -> (SyncSender<ThumbnailJob>, Receiver<WorkerEvent>) {
+    let (jobs, job_receiver) = std::sync::mpsc::sync_channel::<ThumbnailJob>(2);
+    let (results, result_receiver) = std::sync::mpsc::channel::<WorkerEvent>();
+    std::thread::Builder::new()
+        .name("ofdbox-thumbnails".to_owned())
+        .spawn(move || {
+            // Kept across thumbnails so decoded images and glyphs are reused instead of
+            // rebuilt for every page of the sidebar.
+            let mut rasterizer = CpuRasterizer::with_shared_budget(shared_image_budget());
+            while let Ok(job) = job_receiver.recv() {
+                if !thumbnail_is_needed(&thumbnail_focus, job.page) {
+                    if results
+                        .send(WorkerEvent::ThumbnailSkipped { page: job.page })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                let event =
+                    match render_thumbnail_page(&job.content, &mut rasterizer, job.max_dimension) {
+                        Ok((width, height, rgba)) => WorkerEvent::Thumbnail {
+                            page: job.page,
+                            width,
+                            height,
+                            rgba,
+                        },
+                        Err(message) => {
+                            log::warn!("thumbnail for page {} failed: {message}", job.page + 1);
+                            WorkerEvent::ThumbnailFailed { page: job.page }
+                        }
+                    };
+                if results.send(event).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("failed to spawn thumbnail thread");
+    (jobs, result_receiver)
 }
 
 pub fn spawn(
@@ -340,9 +392,11 @@ pub fn spawn(
             let mut prefetched: HashSet<usize> = HashSet::new();
             let mut last_activity = std::time::Instant::now();
             let mut pending_thumbnails: PendingThumbnails = PendingThumbnails::new();
-            // Kept across thumbnails so decoded images and glyphs are reused instead of
-            // rebuilt for every page of the sidebar.
-            let mut thumbnail_rasterizer: Option<CpuRasterizer> = None;
+            // The raster thread is replaced per opened document; dropping the sender lets the
+            // previous thread finish its current job and exit, and dropping the result receiver
+            // discards its late events so they cannot leak into the new document.
+            let mut thumbnail_jobs: Option<SyncSender<ThumbnailJob>> = None;
+            let mut thumbnail_results: Option<Receiver<WorkerEvent>> = None;
             loop {
                 let command = match receiver.recv_timeout(std::time::Duration::from_millis(8)) {
                     Ok(command) => Some(command),
@@ -382,7 +436,12 @@ pub fn spawn(
                                     warmup_request = None;
                                     tile_keys.clear();
                                     pending_thumbnails.clear();
-                                    thumbnail_rasterizer = None;
+                                    let _ = thumbnail_jobs.take();
+                                    let _ = thumbnail_results.take();
+                                    let (jobs, results) =
+                                        spawn_thumbnail_worker(Arc::clone(&thumbnail_focus));
+                                    thumbnail_jobs = Some(jobs);
+                                    thumbnail_results = Some(results);
                                     prefetched.clear();
                                     prefetch_focus = Some(0);
                                     prefetch_initial = true;
@@ -997,6 +1056,14 @@ pub fn spawn(
                         }
                     }
                 }
+                if let Some(results) = thumbnail_results.as_ref() {
+                    while let Ok(event) = results.try_recv() {
+                        polled_any = true;
+                        if events.try_send(event).is_err() {
+                            return;
+                        }
+                    }
+                }
                 // Idle prefetch: page parsing dominates first-visit latency and must run on
                 // this thread, so hide it behind reading time. After opening, page 0 is
                 // parsed immediately (the UI is still transitioning); later pages start
@@ -1029,14 +1096,14 @@ pub fn spawn(
                     }
                 }
 
-                // Thumbnails are expensive on image-heavy PDFs (each page parse can take
-                // seconds), so render at most one per idle slice: page and tile commands
-                // arriving meanwhile are handled before the next thumbnail.
+                // Thumbnails: parse one page here when the queue is idle, then hand the CPU
+                // rasterization to the thumbnail thread. That thread can overlap with the next
+                // page parse, while document and tile commands still jump ahead of the queue.
                 if idle
                     && !polled_any
                     && tile_keys.is_empty()
                     && pending_thumbnails.front().is_some_and(|_| {
-                        last_activity.elapsed() >= std::time::Duration::from_millis(250)
+                        last_activity.elapsed() >= std::time::Duration::from_millis(10)
                     })
                     && let Some(core) = core.as_mut()
                     && let Some((page, max_dimension)) = pending_thumbnails.pop_front()
@@ -1050,24 +1117,36 @@ pub fn spawn(
                         }
                         continue;
                     }
-                    let rasterizer = thumbnail_rasterizer.get_or_insert_with(|| {
-                        CpuRasterizer::with_shared_budget(shared_image_budget())
-                    });
-                    last_activity = std::time::Instant::now();
-                    match render_thumbnail(core, rasterizer, page, max_dimension) {
-                        Ok((width, height, rgba)) => {
-                            let event = WorkerEvent::Thumbnail {
-                                page,
-                                width,
-                                height,
-                                rgba,
-                            };
-                            if events.try_send(event).is_err() {
+                    let Some(jobs) = thumbnail_jobs.as_ref() else {
+                        continue;
+                    };
+                    let content = match core.page(page) {
+                        Ok(content) => content,
+                        Err(error) => {
+                            log::warn!("thumbnail page {} parse failed: {error}", page + 1);
+                            if events
+                                .try_send(WorkerEvent::ThumbnailFailed { page })
+                                .is_err()
+                            {
                                 break;
                             }
+                            continue;
                         }
-                        Err(message) => {
-                            log::warn!("thumbnail for page {} failed: {message}", page + 1);
+                    };
+                    match jobs.try_send(ThumbnailJob {
+                        page,
+                        max_dimension,
+                        content,
+                    }) {
+                        Ok(()) => {
+                            last_activity = std::time::Instant::now();
+                        }
+                        Err(std::sync::mpsc::TrySendError::Full(job)) => {
+                            pending_thumbnails.push_front((job.page, job.max_dimension));
+                            last_activity = std::time::Instant::now();
+                        }
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                            log::warn!("thumbnail thread stopped");
                             if events
                                 .try_send(WorkerEvent::ThumbnailFailed { page })
                                 .is_err()
