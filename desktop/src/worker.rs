@@ -334,6 +334,10 @@ pub fn spawn(
             let mut prefetch_focus: Option<usize> = None;
             // Set after opening: page 0 is parsed immediately instead of waiting for idle.
             let mut prefetch_initial = false;
+            // Pages warmed since the document opened. The display core keeps only one
+            // compacted plan, so `has_page_plan` cannot remember earlier prefetches: without
+            // this set the idle prefetcher would alternate between two evicted pages forever.
+            let mut prefetched: HashSet<usize> = HashSet::new();
             let mut last_activity = std::time::Instant::now();
             let mut pending_thumbnails: PendingThumbnails = PendingThumbnails::new();
             // Kept across thumbnails so decoded images and glyphs are reused instead of
@@ -379,6 +383,7 @@ pub fn spawn(
                                     tile_keys.clear();
                                     pending_thumbnails.clear();
                                     thumbnail_rasterizer = None;
+                                    prefetched.clear();
                                     prefetch_focus = Some(0);
                                     prefetch_initial = true;
                                     let event = WorkerEvent::Opened {
@@ -1004,13 +1009,21 @@ pub fn spawn(
                         || last_activity.elapsed() >= std::time::Duration::from_millis(250))
                     && let (Some(core), Some(focus)) = (core.as_mut(), prefetch_focus)
                 {
-                    if prefetch_initial && core.has_page_plan(focus) {
+                    if prefetch_initial
+                        && (prefetched.contains(&focus) || core.has_page_plan(focus))
+                    {
                         prefetch_initial = false;
                     }
                     // One page per idle slice keeps scrolling commands responsive.
-                    if let Some(target) = next_prefetch_target(core, focus, prefetch_initial) {
+                    if let Some(target) =
+                        next_prefetch_target(core, focus, prefetch_initial, &prefetched)
+                    {
+                        prefetched.insert(target);
                         last_activity = std::time::Instant::now();
-                        if core.prefetch(target).is_ok() && target == focus {
+                        if core.prefetch(target).is_err() {
+                            log::debug!("prefetch page {} failed", target + 1);
+                        }
+                        if target == focus {
                             prefetch_initial = false;
                         }
                     }
@@ -1077,26 +1090,42 @@ pub fn spawn(
 const PREFETCH_RADIUS: usize = 2;
 
 /// Picks the next page to prefetch: the focus page first when the document just
-/// opened, then pages ahead (reading direction), then pages behind.
-fn next_prefetch_target(core: &ViewCore, focus: usize, include_focus: bool) -> Option<usize> {
-    let count = core.page_count();
+/// opened, then pages ahead (reading direction), then pages behind. `prefetched`
+/// remembers pages already warmed because the display core itself caches one plan.
+fn next_prefetch_target(
+    core: &ViewCore,
+    focus: usize,
+    include_focus: bool,
+    prefetched: &HashSet<usize>,
+) -> Option<usize> {
+    next_prefetch_index(core.page_count(), focus, include_focus, |index| {
+        prefetched.contains(&index) || core.has_page_plan(index)
+    })
+}
+
+fn next_prefetch_index(
+    count: usize,
+    focus: usize,
+    include_focus: bool,
+    warmed: impl Fn(usize) -> bool,
+) -> Option<usize> {
     if count == 0 {
         return None;
     }
     let focus = focus.min(count - 1);
-    if include_focus && !core.has_page_plan(focus) {
+    if include_focus && !warmed(focus) {
         return Some(focus);
     }
     for delta in 1..=PREFETCH_RADIUS {
         if let Some(ahead) = focus.checked_add(delta).filter(|index| *index < count)
-            && !core.has_page_plan(ahead)
+            && !warmed(ahead)
         {
             return Some(ahead);
         }
     }
     for delta in 1..=PREFETCH_RADIUS {
         if let Some(behind) = focus.checked_sub(delta)
-            && !core.has_page_plan(behind)
+            && !warmed(behind)
         {
             return Some(behind);
         }
@@ -1172,6 +1201,22 @@ mod tests {
             assert!(Instant::now() < deadline, "no skip event received");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn prefetched_pages_are_not_selected_again() {
+        use super::next_prefetch_index;
+        use std::collections::HashSet;
+
+        // The core keeps one compacted plan, so its `has_page_plan` alone used to
+        // alternate between pages 2 and 3 forever after the idle prefetcher ran.
+        let warmed: HashSet<usize> = [0, 2, 3].into();
+        assert_eq!(
+            next_prefetch_index(8, 1, false, |index| warmed.contains(&index)),
+            None
+        );
+        assert_eq!(next_prefetch_index(8, 1, false, |_| false), Some(2));
+        assert_eq!(next_prefetch_index(8, 0, true, |index| index == 0), Some(1));
     }
 
     #[test]
