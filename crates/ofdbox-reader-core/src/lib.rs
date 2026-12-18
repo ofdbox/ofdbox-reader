@@ -2274,7 +2274,7 @@ mod tests {
             .expect("first glyph");
         assert_eq!(start.char_offset, 0);
         let end = reader
-            .hit_test(0, 10.0, 1.5)
+            .hit_test(0, 12.0, 1.5)
             .expect("hit")
             .expect("second glyph");
         assert!(end.item >= 1, "end = {end:?}");

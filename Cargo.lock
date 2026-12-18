@@ -173,7 +173,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -184,7 +184,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1562,7 +1562,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1600,7 +1600,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.7.4",
+ "libloading 0.8.9",
 ]
 
 [[package]]
@@ -1829,7 +1829,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4061,7 +4061,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4823,9 +4823,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ece49d011b3b476b680304c15f9fbbea751246de0ecadac0efa8fc9774d5b753"
+checksum = "b7a37dd10fea9051153586ae6eb6a6d00df5e4afc24aec4843366637bce4bc78"
 dependencies = [
  "ofdbox-folio-docx",
  "ofdbox-folio-ir",
@@ -4840,9 +4840,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-docx"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8e0c87ee4dfce687af4c9ffe44a9c211c5865483e5325f658a05cc896a20926"
+checksum = "79f3008cc317810384aaf9960ac98adb2aa5b38b5f8f256ee541847e400a3594"
 dependencies = [
  "ofdbox-folio-ir",
  "png",
@@ -4853,18 +4853,18 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-ir"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bdcda2b01704e211956efee3784e9e1dd106437d6cc901a5707f3b63db7065a"
+checksum = "e298cba89e72bfa32e32a30c19e8f711ea517898d8d5732627b95770b01edc4d"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ofdbox-folio-layout"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dcab85b8ab7914a63f043be821588c901caf6d76f088c44c2871e3a2444c3a9"
+checksum = "6621f6588d94b8dde1d65df4e889772f34793e804ed4255f2dda58c3185fce9e"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4873,9 +4873,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-markdown"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e95961d2351b96a55d38e9e2ba78828a55f5952a411c2de194cd91522798a24f"
+checksum = "22bcff015574d01a17d4ff5a213cc21e471f30a059b343a19ec97e4cfb05900c"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4883,9 +4883,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-ofd"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a338235048ecb5afbc7e062cc45af8c4855f6ff282dc23e734a7ab5ac54d1d0"
+checksum = "43417f73b72b2088b5a4fd2b7bdd22d09930be3f106f6bd0acec7ed972fb1f0e"
 dependencies = [
  "ofdbox-core",
  "ofdbox-crypto",
@@ -4898,9 +4898,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-pdf"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32c97e70e7fe8dc9bb352f749e86d7a6f886fa7c34f392c69dd1a214f47252df"
+checksum = "71cd8377e3fc10a22e515e009f614c5c080199e37e74b1b3128b0d4728a007b5"
 dependencies = [
  "bmp",
  "flate2",
@@ -4914,15 +4914,17 @@ dependencies = [
  "ofdbox-folio-ir",
  "png",
  "self_cell",
+ "sha1",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
  "ttf-parser",
 ]
 
 [[package]]
 name = "ofdbox-folio-render"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a572f6ce77effd9beefe7b790523a90de3b5117421e40db3c48edaa158b000c"
+checksum = "7caf5a540783348c8cccf054fb3496eaa1232d6f535d074bcfd8dcb5c28b1761"
 dependencies = [
  "bmp",
  "jpeg-decoder",
@@ -4942,7 +4944,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jni 0.21.1",
  "ofdbox-folio",
@@ -4958,7 +4960,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -4968,7 +4970,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "ofdbox-folio",
@@ -4979,7 +4981,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "dhat",
@@ -4993,7 +4995,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ofdbox-folio",
  "ofdbox-reader-core",
@@ -5006,7 +5008,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-view"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "js-sys",
  "ofdbox-folio",
@@ -5021,7 +5023,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-wasm"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -6094,7 +6096,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6695,7 +6697,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6879,7 +6881,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.37.0",
+ "skrifa 0.44.0",
  "yazi",
  "zeno",
 ]
@@ -7305,10 +7307,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7724,7 +7726,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7768,7 +7770,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8663,7 +8665,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8684,7 +8686,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
  "windows-version",
 ]
 
@@ -9193,7 +9195,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

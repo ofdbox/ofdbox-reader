@@ -45,7 +45,7 @@ cargo run -p ofdbox-reader-cli -- convert --to png input.pdf
 |---|---|
 | `OFDBOX_PDF_MMAP=0` | Disable mmap for local PDFs (mmap is on by default) |
 
-Folio 0.1.1 reads PDF outlines and embedded file attachments through the hayro source. The
+Folio 0.2.0 reads PDF outlines and embedded file attachments through the hayro source. The
 iced desktop app, the Tauri shell and the browser build show both: outlines in the browse
 panel and attachments with a list and a save/download action.
 

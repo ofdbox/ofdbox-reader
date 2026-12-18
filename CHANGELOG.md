@@ -4,6 +4,29 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-18
+
+### Added
+
+- **PDF**: updated the `ofdbox-folio` dependency to 0.2.0, bringing soft masks, knockout
+  transparency groups, non-normal blend modes, device-pixel-aligned tiling patterns and
+  gradient patterns, vertical Type0 text layout, AcroForm value fallback/filling,
+  improved Type3 fonts, shadings, colour spaces, annotations and signature validation to
+  the shared reader engine.
+- **Repository governance**: added `CODEOWNERS` for the project maintainers.
+
+### Changed
+
+- **CI**: PR checks now wait for the pull request to be marked ready for review.
+- **Web/Android**: bundled asset and version metadata move to 0.1.2 alongside the
+  workspace release; the `ofdbox-folio` dependency version is managed independently.
+
+### Fixed
+
+- Corrected the CODEOWNERS team slug so review routing matches the maintainers team.
+- Updated the text selection test probe to stay inside the second glyph now that
+  `ofdbox-folio` 0.2.0 honors the CIDFont `/DW 1000` advance.
+
 ## [0.1.1] - 2026-12-17
 
 Usability and reliability fix release for the desktop and Android shells after the first
@@ -90,5 +113,6 @@ the web build, and the batch CLI over the shared Rust display core.
   complex colour spaces).
 - The first release of the `ofdbox-folio` dependency used here is 0.1.1.
 
+[0.1.2]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.2
 [0.1.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.0
