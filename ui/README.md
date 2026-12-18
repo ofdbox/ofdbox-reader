@@ -29,7 +29,7 @@ cargo build -p ofdbox-reader-app --release
 
 Inside the shell the UI picks the **native** engine automatically (`window.__TAURI_INTERNALS__`);
 `?engine=wasm` switches to the wasm engine for comparison and `?engine=mock` to the Canvas 2D
-mock. The shell bundles the CJK subsets (`include_bytes!`), so DOCX/Markdown need no download.
+mock. The shell bundles the CJK subsets (`include_bytes!`), so DOCX/PPTX/Markdown need no download.
 
 ### Android
 

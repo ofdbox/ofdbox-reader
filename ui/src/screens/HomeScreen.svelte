@@ -88,6 +88,17 @@
     return trimmed;
   }
 
+  /** PPTX slides open as one fitted page; other documents keep the fit-width default. */
+  function applyDefaultView(name: string): void {
+    const format = name.split('.').pop()?.toLowerCase() ?? '';
+    if (format === 'pptx') {
+      reader.continuous = false;
+      reader.fit = 'page';
+    } else {
+      reader.fit = 'width';
+    }
+  }
+
   function finishOpen(
     info: Awaited<ReturnType<ReaderPort['open']>>,
     name: string,
@@ -97,7 +108,7 @@
   ): void {
     reader.doc = info;
     reader.page = 0;
-    reader.fitMode = true;
+    applyDefaultView(name);
     reader.query = '';
     reader.hits = [];
     loadBookmarks();
@@ -116,7 +127,8 @@
     // The same rule as the byte path: the faces go in first, so the one layout the open runs
     // already uses the final metrics.
     const format = path.split('.').pop()?.toLowerCase() ?? '';
-    const systemFaces = format === 'ofd' || format === 'docx' || format === 'md' || format === 'markdown';
+    const systemFaces =
+      format === 'ofd' || format === 'docx' || format === 'pptx' || format === 'md' || format === 'markdown';
     if ((port.setFonts || port.applyFonts) && systemFaces) {
       try {
         step = '加载字体 0%';
@@ -160,7 +172,8 @@
     const format = file.name.split('.').pop()?.toLowerCase() ?? '';
     // OFD packages name the system faces without embedding them, so the format is trusted here;
     // a PDF usually embeds what it needs and keeps the engine's own report as its only cue.
-    const systemFaces = format === 'ofd' || format === 'docx' || format === 'md' || format === 'markdown';
+    const systemFaces =
+      format === 'ofd' || format === 'docx' || format === 'pptx' || format === 'md' || format === 'markdown';
     if ((port.setFonts || port.applyFonts) && systemFaces) {
       try {
         step = '加载字体 0%';
@@ -338,7 +351,7 @@
       const info = await port.open({ name, bytes: new ArrayBuffer(Math.max(1, size)) });
       reader.doc = info;
       reader.page = 0;
-      reader.fitMode = true;
+      applyDefaultView(name);
       loadBookmarks();
       addRecent({ name, dir: sourceLabelOf(path), path, size });
       app.screen = 'reader';
@@ -433,7 +446,7 @@
   bind:this={picker}
   class="picker"
   type="file"
-  accept=".ofd,.pdf,.docx,.md,.markdown"
+  accept=".ofd,.pdf,.docx,.pptx,.md,.markdown"
   onchange={onPicked}
 />
 

@@ -1,4 +1,4 @@
-//! Document session: opens OFD/PDF/DOCX, tracks the current page and renders bitmaps on demand.
+//! Document session: opens OFD/PDF/DOCX/PPTX, tracks the current page and renders bitmaps on demand.
 //!
 //! The crate is UI-framework agnostic: desktop, mobile and web all share it.
 
@@ -441,7 +441,7 @@ impl ReaderError {
 }
 
 impl ReaderDocument {
-    /// Open an OFD, PDF or DOCX document from bytes; the format is detected from content.
+    /// Open an OFD, PDF, DOCX or PPTX document from bytes; the format is detected from content.
     pub fn open_bytes(bytes: Vec<u8>) -> Result<Self, ReaderError> {
         Self::open_bytes_with_password(bytes, None)
     }
@@ -456,8 +456,9 @@ impl ReaderDocument {
 
     /// Open a document with fonts already injected.
     ///
-    /// DOCX is laid out at open time (Flow → Fixed), so fonts must be injected first;
-    /// otherwise the layout misses glyphs and injecting fonts later will not re-layout.
+    /// DOCX and PPTX are laid out at open time (Flow/Composed → Fixed), so fonts must be
+    /// injected first; otherwise the layout misses glyphs and injecting fonts later will not
+    /// re-layout.
     pub fn open_bytes_with_fonts(
         bytes: Vec<u8>,
         password: Option<&str>,
@@ -482,8 +483,8 @@ impl ReaderDocument {
     /// Open a document with both format hints and injected local fonts.
     ///
     /// Needed by hosts without a filesystem (the wasm port): Markdown has no content
-    /// signature, so the format has to be passed explicitly, and DOCX/Markdown layout needs
-    /// the fonts at open time.
+    /// signature, so the format has to be passed explicitly, and DOCX/PPTX/Markdown layout
+    /// needs the fonts at open time.
     pub fn open_bytes_with_hints_and_fonts(
         bytes: Vec<u8>,
         password: Option<&str>,
@@ -1341,8 +1342,8 @@ pub struct ReaderSession {
     font_policy: FontMatchPolicy,
     compact_level: CompactLevel,
     /// Input the document was opened from, so `relayout` can run it again with the fonts that
-    /// arrived afterwards. Flow formats (DOCX, Markdown) are laid out at open time, so a font
-    /// injected later has no effect until the layout runs again.
+    /// arrived afterwards. Flow formats (DOCX, PPTX, Markdown) are laid out at open time, so a
+    /// font injected later has no effect until the layout runs again.
     source: Option<OpenSource>,
 }
 
@@ -1425,7 +1426,7 @@ impl ReaderSession {
         Ok(count)
     }
 
-    /// Open a document with fonts already injected (DOCX layout needs them up front).
+    /// Open a document with fonts already injected (DOCX/PPTX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,
         bytes: Vec<u8>,
@@ -1531,16 +1532,20 @@ impl ReaderSession {
 
     /// Open the document again with the fonts registered now.
     ///
-    /// Flow formats (DOCX, Markdown) are laid out when they are opened, against whatever fonts
-    /// exist then - a font registered afterwards never reaches the pages, and the placeholders
-    /// the fallback metrics produced stay on screen. Re-running the open with the current fonts
-    /// lays the document out again; the page count can change, so it is returned.
+    /// Flow formats (DOCX, PPTX, Markdown) are laid out when they are opened, against whatever
+    /// fonts exist then - a font registered afterwards never reaches the pages, and the
+    /// placeholders the fallback metrics produced stay on screen. Re-running the open with the
+    /// current fonts lays the document out again; the page count can change, so it is returned.
     pub fn relayout(&mut self) -> Result<usize, ReaderError> {
         // Only the flow formats tie their layout to the fonts: OFD and PDF carry their own
         // positions, so re-parsing them to place glyphs again would cost a full open for nothing.
         let flow = matches!(
             self.document.as_ref().map(ReaderDocument::format),
-            Some(ofdbox_folio::ir::SourceFormat::Docx | ofdbox_folio::ir::SourceFormat::Markdown)
+            Some(
+                ofdbox_folio::ir::SourceFormat::Docx
+                    | ofdbox_folio::ir::SourceFormat::Pptx
+                    | ofdbox_folio::ir::SourceFormat::Markdown
+            )
         );
         if !flow {
             return Ok(self.page_count());

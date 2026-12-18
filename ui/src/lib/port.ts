@@ -200,7 +200,7 @@ export interface ReaderPort {
    */
   saveAttachment(id: number, name: string): Promise<boolean>;
   /**
-   * Register local font faces; applied to the next `open` because DOCX/Markdown layout
+   * Register local font faces; applied to the next `open` because DOCX/PPTX/Markdown layout
    * happens at open time. Implementations without local fonts omit it.
    */
   setFonts?(fonts: FontFaceInput[]): Promise<void>;

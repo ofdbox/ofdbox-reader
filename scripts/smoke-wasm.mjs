@@ -24,7 +24,7 @@ const t1 = performance.now();
 
 const engine = new Engine(32);
 
-// Local faces: DOCX/Markdown layout needs them, and OFD/PDF pages without embedded fonts too.
+// Local faces: DOCX/PPTX/Markdown layout needs them, and OFD/PDF pages without embedded fonts too.
 const fontDir = new URL('../ui/public/fonts/', import.meta.url);
 const fontNames = ['ofdbox-hei-gb2312.ttf', 'ofdbox-kai-gb2312.ttf', 'ofdbox-song-gb2312.ttf'];
 const fonts = fontNames.map((name) => ({

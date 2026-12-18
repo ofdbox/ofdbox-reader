@@ -1127,9 +1127,20 @@ impl App {
         self.missing_fonts = missing_fonts || self.pending_fonts;
         self.pending_fonts = false;
         self.font_status = None;
-        // Default view: 1:1 (actual size) with continuous scrolling.
-        self.display.set_continuous(true);
-        self.display.set_mode(DisplayMode::ActualSize);
+        let slides = self
+            .path
+            .as_ref()
+            .and_then(|path| path.extension())
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"));
+        // Default view: presentations open as one fitted slide; other formats keep 1:1
+        // actual size with continuous scrolling.
+        self.display.set_continuous(!slides);
+        self.display.set_mode(if slides {
+            DisplayMode::FitPage
+        } else {
+            DisplayMode::ActualSize
+        });
         if let Some(path) = self.path.clone() {
             note_recent(&mut self.recent, path);
         }
@@ -1176,7 +1187,7 @@ impl App {
             }
             Message::OpenFile => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("文档", &["ofd", "pdf", "docx", "md"])
+                    .add_filter("文档", &["ofd", "pdf", "docx", "pptx", "md"])
                     .add_filter("所有文件", &["*"])
                     .pick_file()
                 {
@@ -2194,7 +2205,7 @@ impl App {
         let mut card = column![
             mark,
             text("打开一个文档开始").size(17).color(skin.text),
-            text("支持 OFD 版式文档、PDF、DOCX 与 Markdown")
+            text("支持 OFD 版式文档、PDF、DOCX、PPTX 与 Markdown")
                 .size(11)
                 .color(skin.text_faint),
             button(vcenter(text("打开文档").size(12).color(skin.on_accent)))

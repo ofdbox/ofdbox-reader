@@ -9,7 +9,7 @@ All main reader flows are implemented:
 
 | Feature | Notes |
 |---|---|
-| Open document | `Open` button, CLI argument, or recent list (`.ofd` / `.pdf` / `.docx` / `.md`) |
+| Open document | `Open` button, CLI argument, or recent list (`.ofd` / `.pdf` / `.docx` / `.pptx` / `.md`) |
 | Markdown preview | `.md` / `.markdown` files are laid out through Flow IR into paginated pages (A4, body 11pt SimSun, code 9.5pt Courier New); relative image paths resolve against the file's directory |
 | Recent documents | sidebar tab, persisted to `%APPDATA%/ofdbox-reader/recent.txt`, clear button |
 | Page navigation | previous/next, page indicator, Home/End |

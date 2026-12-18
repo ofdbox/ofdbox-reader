@@ -26,7 +26,7 @@ use ofdbox_folio::{Document, OpenOptions};
 #[command(
     name = "ofdbox",
     version,
-    about = "OFD / PDF / DOCX / PNG batch converter"
+    about = "OFD / PDF / DOCX / PPTX / PNG batch converter"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -60,6 +60,8 @@ enum InputFormat {
     Pdf,
     /// Word documents: read into Flow IR, lay out, then write the target format.
     Docx,
+    /// PowerPoint presentations: compose the slides, typeset them, then write the target format.
+    Pptx,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -97,7 +99,7 @@ struct ConvertArgs {
     #[arg(long, default_value_t = 144.0)]
     dpi: f64,
 
-    /// Keep vector content when converting PDF to OFD; rasterizes at 144 DPI by default (not applicable to DOCX input).
+    /// Keep vector content when converting PDF/PPTX to OFD; rasterizes at 144 DPI by default (not applicable to DOCX input).
     #[arg(long)]
     vector: bool,
 
@@ -196,6 +198,7 @@ fn run() -> Result<()> {
                 "ofd" => InputFormat::Ofd,
                 "pdf" => InputFormat::Pdf,
                 "docx" => InputFormat::Docx,
+                "pptx" => InputFormat::Pptx,
                 _ => {
                     stats
                         .skipped
@@ -399,19 +402,23 @@ fn convert(
         return convert_docx(file, to, output, relative, stem, pages, dpi, force, stats);
     }
     match (from, to) {
-        (InputFormat::Ofd, OutputFormat::Pdf) => {
-            convert_to_pdf(file, output, relative, stem, pages, force, stats)
+        (InputFormat::Ofd, OutputFormat::Pdf) | (InputFormat::Pptx, OutputFormat::Pdf) => {
+            convert_to_pdf(file, from, output, relative, stem, pages, force, stats)
         }
-        (InputFormat::Ofd, OutputFormat::Png) | (InputFormat::Pdf, OutputFormat::Png) => {
+        (InputFormat::Ofd, OutputFormat::Png)
+        | (InputFormat::Pdf, OutputFormat::Png)
+        | (InputFormat::Pptx, OutputFormat::Png) => {
             convert_to_png(file, from, output, relative, stem, pages, dpi, force, stats)
         }
-        (InputFormat::Pdf, OutputFormat::Ofd) => {
-            convert_pdf_to_ofd(file, output, relative, stem, pages, vector, force, stats)
+        (InputFormat::Pdf, OutputFormat::Ofd) | (InputFormat::Pptx, OutputFormat::Ofd) => {
+            convert_to_ofd(
+                file, from, output, relative, stem, pages, vector, force, stats,
+            )
         }
         (InputFormat::Ofd, OutputFormat::Ofd) | (InputFormat::Pdf, OutputFormat::Pdf) => {
             anyhow::bail!("input and output formats are identical")
         }
-        (InputFormat::Ofd, OutputFormat::Docx) | (InputFormat::Pdf, OutputFormat::Docx) => {
+        (InputFormat::Ofd | InputFormat::Pdf | InputFormat::Pptx, OutputFormat::Docx) => {
             anyhow::bail!("only DOCX input can be written as DOCX")
         }
         (InputFormat::Docx, _) => unreachable!("DOCX returns early on the previous line"),
@@ -569,6 +576,7 @@ fn open_document(file: &Path, format: InputFormat) -> Result<Document> {
                 InputFormat::Ofd => SourceFormat::Ofd,
                 InputFormat::Pdf => SourceFormat::Pdf,
                 InputFormat::Docx => anyhow::bail!("DOCX does not use the Document open path"),
+                InputFormat::Pptx => SourceFormat::Pptx,
             }),
             font_provider: Some(font_provider),
             ..OpenOptions::default()
@@ -584,8 +592,10 @@ fn select_pages(document: &Document, pages: &PageSpec) -> Result<Vec<usize>> {
     Ok(selected)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn convert_to_pdf(
     file: &Path,
+    from: InputFormat,
     output: &Path,
     relative: &Path,
     stem: &str,
@@ -593,7 +603,7 @@ fn convert_to_pdf(
     force: bool,
     stats: &mut Stats,
 ) -> Result<usize> {
-    let mut reader = open_document(file, InputFormat::Ofd)?;
+    let mut reader = open_document(file, from)?;
     let selected = select_pages(&reader, pages)?;
     let index_map = output_index_map(&selected);
     let source_outline = reader.info().outline.clone();
@@ -686,8 +696,9 @@ fn convert_to_png(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn convert_pdf_to_ofd(
+fn convert_to_ofd(
     file: &Path,
+    from: InputFormat,
     output: &Path,
     relative: &Path,
     stem: &str,
@@ -696,7 +707,7 @@ fn convert_pdf_to_ofd(
     force: bool,
     stats: &mut Stats,
 ) -> Result<usize> {
-    let mut reader = open_document(file, InputFormat::Pdf)?;
+    let mut reader = open_document(file, from)?;
     let selected = select_pages(&reader, pages)?;
     let index_map = output_index_map(&selected);
     let source_outline = reader.info().outline.clone();
@@ -947,7 +958,8 @@ fn collect_files(
             Some(InputFormat::Ofd) => extension(&path) == "ofd",
             Some(InputFormat::Pdf) => extension(&path) == "pdf",
             Some(InputFormat::Docx) => extension(&path) == "docx",
-            None => matches!(extension(&path).as_str(), "ofd" | "pdf" | "docx"),
+            Some(InputFormat::Pptx) => extension(&path) == "pptx",
+            None => matches!(extension(&path).as_str(), "ofd" | "pdf" | "docx" | "pptx"),
         };
         if matches {
             let relative = path

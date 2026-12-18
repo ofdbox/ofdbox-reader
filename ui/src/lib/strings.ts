@@ -5,7 +5,7 @@
 export const strings = {
   appName: 'OFDBox Reader',
   homeTitle: '打开一个文档开始',
-  homeSubtitle: '支持 OFD 版式文档、PDF、DOCX 与 Markdown',
+  homeSubtitle: '支持 OFD 版式文档、PDF、DOCX、PPTX 与 Markdown',
   openDocument: '打开文档',
   /** Shown when neither the URI nor the document itself names the file. */
   documentFallback: '未命名文档',

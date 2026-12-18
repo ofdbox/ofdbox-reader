@@ -228,7 +228,7 @@ impl Engine {
 
     /// Register local faces for documents whose fonts are neither embedded nor resolvable.
     ///
-    /// Applied on the next `open`, because DOCX/Markdown layout happens at open time. The face
+    /// Applied on the next `open`, because DOCX/PPTX/Markdown layout happens at open time. The face
     /// whose file name contains "song" becomes the fallback.
     pub fn set_fonts(&self, fonts: Vec<(String, Vec<u8>)>) {
         let mut state = self.state.lock().expect("engine state");

@@ -716,11 +716,13 @@
   });
 
   $effect(() => {
-    if (!doc || !reader.fitMode) return;
+    if (!doc || reader.fit === 'custom') return;
     reader.zoom =
-      reader.spread && reader.continuous
-        ? fitSpreadZoom(viewport.w, doc.pageSizesMm)
-        : fitWidthZoom(viewport.w, doc.pageSizesMm);
+      reader.fit === 'page'
+        ? fitPageZoom(viewport, doc.pageSizesMm)
+        : reader.spread && reader.continuous
+          ? fitSpreadZoom(viewport.w, doc.pageSizesMm)
+          : fitWidthZoom(viewport.w, doc.pageSizesMm);
   });
 
   onMount(() => {
@@ -835,7 +837,7 @@
   }
 
   function zoomBy(factor: number): void {
-    reader.fitMode = false;
+    reader.fit = 'custom';
     zoomTo(reader.zoom * factor);
   }
 
@@ -940,7 +942,7 @@
       pinching = false;
       previewScale = 1;
       if (Math.abs(ratio - 1) > 0.02) {
-        reader.fitMode = false;
+        reader.fit = 'custom';
         const target = clampZoom(pinchStartZoom * ratio);
         // The tiles on screen are full resolution, so keeping them is what avoids a blur when
         // the gesture ends; the new zoom renders into a fresh layer behind them.
@@ -1205,7 +1207,9 @@
   }
 
   /** Zoom label shown in the toolbar's preset button. */
-  const zoomLabel = $derived(reader.fitMode ? '适配' : '自定义');
+  const zoomLabel = $derived(
+    reader.fit === 'page' ? '适配页面' : reader.fit === 'width' ? '适配' : '自定义'
+  );
 
   function openFromMenu(): void {
     app.screen = 'home';
@@ -1402,20 +1406,19 @@
         <div class="zoom-menu">
           <button
             onclick={() => {
-              reader.fitMode = true;
+              reader.fit = 'width';
               zoomMenu = false;
             }}>适配宽度</button
           >
           <button
             onclick={() => {
-              reader.fitMode = false;
+              reader.fit = 'page';
               zoomMenu = false;
-              zoomTo(fitPageZoom(viewport, doc?.pageSizesMm ?? []));
             }}>适配页面</button
           >
           <button
             onclick={() => {
-              reader.fitMode = false;
+              reader.fit = 'custom';
               zoomMenu = false;
               zoomTo(1);
             }}>实际大小 (100%)</button
@@ -1550,7 +1553,7 @@
       {#if doc}
         {formatPageSize(doc.pageSizesMm[0])} · {layout.pages[0]?.dpi ?? 0} DPI
       {:else}
-        OFD · PDF · DOCX · MD
+        OFD · PDF · DOCX · PPTX · MD
       {/if}
     </span>
     <span class="sb-right">第 {count > 0 ? pageIndex + 1 : 0} / {count} 页</span>

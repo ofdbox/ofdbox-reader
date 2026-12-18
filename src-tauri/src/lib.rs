@@ -25,7 +25,7 @@ use tauri_plugin_fs::{FilePath, FsExt, OpenOptions as FsOpenOptions};
 /// Fonts bundled with the app (Noto GB2312 subsets, SIL OFL 1.1; see ui/public/fonts/OFL.txt).
 /// The aliases mirror `ui/src/lib/fonts.ts`: Android has no system font directory for
 /// `SystemFonts` to search, so an unmatched Latin family (Calibri/Cambria) would otherwise
-/// fall back to the CJK face and break DOCX pagination.
+/// fall back to the CJK face and break DOCX/PPTX pagination.
 const FONTS: &[(&str, &[u8])] = &[
     (
         "ofdbox-hei\n黑体\nSimHei\nHeiti\nMicrosoft YaHei\n微软雅黑",

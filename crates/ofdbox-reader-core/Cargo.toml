@@ -17,3 +17,4 @@ ttf-parser = "0.25"
 
 [dev-dependencies]
 ttf-parser = "0.25"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

@@ -1,4 +1,4 @@
-// Checks that a flow document (DOCX, Markdown) is laid out again once faces are applied.
+// Checks that a flow document (DOCX, PPTX, Markdown) is laid out again once faces are applied.
 //
 // The web engine is the same wasm build the browser loads, so running it here proves the
 // behaviour without a browser: open the document before any face exists, render a tile, apply

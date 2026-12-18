@@ -1,7 +1,7 @@
 # OFDBox Reader
 
-OFDBox Reader is a local-first document reader and converter for **OFD**, **PDF**, **DOCX** and
-**Markdown**. It puts one Rust display/rendering core behind several frontends:
+OFDBox Reader is a local-first document reader and converter for **OFD**, **PDF**, **DOCX**,
+**PPTX** and **Markdown**. It puts one Rust display/rendering core behind several frontends:
 
 - **iced desktop** (native, GPU tiles shared with the renderer)
 - **Tauri 2 desktop** (Windows NSIS installer, Linux `.deb` / `.AppImage`)
@@ -11,13 +11,14 @@ OFDBox Reader is a local-first document reader and converter for **OFD**, **PDF*
 
 ## Capabilities
 
-- OFD, PDF and DOCX reading with lazy page loading; Markdown import through the flow layout engine
+- OFD, PDF, DOCX and PPTX reading: OFD/PDF pages load lazily, DOCX is read into Flow IR, and
+  PPTX slides are composed and typeset when opened; Markdown imports through the flow layout engine
 - Browse panels with thumbnails, document outline, embedded attachments (list, save/download),
   bookmarks and streaming search with page highlights
 - One-page and continuous scrolling, zoom/fit modes, themes and keyboard navigation
 - Password-protected PDFs, with separate wrong-password and password-required states
 - Bundled CJK fallback faces and system/bundled font matching (see [font coverage](docs/font-coverage.md))
-- Batch conversion between OFD, PDF, DOCX, PNG and text dumps through the CLI
+- Batch conversion between OFD, PDF, DOCX, PPTX, PNG and text dumps through the CLI
 
 PDFs are read with folio's lazy `hayro-syntax` backend (no `lopdf` dependency in the reader).
 Outlines and embedded file attachments are read from the PDF catalog.
@@ -104,6 +105,7 @@ be installed next to the release app.
 cargo run -p ofdbox-reader-cli -- convert input.ofd --to png -o out
 cargo run -p ofdbox-reader-cli -- convert input.pdf --to ofd --vector
 cargo run -p ofdbox-reader-cli -- convert input.docx --to pdf
+cargo run -p ofdbox-reader-cli -- convert input.pptx --to pdf
 cargo run -p ofdbox-reader-cli -- dump-pages input.ofd --out pages.json
 ```
 
