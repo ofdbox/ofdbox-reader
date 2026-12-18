@@ -116,7 +116,8 @@
     // The same rule as the byte path: the faces go in first, so the one layout the open runs
     // already uses the final metrics.
     const format = path.split('.').pop()?.toLowerCase() ?? '';
-    const systemFaces = format === 'ofd' || format === 'docx' || format === 'md' || format === 'markdown';
+    const systemFaces =
+      format === 'ofd' || format === 'docx' || format === 'pptx' || format === 'md' || format === 'markdown';
     if ((port.setFonts || port.applyFonts) && systemFaces) {
       try {
         step = '加载字体 0%';
@@ -160,7 +161,8 @@
     const format = file.name.split('.').pop()?.toLowerCase() ?? '';
     // OFD packages name the system faces without embedding them, so the format is trusted here;
     // a PDF usually embeds what it needs and keeps the engine's own report as its only cue.
-    const systemFaces = format === 'ofd' || format === 'docx' || format === 'md' || format === 'markdown';
+    const systemFaces =
+      format === 'ofd' || format === 'docx' || format === 'pptx' || format === 'md' || format === 'markdown';
     if ((port.setFonts || port.applyFonts) && systemFaces) {
       try {
         step = '加载字体 0%';
@@ -433,7 +435,7 @@
   bind:this={picker}
   class="picker"
   type="file"
-  accept=".ofd,.pdf,.docx,.md,.markdown"
+  accept=".ofd,.pdf,.docx,.pptx,.md,.markdown"
   onchange={onPicked}
 />
 

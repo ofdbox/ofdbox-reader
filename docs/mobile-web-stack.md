@@ -42,7 +42,7 @@ annotations, OCR, cloud sync, multi-tab, printing.
 | D6 | Raster backend | CPU (`vello_cpu`) only | measured: for a WebView frontend GPU offscreen + readback is not faster than CPU (`ui-platform-options.md`, Option A); one code path, no wgpu/GLES/NDK variants |
 | D7 | Layout ownership | Rust owns page geometry and DPI; TS owns scroll/zoom only | avoids per-frame IPC and keeps the layout math in one place |
 | D8 | Page rendering in the DOM | DOM scroll container + one canvas per visible tile | browser compositor does inertial scrolling off the main thread; no canvas ever nears an engine size limit, at any zoom |
-| D9 | CJK fonts | lazy assets, not bundled into wasm | 8.35 MB of TTF; only needed for DOCX/Markdown and OFD pages without embedded fonts |
+| D9 | CJK fonts | lazy assets, not bundled into wasm | 8.35 MB of TTF; only needed for DOCX/PPTX/Markdown and OFD pages without embedded fonts |
 | D10 | Tile size | 512 px now, 256 px behind a constant | 512 matches the desktop and the engine; revisit after phase 4 measurements |
 | D11 | Mobile vs PC | one UI, **two shells** (responsive), not two apps | rendering, tile queue, overlays, stores and the engine port are shared; only chrome, navigation and input differ |
 | D12 | iced desktop | keep it as the current PC app; freeze at bugfix once the web PC build passes parity | no double maintenance while the web shell catches up |
@@ -112,7 +112,7 @@ One UI, two shells, two engine ports, one engine core.
                  ofdbox-reader-view  (DisplayState · DocumentLayout ·
                              │         TileKey · Rasterizer · TileSource)
                              ▼
-                 ofdbox-reader-core → ofdbox-folio → folio-ofd/pdf/docx/markdown
+                 ofdbox-reader-core → ofdbox-folio → folio-ofd/pdf/docx/pptx/markdown
 ```
 
 What is reused as-is: `ReaderSession`/`ReaderDocument` (open, pages, text, search, outline,
@@ -490,13 +490,13 @@ that commit (`git restore --source=2a11fe7^ -- web/public/fonts`).
 
 - Web: served as static assets, fetched on demand (never inside the wasm bundle), cached by the
   HTTP cache (an optional Service Worker can precache them later). `ui/src/lib/fonts.ts` loads them
-  once per page when the opened file is DOCX or Markdown and registers them through
+  once per page when the opened file is DOCX, PPTX or Markdown and registers them through
   `ReaderPort::setFonts`; the wasm `Engine` applies them on the next `open` (bundle-free: 5.04 MB
   wasm stays 5.04 MB with fonts present).
 - Android: shipped in `assets/fonts` of the Tauri project, read from disk on demand
   (`ReaderSession::set_local_fonts_shared`); native hosts prefer folio's `default_font_dirs()`
   system faces before falling back to the bundled subsets.
-- Fonts are only needed for DOCX/Markdown layout and for OFD/PDF pages whose fonts are neither
+- Fonts are only needed for DOCX/PPTX/Markdown layout and for OFD/PDF pages whose fonts are neither
   embedded nor available; `has_missing_fonts` drives a single prompt instead of silent fallback.
 - Follow-up (not v1): subset per document, or map to Android system CJK fonts
   (`/system/fonts/NotoSansCJK*`) before shipping the assets inside the APK.
@@ -619,7 +619,7 @@ and `wasm-opt -Oz`, which should land closer to 4 MB / 1.5 MB.
 | --- | --- | --- |
 | Android WebView canvas behaviour differs from Chrome (bitmaprenderer, gesture events) | rendering glitches, dropped frames | canvases are 512² tiles, `drawImage` fallback when `bitmaprenderer` is missing, test on API 24 and API 35 devices early (phase 4 gate) |
 | Extreme zoom or an oversized page (A0, long newspaper pages) | canvas limits, huge scroll extents | one canvas per tile caps every canvas at 512²; zoom only changes the tile count; gate in §9 covers A4 at 800% and A0 at 200% |
-| wasm bundle (≈4.5 MB) + 8 MB fonts on mobile web | slow first load on 4G | brotli static hosting, Service Worker precache, fonts lazy, loading screen with progress; web can drop DOCX/Markdown features if needed (format parity is a UI decision) |
+| wasm bundle (≈4.5 MB) + 8 MB fonts on mobile web | slow first load on 4G | brotli static hosting, Service Worker precache, fonts lazy, loading screen with progress; web can drop DOCX/PPTX/Markdown features if needed (format parity is a UI decision) |
 | wasm memory never shrinks (old 512-based observations) | OOM on very large documents in the browser | smaller budgets in web, `close()` frees the whole worker (terminate + recreate), refuse > 100 MB files with a clear message |
 | Native tile transport slower than expected on Android (PNG encode per tile) | watermarked scroll | measure gate in phase 4; fallback A: raw RGBA over `ipc::Response`; fallback B: engine in wasm inside Tauri (same UI, one flag) |
 | Tauri 2 mobile maturity (SAF, share, lifecycle, back button) | platform bugs | keep platform glue in one `src-tauri/platform` module; the web build keeps working as the reference |
@@ -641,7 +641,7 @@ ends with a runnable artifact.
 | --- | --- | --- | --- | ---: |
 | 0 | both | toolchain install (Node/pnpm/JDK/SDK/NDK/CLIs), rustup targets, `tauri android init` | `cargo build -p ofdbox-reader-wasm --target wasm32` and `pnpm tauri android dev` both run | 1 |
 | 1 | both | engine: `geometry_view` in `reader-view`; wasm port; native engine crate; tile PNG protocol; DTOs | same document renders identical tiles from both ports (fixture test), geometry conformance test green | 4 |
-| 2 | mobile | UI core + mobile shell: home/recents, reader (scroll, canvases, tile queue, page nav, pinch/double-tap), light/dark, safe areas | opens OFD/PDF/DOCX/MD in a phone-sized browser; 60 fps scroll on a laptop viewport; bundle gate met | 8 |
+| 2 | mobile | UI core + mobile shell: home/recents, reader (scroll, canvases, tile queue, page nav, pinch/double-tap), light/dark, safe areas | opens OFD/PDF/DOCX/PPTX/MD in a phone-sized browser; 60 fps scroll on a laptop viewport; bundle gate met | 8 |
 | 3 | both | Tauri shell on Windows: native port, custom protocol, dialogs, recents via `store`, CLI argument | feature parity with the browser build on Windows | 2 |
 | 4 | mobile | Android: SAF open, back button, share/export, fonts from assets, lifecycle (pause/resume), memory profile, APK splits | gates in §9 met on a mid-range phone | 8 |
 | 5 | mobile | panels: thumbnails, outline, bookmarks, search + highlights, more-sheet, settings, password prompt, missing fonts | design screens 01/02/03/04/05 implemented | 6 |

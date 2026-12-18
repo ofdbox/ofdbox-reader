@@ -141,7 +141,7 @@ impl ViewCore {
         self.finish_open(count)
     }
 
-    /// Open a document with fonts already injected (DOCX layout needs them up front).
+    /// Open a document with fonts already injected (DOCX/PPTX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,
         bytes: Vec<u8>,
@@ -157,7 +157,7 @@ impl ViewCore {
     /// Open a document with explicit format hints and injected fonts.
     ///
     /// Hosts without a filesystem (the wasm port) cannot infer Markdown from content, so the
-    /// format travels with the bytes; DOCX/Markdown layout still needs the local faces.
+    /// format travels with the bytes; DOCX/PPTX/Markdown layout still needs the local faces.
     pub fn open_bytes_with_hints_and_fonts(
         &mut self,
         bytes: Vec<u8>,

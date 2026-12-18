@@ -1,7 +1,7 @@
 {
   "name": "OFDBox Reader",
   "short_name": "OFDBox",
-  "description": "OFD / PDF / DOCX / Markdown reader with a wasm engine.",
+  "description": "OFD / PDF / DOCX / PPTX / Markdown reader with a wasm engine.",
   "start_url": "./index.html?engine=wasm",
   "scope": "./",
   "display": "standalone",

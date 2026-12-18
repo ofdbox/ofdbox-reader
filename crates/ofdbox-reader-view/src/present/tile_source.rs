@@ -160,7 +160,7 @@ impl TileSource {
         Ok(count)
     }
 
-    /// Open a document with fonts already injected (DOCX layout needs them up front).
+    /// Open a document with fonts already injected (DOCX/PPTX layout needs them up front).
     pub fn open_bytes_with_fonts(
         &mut self,
         bytes: Vec<u8>,

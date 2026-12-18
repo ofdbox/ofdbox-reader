@@ -5,8 +5,8 @@
  * the files shipped under `ui/public/fonts/`. A face installed locally is used first, so a
  * desktop that already has 宋体 does not download three megabytes for it.
  *
- * Only documents that can name a face without embedding it pay for this: OFD, DOCX and
- * Markdown always ask, PDFs only when the engine reports missing fonts.
+ * Only documents that can name a face without embedding it pay for this: OFD, DOCX, PPTX
+ * and Markdown always ask, PDFs only when the engine reports missing fonts.
  */
 
 import type { DocInfo, ReaderPort } from './port';
@@ -121,7 +121,7 @@ let loadingFallback: Promise<DocInfo | undefined> | null = null;
  * expect the reader to provide 宋体/黑体/楷体, and PDFs may omit one.
  */
 export function needsCjkFonts(fileName: string): boolean {
-  return /\.(ofd|pdf|docx|md|markdown)$/i.test(fileName);
+  return /\.(ofd|pdf|docx|pptx|md|markdown)$/i.test(fileName);
 }
 
 /**

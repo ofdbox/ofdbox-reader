@@ -48,7 +48,7 @@
 
   <h3>{strings.about}</h3>
   <p class="row">{strings.appName} · 0.1.0</p>
-  <p class="note">版式文档阅读器，支持 OFD / PDF / DOCX / Markdown。</p>
+  <p class="note">版式文档阅读器，支持 OFD / PDF / DOCX / PPTX / Markdown。</p>
 </div>
 
 <style>

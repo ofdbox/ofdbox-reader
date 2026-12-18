@@ -1176,7 +1176,7 @@ impl App {
             }
             Message::OpenFile => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("文档", &["ofd", "pdf", "docx", "md"])
+                    .add_filter("文档", &["ofd", "pdf", "docx", "pptx", "md"])
                     .add_filter("所有文件", &["*"])
                     .pick_file()
                 {
@@ -2194,7 +2194,7 @@ impl App {
         let mut card = column![
             mark,
             text("打开一个文档开始").size(17).color(skin.text),
-            text("支持 OFD 版式文档、PDF、DOCX 与 Markdown")
+            text("支持 OFD 版式文档、PDF、DOCX、PPTX 与 Markdown")
                 .size(11)
                 .color(skin.text_faint),
             button(vcenter(text("打开文档").size(12).color(skin.on_accent)))

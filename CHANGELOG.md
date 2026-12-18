@@ -4,6 +4,22 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **PPTX**: PowerPoint presentations can be opened in the desktop, Tauri, Android and web
+  readers and converted to OFD, PDF or PNG through the CLI. Slides are composed and typeset
+  through `ofdbox-folio`'s PPTX adapter, which requires the new `pptx` feature; fonts are
+  loaded before the eager layout, and the UI file pickers, Android "Open with" filters and
+  format labels include `.pptx`.
+
+### Changed
+
+- **Dependencies**: `ofdbox-folio` is temporarily taken from the upstream git `main` branch
+  because the PPTX support is not part of a published release yet. It will return to a
+  crates.io version once folio publishes one.
+
 ## [0.1.2] - 2026-12-18
 
 ### Added

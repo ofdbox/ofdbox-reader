@@ -105,7 +105,7 @@ async function pickOnce(): Promise<string | null> {
         filters: /Android/i.test(navigator.userAgent)
           ? [{ name: '全部文件', extensions: ['*/*'] }]
           : [
-              { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'md', 'markdown'] },
+              { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'pptx', 'md', 'markdown'] },
               { name: '所有文件', extensions: ['*'] }
             ],
       }),

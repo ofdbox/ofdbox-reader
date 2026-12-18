@@ -1550,7 +1550,7 @@
       {#if doc}
         {formatPageSize(doc.pageSizesMm[0])} · {layout.pages[0]?.dpi ?? 0} DPI
       {:else}
-        OFD · PDF · DOCX · MD
+        OFD · PDF · DOCX · PPTX · MD
       {/if}
     </span>
     <span class="sb-right">第 {count > 0 ? pageIndex + 1 : 0} / {count} 页</span>

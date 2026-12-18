@@ -96,7 +96,7 @@ impl Engine {
     /// Register font faces on the *open* document and repaint.
     ///
     /// The document is not parsed again: the session installs the faces, and a flow document
-    /// (DOCX, Markdown) is laid out again because its pages were built against the fonts that
+    /// (DOCX, PPTX, Markdown) is laid out again because its pages were built against the fonts that
     /// existed at open. Returns the new generation, which the caller needs to re-request tiles,
     /// and the page count, which a re-layout can change.
     #[wasm_bindgen(js_name = applyFonts)]

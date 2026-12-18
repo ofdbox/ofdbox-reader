@@ -24,6 +24,7 @@ Default members (what a root `cargo build`/`cargo test` touches): `ofdbox-reader
 | `ofdbox-folio-ofd` | 5825 | OFD <-> Fixed IR adapter (package parsing, page sizes, font references; uses `ofdbox-core`/`ofdbox-crypto` from crates.io). |
 | `ofdbox-folio-pdf` | 4372 | PDF <-> Fixed IR adapter. |
 | `ofdbox-folio-docx` | 5476 | DOCX <-> Flow IR adapter. |
+| `ofdbox-folio-pptx` | 7000+ | PPTX -> Composed IR adapter (slides, layouts, masters, themes, shapes, tables, charts). |
 | `ofdbox-folio-markdown` | 1132 | Markdown -> Flow IR. |
 | `ofdbox-folio-layout` | 4762 | One-way typesetting: Flow IR -> Fixed IR (pagination). |
 | `ofdbox-folio-render` | 9528 | Fixed IR -> bitmaps: `vello_cpu` CPU backend, optional wgpu compute backend (30 and 27), optional tiny-skia; glyph atlases, image decode caches, `CacheBudget`. |
@@ -37,13 +38,14 @@ Default members (what a root `cargo build`/`cargo test` touches): `ofdbox-reader
   ofdbox-reader-core ────► ofdbox-folio (facade) ──► ir
           ▲                    │   │    │   │         layout ──► ir
           │                    │   │    │   └────────► render ──► ir  (vello_cpu / wgpu / tiny-skia)
-  ofdbox-reader-view ──────────┘   │   └────────────► ofd / pdf / docx / markdown
+  ofdbox-reader-view ──────────┘   │   └────────────► ofd / pdf / docx / pptx / markdown
           ▲                        └────────────────► service (native threaded) + fonts
           │
        desktop (iced 0.14 + wgpu 27)
 ```
 
-Cross-repo: `ofdbox-reader` consumes `ofdbox-folio` by path; `ofdbox-folio-ofd` consumes the
+Cross-repo: `ofdbox-reader` consumes `ofdbox-folio` from crates.io, temporarily from its git
+`main` branch while PPTX support is unreleased; `ofdbox-folio-ofd` consumes the
 published `ofdbox-core`/`ofdbox-crypto`/`ofdbox-algo` crates from crates.io (a local `[patch]`
 is commented out in the reader workspace manifest, because mixing a local `ofdbox-core` with the
 registry `ofdbox-algo`/`ofdbox-crypto` breaks trait identity with E0053).
@@ -52,7 +54,7 @@ registry `ofdbox-algo`/`ofdbox-crypto` breaks trait identity with E0053).
 
 | Feature | Where | Effect |
 | --- | --- | --- |
-| `ofd`, `pdf`, `docx`, `markdown`, `layout`, `cpu` | reader workspace pins `ofdbox-folio` with these | all format adapters + layout + CPU renderer are always available to the reader crates |
+| `ofd`, `pdf`, `docx`, `pptx`, `markdown`, `layout`, `cpu` | reader workspace pins `ofdbox-folio` with these | all format adapters + layout + CPU renderer are always available to the reader crates |
 | `wgpu30` / `wgpu27` | `ofdbox-reader-view` | forwards to folio `gpu30` / `gpu27`, adds the matching `wgpu` dependency; enable only one (folio raises `compile_error!` when both are on). The desktop app uses `wgpu27` because iced 0.14 pins that major version and the device is shared |
 | `render-service` | `ofdbox-reader-view` | forwards to folio `threaded-render`; enables `pipeline` + `plan_scheduler` (native async render service); `compile_error!` on wasm32 |
 | `canvas` | `ofdbox-reader-view` | wasm-only `Canvas2dPresenter` (`putImageData` path); currently unused (no wasm frontend) |
