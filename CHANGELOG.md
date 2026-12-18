@@ -12,7 +12,7 @@ All notable changes to OFDBox Reader are recorded here. The format follows
   readers and converted to OFD, PDF or PNG through the CLI. Slides are composed and typeset
   through `ofdbox-folio`'s PPTX adapter, which requires the new `pptx` feature; fonts are
   loaded before the eager layout, and the UI file pickers, Android "Open with" filters and
-  format labels include `.pptx`.
+  format labels include `.pptx`. Presentations open as a single fitted page by default.
 
 ### Changed
 

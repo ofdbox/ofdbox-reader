@@ -159,12 +159,16 @@ export function pageLayouts(
   return { pages, totalWidth, totalHeight };
 }
 
-/** Zoom that fits the tallest page inside the viewport height (desktop "fit page"). */
+/** Zoom that fits the page inside both the viewport width and height ("fit page"). */
 export function fitPageZoom(viewport: { w: number; h: number }, pages: PageSize[]): number {
+  const widest = pages.reduce((max, page) => Math.max(max, page[0]), 0);
   const tallest = pages.reduce((max, page) => Math.max(max, page[1]), 0);
-  if (!(tallest > 0) || !(viewport.h > 0)) return 1;
-  const available = viewport.h - CONTENT_PAD_Y * 2 - FIT_SLACK;
-  return clampZoom(available / (tallest * PX_PER_MM));
+  if (!(widest > 0) || !(tallest > 0) || !(viewport.w > 0) || !(viewport.h > 0)) return 1;
+  const availableWidth = viewport.w - contentPadX(viewport.w) * 2 - FIT_SLACK;
+  const availableHeight = viewport.h - CONTENT_PAD_Y * 2 - FIT_SLACK;
+  return clampZoom(
+    Math.min(availableWidth / (widest * PX_PER_MM), availableHeight / (tallest * PX_PER_MM))
+  );
 }
 
 /** Zoom that fits a two-page spread (both pages plus the gap) inside the viewport width. */

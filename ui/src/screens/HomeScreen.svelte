@@ -88,6 +88,17 @@
     return trimmed;
   }
 
+  /** PPTX slides open as one fitted page; other documents keep the fit-width default. */
+  function applyDefaultView(name: string): void {
+    const format = name.split('.').pop()?.toLowerCase() ?? '';
+    if (format === 'pptx') {
+      reader.continuous = false;
+      reader.fit = 'page';
+    } else {
+      reader.fit = 'width';
+    }
+  }
+
   function finishOpen(
     info: Awaited<ReturnType<ReaderPort['open']>>,
     name: string,
@@ -97,7 +108,7 @@
   ): void {
     reader.doc = info;
     reader.page = 0;
-    reader.fitMode = true;
+    applyDefaultView(name);
     reader.query = '';
     reader.hits = [];
     loadBookmarks();
@@ -340,7 +351,7 @@
       const info = await port.open({ name, bytes: new ArrayBuffer(Math.max(1, size)) });
       reader.doc = info;
       reader.page = 0;
-      reader.fitMode = true;
+      applyDefaultView(name);
       loadBookmarks();
       addRecent({ name, dir: sourceLabelOf(path), path, size });
       app.screen = 'reader';

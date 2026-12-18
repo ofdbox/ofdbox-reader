@@ -1127,9 +1127,20 @@ impl App {
         self.missing_fonts = missing_fonts || self.pending_fonts;
         self.pending_fonts = false;
         self.font_status = None;
-        // Default view: 1:1 (actual size) with continuous scrolling.
-        self.display.set_continuous(true);
-        self.display.set_mode(DisplayMode::ActualSize);
+        let slides = self
+            .path
+            .as_ref()
+            .and_then(|path| path.extension())
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"));
+        // Default view: presentations open as one fitted slide; other formats keep 1:1
+        // actual size with continuous scrolling.
+        self.display.set_continuous(!slides);
+        self.display.set_mode(if slides {
+            DisplayMode::FitPage
+        } else {
+            DisplayMode::ActualSize
+        });
         if let Some(path) = self.path.clone() {
             note_recent(&mut self.recent, path);
         }

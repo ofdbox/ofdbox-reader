@@ -94,7 +94,8 @@ export const reader = $state({
   doc: null as DocInfo | null,
   page: 0,
   zoom: 1,
-  fitMode: true,
+  /** How zoom follows the viewport: fit width, fit page, or a manual zoom. */
+  fit: 'width' as 'width' | 'page' | 'custom',
   /** Continuous scrolling (default) vs one page at a time. */
   continuous: true,
   /** Desktop two-page spread. */
