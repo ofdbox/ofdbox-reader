@@ -1,10 +1,10 @@
 // Keeps the reader usable offline: the app shell, the wasm engine and the bundled
 // CJK fonts are all same-origin, so a cache-first strategy is enough for them.
 //
-// `CACHE` is a placeholder on purpose: scripts/stamp-sw.mjs replaces it with the entry
-// chunk hash at build time. Without that, sw.js would be byte-identical across releases,
-// so browsers would never install the new worker and would keep serving the first
-// index.html - which points at assets that the next deployment prunes.
+// `CACHE` is a placeholder on purpose: scripts/stamp-sw.mjs replaces it with a hash of
+// the build output at build time. Without that, sw.js would be byte-identical across
+// releases, so browsers would never install the new worker and would keep serving the
+// first index.html - which points at assets that the next deployment prunes.
 const CACHE = 'ofdbox-reader-build';
 
 self.addEventListener('install', (event) => {
