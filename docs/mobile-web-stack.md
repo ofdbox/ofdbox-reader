@@ -23,9 +23,13 @@ place where new engine behaviour is prototyped.
 | iOS | P3 (phase 8) | IPA via Tauri 2 | native Rust worker thread | mobile |
 | Desktop (iced) | current | existing | native Rust, shared wgpu device | iced |
 
-One bundle serves both shells: the shell is picked from the viewport width (with `?shell=mobile` /
-`?shell=desktop` overrides for testing), so the PC browser build costs nothing extra in phase 2 and
-is the fastest place to develop the desktop shell before Tauri is wired.
+One bundle serves both shells. The web build picks the shell from the browser's user agent,
+so a phone's "desktop site" mode opens the desktop shell and a touch PC opens the desktop shell
+too; the web settings also expose an explicit `界面模式` override. Native builds fix the shell
+from their compile target and expose no choice. The PC browser build costs nothing extra in
+phase 2 and is the fastest place to develop the desktop shell before Tauri is wired. The app
+fills the window in both shells, with no desktop-preview device frame, and the desktop shell
+supports touch scrolling and two-finger pinch zooming.
 
 Not in scope for v1: text selection/copy on touch, cross-page selection, reflow mode,
 annotations, OCR, cloud sync, multi-tab, printing.
@@ -66,7 +70,7 @@ open/close/search/stats/generation commands plus the `ofdbox://` protocol servin
 `/tile/{page}/{dpi}/{col}/{row}.png` and `/thumb/{page}.png`. The protocol responses need
 `Access-Control-Allow-Origin` - the WebView origin differs from the protocol origin, and without
 it every tile fetch is dropped and pages render blank. The window opens at a phone shape
-(420x900 logical, 360-480 x 640-1000 clamp) and the shell fills it (`data-embedded`); `open_path`
+(420x900 logical, 360-480 x 640-1000 clamp) and the shell fills the window; `open_path`
 opens through the Tauri dialog, and the three CJK subsets are embedded with `include_bytes!`.
 `OFDBOX_SELFTEST_DOC=<path>` exercises open + protocol in-process and
 `cargo run -p ofdbox-reader-engine --example selftest -- <file>` does the same without a window.

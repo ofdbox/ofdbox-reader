@@ -4,13 +4,15 @@
  */
 
 import type { DocInfo, SearchHit } from './port';
+import type { ShellPreference } from './shell';
 
 const RECENTS_KEY = 'ofdbox.reader.recents.v1';
 const THEME_KEY = 'ofdbox.reader.theme.v1';
 const BOOKMARKS_KEY = 'ofdbox.reader.bookmarks.v1';
+const SHELL_PREFERENCE_KEY = 'ofdbox.reader.shell.v1';
 
 export type Screen = 'home' | 'reader';
-export type SheetKind = null | 'browse' | 'more' | 'search' | 'settings';
+export type SheetKind = null | 'drawer' | 'attachments' | 'more' | 'search' | 'settings' | 'info';
 export type BrowseTab = 'thumbs' | 'outline' | 'attachments' | 'bookmarks';
 
 export interface RecentEntry {
@@ -63,12 +65,24 @@ function loadTheme(): 'light' | 'dark' {
   return 'light';
 }
 
+function loadShellPreference(): ShellPreference {
+  try {
+    const stored = localStorage.getItem(SHELL_PREFERENCE_KEY);
+    if (stored === 'auto' || stored === 'desktop' || stored === 'mobile') return stored;
+  } catch {
+    // ignore
+  }
+  return 'auto';
+}
+
 export const app = $state({
   screen: 'home' as Screen,
   sheet: null as SheetKind,
   browseTab: 'thumbs' as BrowseTab,
   theme: loadTheme(),
   toast: '' as string,
+  /** Web only: automatic user-agent choice, or an explicit desktop/mobile override. */
+  shellPreference: loadShellPreference(),
   /** Desktop: hide the left rail for a distraction-free read. */
   railHidden: false,
   /**
@@ -126,6 +140,19 @@ export function setTheme(theme: 'light' | 'dark'): void {
 
 export function toggleTheme(): void {
   setTheme(app.theme === 'dark' ? 'light' : 'dark');
+}
+
+/** Web only: persist the user's shell override. Native builds ignore this preference. */
+export function setShellPreference(preference: ShellPreference): void {
+  if (app.shellPreference === preference) return;
+  app.shellPreference = preference;
+  try {
+    localStorage.setItem(SHELL_PREFERENCE_KEY, preference);
+  } catch {
+    // Storage can be unavailable; the current session still uses the new value.
+  }
+  // Switching shells replaces the settings surface, so leave the open overlay behind.
+  app.sheet = null;
 }
 
 export function addRecent(entry: Omit<RecentEntry, 'openedAt'>): void {

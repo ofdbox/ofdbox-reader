@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Icon from '../lib/Icon.svelte';
   import Thumb from '../components/Thumb.svelte';
   import { app, reader, showToast } from '../lib/state.svelte';
@@ -18,6 +19,12 @@
     /** Thumbnail size in CSS px (the desktop panel uses larger cells). */
     thumbWidth?: number;
     thumbHeight?: number;
+    /** Restrict the visible tabs, e.g. the mobile drawer hides attachments. */
+    allowedTabs?: BrowseTab[];
+    /** Force the active tab for single-purpose sheets (e.g. attachments only). */
+    tab?: BrowseTab;
+    /** Scroll the thumbnails to the current page when the panel opens. */
+    revealCurrent?: boolean;
   }
 
   const {
@@ -26,7 +33,10 @@
     onPick,
     bare = false,
     thumbWidth = 92,
-    thumbHeight = 130
+    thumbHeight = 130,
+    allowedTabs,
+    tab,
+    revealCurrent = false
   }: Props = $props();
 
   const doc = $derived(reader.doc);
@@ -192,37 +202,64 @@
     }
   }
 
-  const tabs: { id: BrowseTab; label: string }[] = [
+  const allTabs: { id: BrowseTab; label: string }[] = [
     { id: 'thumbs', label: strings.thumbnails },
     { id: 'outline', label: strings.outline },
     { id: 'attachments', label: strings.attachments },
     { id: 'bookmarks', label: strings.bookmarks }
   ];
+  const visibleTabs = $derived(
+    allowedTabs ? allTabs.filter((entry) => allowedTabs.includes(entry.id)) : allTabs
+  );
+  /** A forced tab serves single-purpose sheets; otherwise restrict to the allowed set. */
+  const activeTab = $derived(
+    tab ??
+      (allowedTabs && !allowedTabs.includes(app.browseTab)
+        ? (allowedTabs[0] ?? 'thumbs')
+        : app.browseTab)
+  );
+
+  function chooseTab(next: BrowseTab): void {
+    if (tab) return;
+    app.browseTab = next;
+  }
+
+  // The mobile drawer opens on the current page instead of the top of a long document.
+  $effect(() => {
+    if (!revealCurrent || activeTab !== 'thumbs' || !body || pages.length === 0) return;
+    const cell = body.querySelector<HTMLElement>(`.cell[data-page="${current}"]`);
+    if (!cell) return;
+    const bodyRect = body.getBoundingClientRect();
+    const cellRect = cell.getBoundingClientRect();
+    const top = Math.max(0, body.scrollTop + cellRect.top - bodyRect.top - 8);
+    if (body.scrollTop !== top) body.scrollTop = top;
+    untrack(() => syncVisibleRange());
+  });
 </script>
 
 <div class="panel-root">
 <div class="tabs" class:hidden={bare}>
-  {#each tabs as tab (tab.id)}
+  {#each visibleTabs as entry (entry.id)}
     <button
       class="tab"
-      class:active={app.browseTab === tab.id}
-      onclick={() => (app.browseTab = tab.id)}
+      class:active={activeTab === entry.id}
+      onclick={() => chooseTab(entry.id)}
     >
-      {tab.label}
+      {entry.label}
     </button>
   {/each}
   <span class="spacer"></span>
   <span class="count"
     >{doc
-      ? app.browseTab === 'attachments'
-        ? `${attachments.length} 个`
+      ? activeTab === 'attachments'
+        ? strings.items(attachments.length)
         : strings.pages(doc.pageCount)
       : ''}</span
   >
 </div>
 
 <div class="body" bind:this={body} onscroll={onPanelScroll}>
-  {#if app.browseTab === 'thumbs'}
+  {#if activeTab === 'thumbs'}
     <div class="grid">
       {#each pages as page (page)}
         <button
@@ -250,7 +287,7 @@
         </button>
       {/each}
     </div>
-  {:else if app.browseTab === 'outline'}
+  {:else if activeTab === 'outline'}
     {#if outline.length === 0}
       <p class="empty">{strings.outlineEmpty}</p>
     {:else}
@@ -269,7 +306,7 @@
         {/each}
       </ul>
     {/if}
-  {:else if app.browseTab === 'attachments'}
+  {:else if activeTab === 'attachments'}
     {#if attachments.length === 0}
       <p class="empty">{strings.attachmentsEmpty}</p>
     {:else}
@@ -372,7 +409,7 @@
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(var(--thumb-cols, 3), 1fr);
+    grid-template-columns: repeat(var(--thumb-cols, 3), minmax(0, 1fr));
     column-gap: 16px;
     row-gap: 12px;
   }
@@ -382,6 +419,7 @@
     flex-direction: column;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     /* Let the browser skip layout/paint for rows that are far off-screen. */
     content-visibility: auto;
     contain-intrinsic-size: auto 190px;

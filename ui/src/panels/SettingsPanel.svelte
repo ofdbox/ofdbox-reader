@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { app, reader, setTheme } from '../lib/state.svelte';
+  import { app, reader, setShellPreference, setTheme } from '../lib/state.svelte';
+  import { isTauri } from '../lib/engine-select';
   import { strings } from '../lib/strings';
   import { setTileMode, tileMode } from '../lib/tile-mode';
+  import { version as appVersion } from '../../package.json';
 
   /** Settings are UI-only until the engine port exposes cache options. */
   let memory = $state<'low' | 'balanced' | 'fast'>('balanced');
@@ -32,6 +34,28 @@
     </button>
   </div>
 
+  {#if !isTauri()}
+    <h3>{strings.interfaceMode}</h3>
+    <div class="seg">
+      <button class:active={app.shellPreference === 'auto'} onclick={() => setShellPreference('auto')}>
+        {strings.interfaceAuto}
+      </button>
+      <button
+        class:active={app.shellPreference === 'desktop'}
+        onclick={() => setShellPreference('desktop')}
+      >
+        {strings.interfaceDesktop}
+      </button>
+      <button
+        class:active={app.shellPreference === 'mobile'}
+        onclick={() => setShellPreference('mobile')}
+      >
+        {strings.interfaceMobile}
+      </button>
+    </div>
+    <p class="note">{strings.interfaceModeNote}</p>
+  {/if}
+
   <h3>{strings.memory}</h3>
   <div class="seg">
     <button class:active={memory === 'low'} onclick={() => (memory = 'low')}>{strings.memoryLow}</button>
@@ -47,7 +71,7 @@
   <p class="note">接入 wasm 端口后此处显示后端、缓存与解析耗时。</p>
 
   <h3>{strings.about}</h3>
-  <p class="row">{strings.appName} · 0.1.0</p>
+  <p class="row">{strings.appName} · {appVersion}</p>
   <p class="note">版式文档阅读器，支持 OFD / PDF / DOCX / PPTX / Markdown。</p>
 </div>
 

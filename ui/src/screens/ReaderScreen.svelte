@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import TopBar from '../components/TopBar.svelte';
   import TitleBar from '../components/TitleBar.svelte';
   import Icon from '../lib/Icon.svelte';
   import PagePill from '../components/PagePill.svelte';
   import Sheet from '../components/Sheet.svelte';
+  import Drawer from '../components/Drawer.svelte';
   import BrowsePanel from '../panels/BrowsePanel.svelte';
   import SearchPanel from '../panels/SearchPanel.svelte';
   import MorePanel from '../panels/MorePanel.svelte';
+  import DocInfoPanel from '../panels/DocInfoPanel.svelte';
   import Dialog from '../components/Dialog.svelte';
   import RenderSettingsDialog from '../panels/RenderSettingsDialog.svelte';
   import type { MoreAction } from '../lib/more-actions';
@@ -116,6 +118,13 @@
 
   let stage = $state<HTMLElement | null>(null);
   let viewport = $state({ w: 390, h: 640 });
+  /** Mobile: top bar and page pill are on-demand chrome, hidden while reading. */
+  let chromeVisible = $state(false);
+  /** Mobile immersive mode: transient page badge shown briefly after a page change. */
+  let pageToast = $state<{ page: number; count: number } | null>(null);
+  let pageToastTimer: number | undefined;
+  /** Count shown next to the attachments row in the mobile more sheet. */
+  let attachmentCount = $state<number | null>(null);
   let mounted: PageTiles[] = [];
   /** Desktop rail: whether the search tab is showing instead of the outline/thumbnails. */
   let railSearch = $state(false);
@@ -158,6 +167,27 @@
     refreshEngineKind();
   });
 
+  // The mobile more sheet shows how many files are embedded in the current document.
+  $effect(() => {
+    const currentDoc = reader.doc;
+    void reader.reloadToken;
+    let alive = true;
+    attachmentCount = null;
+    if (currentDoc) {
+      port
+        .attachments()
+        .then((items) => {
+          if (alive) attachmentCount = items.length;
+        })
+        .catch(() => {
+          if (alive) attachmentCount = null;
+        });
+    }
+    return () => {
+      alive = false;
+    };
+  });
+
   const doc = $derived(reader.doc);
   const count = $derived(doc?.pageCount ?? 0);
   const pageIndex = $derived(count > 0 ? Math.min(reader.page, count - 1) : 0);
@@ -176,7 +206,6 @@
           reader.continuous ? undefined : pageIndex
         )
   );
-  const progress = $derived(count > 0 ? (pageIndex + 1) / count : 0);
 
   /** Panel header text for the desktop rail. */
   const panelTitle = $derived(
@@ -725,16 +754,36 @@
           : fitWidthZoom(viewport.w, doc.pageSizesMm);
   });
 
-  onMount(() => {
+  // Each shell renders its own stage element. The web setting can switch shells while the
+  // reader stays open, so follow the current element instead of the one present at mount;
+  // otherwise the viewport stays stale and no page is ever mounted again.
+  $effect(() => {
     const el = stage;
     if (!el) return;
-    const observer = new ResizeObserver(() => {
-      viewport = { w: el.clientWidth, h: el.clientHeight };
-      scheduleSync();
-    });
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      // Rotation and shell swaps can report a transient zero size; keeping the previous
+      // viewport lets the next measurement attach the tiles, while zero would hide every page.
+      if (w > 0 && h > 0) viewport = { w, h };
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(el);
-    viewport = { w: el.clientWidth, h: el.clientHeight };
     return () => observer.disconnect();
+  });
+
+  // A shell switch replaces the stage, which drops its scroll offset. Put the reader back on the
+  // page it was showing once the new stage and its layout are in place.
+  let lastShell = untrack(() => shell);
+  $effect(() => {
+    const current = shell;
+    if (current === lastShell) return;
+    lastShell = current;
+    const target = pageIndex;
+    requestAnimationFrame(() => {
+      if (doc) goTo(target);
+    });
   });
 
   // ------------------------------------------------------------------ actions
@@ -750,10 +799,49 @@
     return current;
   }
 
+  const PAGE_TOAST_MS = 1200;
+
+  function clearPageToast(): void {
+    if (pageToastTimer !== undefined) {
+      window.clearTimeout(pageToastTimer);
+      pageToastTimer = undefined;
+    }
+    pageToast = null;
+  }
+
+  /** Page number feedback for the immersive mobile state; the visible pill already shows it. */
+  function showPageToast(page: number, total: number): void {
+    if (shell !== 'mobile' || chromeVisible) return;
+    pageToast = { page, count: total };
+    if (pageToastTimer !== undefined) window.clearTimeout(pageToastTimer);
+    pageToastTimer = window.setTimeout(() => {
+      pageToast = null;
+      pageToastTimer = undefined;
+    }, PAGE_TOAST_MS);
+  }
+
+  /** Toggle the mobile top bar and bottom pill with a tap on the page. */
+  function toggleChrome(): void {
+    if (shell !== 'mobile') return;
+    chromeVisible = !chromeVisible;
+    if (chromeVisible) clearPageToast();
+  }
+
+  function onStageClick(event: MouseEvent): void {
+    if (shell !== 'mobile') return;
+    if (event.button !== 0) return;
+    toggleChrome();
+  }
+
+  onDestroy(clearPageToast);
+
   function handleScroll(): void {
     if (reader.continuous) {
       const next = pageAtCentre(stage?.scrollTop ?? 0);
-      if (next !== reader.page) reader.page = next;
+      if (next !== reader.page) {
+        reader.page = next;
+        showPageToast(next + 1, count);
+      }
     }
     scheduleSync();
   }
@@ -761,7 +849,9 @@
   function goTo(page: number): void {
     if (!doc) return;
     const target = Math.max(0, Math.min(doc.pageCount - 1, page));
+    const previous = pageIndex;
     reader.page = target;
+    if (target !== previous) showPageToast(target + 1, count);
     if (!reader.continuous) {
       stage?.scrollTo({ top: 0, left: 0 });
       scheduleSync();
@@ -880,6 +970,7 @@
       event.preventDefault();
       return;
     }
+    // Touch gestures are shared by the mobile shell and by touchscreen PCs in the desktop shell.
     if (event.pointerType !== 'touch') return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointers.size === 2) {
@@ -1001,31 +1092,26 @@
 
   function handleMore(action: MoreAction): void {
     switch (action) {
-      case 'outline':
-        app.browseTab = 'outline';
-        app.sheet = 'browse';
-        break;
-      case 'thumbs':
-        app.browseTab = 'thumbs';
-        app.sheet = 'browse';
-        break;
       case 'attachments':
-        app.browseTab = 'attachments';
-        app.sheet = 'browse';
-        break;
-      case 'search':
-        app.sheet = 'search';
+        app.sheet = 'attachments';
         break;
       case 'bookmark':
         toggleBookmark(pageIndex);
-        showToast(isBookmarked(pageIndex) ? `已添加第 ${pageIndex + 1} 页书签` : '已移除书签');
+        showToast(
+          isBookmarked(pageIndex)
+            ? strings.bookmarkAdded(pageIndex + 1)
+            : strings.bookmarkRemoved
+        );
         break;
       case 'theme':
         toggleTheme();
         break;
       case 'share':
       case 'export':
-        showToast('该功能在 Tauri 打包版可用');
+        showToast(strings.unavailableOnWeb);
+        break;
+      case 'info':
+        app.sheet = 'info';
         break;
       case 'settings':
         app.sheet = 'settings';
@@ -1033,9 +1119,28 @@
     }
   }
 
+  /** Open the left navigation drawer from the bottom pill. */
+  function openDrawer(): void {
+    if (
+      app.browseTab !== 'thumbs' &&
+      app.browseTab !== 'outline' &&
+      app.browseTab !== 'bookmarks'
+    ) {
+      app.browseTab = 'thumbs';
+    }
+    app.sheet = 'drawer';
+  }
+
+  /** Picking a page in the mobile drawer jumps there and closes the drawer. */
+  function pickFromDrawer(page: number): void {
+    goTo(page);
+    app.sheet = null;
+  }
+
   function closeReader(): void {
     app.screen = 'home';
     app.sheet = null;
+    clearPageToast();
     void port.close();
     clearSelection();
   }
@@ -1235,6 +1340,8 @@
 
 {#snippet stageView()}
   <div class="stage-wrap">
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <main
     class="stage"
     class:pannable={canPan}
@@ -1247,6 +1354,7 @@
     onpointermove={onStagePointerMove}
     onpointerup={endPointer}
     onpointercancel={endPointer}
+    onclick={onStageClick}
   >
     <div
       class="content"
@@ -1559,58 +1667,99 @@
     <span class="sb-right">第 {count > 0 ? pageIndex + 1 : 0} / {count} 页</span>
   </footer>
 {:else}
-<TopBar
-    title={doc?.name ?? strings.appName}
-    onBack={closeReader}
-    onSearch={() => (app.sheet = 'search')}
-    onMore={() => (app.sheet = 'more')}
-  />
-  <div class="hairline"></div>
-  {@render stageView()}
-  <div class="pill-row">
-    <PagePill
-      page={pageIndex + 1}
-      {count}
-      {zoom}
-      onPrev={() => goTo(pageIndex - 1)}
-      onNext={() => goTo(pageIndex + 1)}
-      onZoomOut={() => zoomBy(1 / 1.25)}
-      onZoomIn={() => zoomBy(1.25)}
-    />
+  <div class="mobile-reader" class:immersive={!chromeVisible}>
+    {#if chromeVisible}
+      <TopBar
+        title={doc?.name ?? strings.appName}
+        onBack={closeReader}
+        onSearch={() => (app.sheet = 'search')}
+        onMore={() => (app.sheet = 'more')}
+      />
+      <div class="hairline"></div>
+    {/if}
+
+    {@render stageView()}
+
+    {#if chromeVisible}
+      <div class="pill-row">
+        <PagePill
+          page={pageIndex + 1}
+          {count}
+          {zoom}
+          onPrev={() => goTo(pageIndex - 1)}
+          onNext={() => goTo(pageIndex + 1)}
+          onZoomOut={() => zoomBy(1 / 1.25)}
+          onZoomIn={() => zoomBy(1.25)}
+          onOpenDrawer={openDrawer}
+        />
+      </div>
+    {/if}
+
+    {#if pageToast && !chromeVisible}
+      <div class="page-toast" role="status" aria-live="polite">
+        {pageToast.page} / {pageToast.count}
+      </div>
+    {/if}
+
+    {#if app.sheet === 'drawer'}
+      <Drawer
+        {port}
+        title={doc?.name ?? strings.appName}
+        current={pageIndex}
+        onClose={() => (app.sheet = null)}
+        onPick={pickFromDrawer}
+      />
+    {/if}
+
+    <Sheet open={app.sheet === 'attachments'} onClose={() => (app.sheet = null)}>
+      <BrowsePanel
+        {port}
+        current={pageIndex}
+        onPick={(page) => {
+          goTo(page);
+          app.sheet = null;
+        }}
+        allowedTabs={['attachments']}
+        tab="attachments"
+      />
+    </Sheet>
+
+    <Sheet open={app.sheet === 'search'} full onClose={() => (app.sheet = null)}>
+      <SearchPanel
+        {port}
+        onBack={() => (app.sheet = null)}
+        onPick={(page) => {
+          goTo(page);
+          app.sheet = null;
+        }}
+      />
+    </Sheet>
+
+    <Sheet open={app.sheet === 'more'} onClose={() => (app.sheet = null)}>
+      <MorePanel
+        docName={doc?.name ?? strings.appName}
+        page={pageIndex + 1}
+        {count}
+        night={app.theme === 'dark'}
+        bookmarked={isBookmarked(pageIndex)}
+        {attachmentCount}
+        onAction={handleMore}
+      />
+    </Sheet>
+
+    <Sheet open={app.sheet === 'info'} onClose={() => (app.sheet = null)}>
+      {#if doc}
+        <DocInfoPanel {doc} />
+      {/if}
+    </Sheet>
+
+    <Sheet open={app.sheet === 'settings'} onClose={() => (app.sheet = null)}>
+      <SettingsPanel />
+    </Sheet>
   </div>
-  <div class="progress"><span class="fill" style="width:{progress * 100}%"></span></div>
 {/if}
 
-{#if shell === 'mobile'}
-  <Sheet open={app.sheet === 'browse'} onClose={() => (app.sheet = null)}>
-    <BrowsePanel {port} current={pageIndex} onPick={goTo} />
-  </Sheet>
-
-  <Sheet open={app.sheet === 'search'} full onClose={() => (app.sheet = null)}>
-    <SearchPanel
-      {port}
-      onBack={() => (app.sheet = null)}
-      onPick={(page) => {
-        goTo(page);
-        app.sheet = null;
-      }}
-    />
-  </Sheet>
-
-  <Sheet open={app.sheet === 'more'} onClose={() => (app.sheet = null)}>
-    <MorePanel
-      page={pageIndex + 1}
-      {count}
-      {zoom}
-      night={app.theme === 'dark'}
-      onAction={handleMore}
-    />
-  </Sheet>
-
-  <Sheet open={app.sheet === 'settings'} onClose={() => (app.sheet = null)}>
-    <SettingsPanel />
-  </Sheet>
-{:else}
+{#if shell === 'desktop'}
   <Dialog
     open={app.sheet === 'settings'}
     title="渲染设置"
@@ -2218,11 +2367,27 @@
     background: var(--surface-2);
   }
 
+  /* ---------------------------------------------------------------- mobile shell */
+  .mobile-reader {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg);
+  }
+
+  /* Without the top bar, leave the OS status bar strip clear while reading. */
+  .mobile-reader.immersive {
+    padding-top: var(--inset-top);
+  }
+
   .pill-row {
     position: absolute;
     left: 0;
     right: 0;
     bottom: calc(19px + var(--inset-bottom));
+    z-index: 10;
     display: flex;
     justify-content: center;
     pointer-events: none;
@@ -2232,19 +2397,39 @@
     pointer-events: auto;
   }
 
-  .progress {
+  .page-toast {
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: var(--inset-bottom);
-    height: 2px;
-    background: var(--track);
+    left: 50%;
+    bottom: calc(19px + var(--inset-bottom));
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 88px;
+    height: 32px;
+    padding: 0 16px;
+    border-radius: var(--r-pill);
+    background: rgba(20, 23, 28, 0.82);
+    box-shadow: 0 4px 14px rgba(11, 18, 32, 0.2);
+    color: #fff;
+    font-family: 'Inter', var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    transform: translateX(-50%);
+    animation: page-toast-in 140ms ease both;
   }
 
-  .progress .fill {
-    display: block;
-    height: 100%;
-    background: var(--brand);
-    transition: width 160ms ease;
+  @keyframes page-toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 4px);
+    }
+    to {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
   }
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
+  import { strings } from '../lib/strings';
 
   interface Props {
     page: number;
@@ -9,12 +10,20 @@
     onNext: () => void;
     onZoomOut: () => void;
     onZoomIn: () => void;
+    /** Mobile: opens the browse drawer (thumbnails, outline, bookmarks). */
+    onOpenDrawer?: () => void;
   }
 
-  const { page, count, zoom, onPrev, onNext, onZoomOut, onZoomIn }: Props = $props();
+  const { page, count, zoom, onPrev, onNext, onZoomOut, onZoomIn, onOpenDrawer }: Props =
+    $props();
 </script>
 
 <div class="pill">
+  {#if onOpenDrawer}
+    <button class="step browse" onclick={onOpenDrawer} aria-label={strings.browse} title={strings.browse}>
+      <Icon name="panel-left" size={16} />
+    </button>
+  {/if}
   <button class="step" onclick={onPrev} aria-label="上一页" disabled={page <= 1}>
     <Icon name="chevron-left" size={16} />
   </button>
@@ -71,6 +80,15 @@
     background: var(--surface-2);
   }
 
+  .step.browse {
+    background: var(--brand-soft);
+    color: var(--brand);
+  }
+
+  .step.browse:hover {
+    background: var(--brand-soft-2);
+  }
+
   .label {
     font-family: 'Inter', var(--font-ui);
     font-size: 11px;
@@ -82,11 +100,11 @@
   }
 
   .label.page {
-    width: 86px;
+    width: 72px;
   }
 
   .label.zoom {
-    width: 46px;
+    width: 42px;
   }
 
   .divider {

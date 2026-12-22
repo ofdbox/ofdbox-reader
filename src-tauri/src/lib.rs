@@ -681,18 +681,27 @@ pub fn run() {
             .collect(),
     );
 
+    // Native shells do not offer a desktop/mobile choice: the target that compiled the app fixes
+    // it. Inject the value before the frontend loads so the web build keeps its browser-driven
+    // selection while native builds never guess from a user agent or a viewport size.
+    #[cfg(desktop)]
+    let native_shell = "desktop";
+    #[cfg(mobile)]
+    let native_shell = "mobile";
+
     tauri::Builder::default()
+        .append_invoke_initialization_script(format!(
+            "\n;window.__OFDBOX_NATIVE_SHELL__ = {native_shell:?};"
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .manage(AppState { engine })
         .setup(|app| {
-            // The mobile shell is designed for a phone-shaped viewport; on desktop the window
-            // is sized like one (mobile ignores window metrics entirely).
+            // The desktop shell always fills the window. Keep a minimum that fits its rail and
+            // toolbar; mobile ignores window metrics entirely.
             #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
-                // Responsive: narrow windows keep the phone shell, wide ones switch to the
-                // desktop layout, so only a sane minimum is enforced here.
-                let _ = window.set_min_size(Some(tauri::LogicalSize::new(420.0, 560.0)));
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(900.0, 600.0)));
                 let _ = window.set_size(tauri::LogicalSize::new(1280.0, 860.0));
                 let _ = window.center();
                 let size = window

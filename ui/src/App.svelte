@@ -4,6 +4,7 @@
   import ReaderScreen from './screens/ReaderScreen.svelte';
   import { app, reader, setTheme } from './lib/state.svelte';
   import { isTauri } from './lib/engine-select';
+  import { nativeShell, webShell } from './lib/shell';
   import type { ReaderPort } from './lib/port';
 
   interface Props {
@@ -13,24 +14,27 @@
 
   const { port }: Props = $props();
 
-  // Inside the Tauri shell the window already has a phone shape, so the shell must fill it
-  // instead of drawing the device frame used by the desktop browser preview.
+  // The native shell is needed below to poll for documents another app hands over. Its build
+  // target also fixes the UI shell; only the browser build exposes a web-only preference.
   const embedded = isTauri();
 
-  /** Desktop layout from 900px; the same components serve both shells. */
-  let wide = $state(false);
+  /** Native builds fix the shell; the web build follows the browser UA unless overridden in settings. */
+  const shell = $derived(
+    embedded
+      ? nativeShell()
+      : app.shellPreference === 'desktop'
+        ? 'desktop'
+        : app.shellPreference === 'mobile'
+          ? 'mobile'
+          : webShell()
+  );
+  const wide = $derived(shell === 'desktop');
 
   onMount(() => {
     document.documentElement.dataset.theme = app.theme;
-    const query = window.matchMedia('(min-width: 900px)');
-    wide = query.matches;
-    const onChange = (event: MediaQueryListEvent) => {
-      wide = event.matches;
-    };
-    query.addEventListener('change', onChange);
-
     // Visual smoke tests open a mock document directly: `?screen=reader`.
     const params = new URLSearchParams(location.search);
+
     if (params.get('spread') === '1') reader.spread = true;
     if (params.get('sheet') === 'settings') app.sheet = 'settings';
     if (params.get('theme') === 'dark' || params.get('theme') === 'light') {
@@ -89,14 +93,13 @@
     document.addEventListener('visibilitychange', onVisible);
 
     return () => {
-      query.removeEventListener('change', onChange);
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
   });
 </script>
 
-<div class="app-shell" data-embedded={embedded} data-layout={wide ? 'desktop' : 'mobile'}>
+<div class="app-shell" data-layout={wide ? 'desktop' : 'mobile'}>
   {#if app.screen === 'home'}
     <HomeScreen {port} {wide} />
   {:else}

@@ -88,15 +88,16 @@
     return trimmed;
   }
 
-  /** PPTX slides open as one fitted page; other documents keep the fit-width default. */
+  /**
+   * Desktop opens PPTX decks as one fitted slide per page; every other document (and
+   * every document on mobile) resets to the continuous fit-width default, so a previous
+   * PPTX or a manual single-page choice cannot leak into the next open.
+   */
   function applyDefaultView(name: string): void {
     const format = name.split('.').pop()?.toLowerCase() ?? '';
-    if (format === 'pptx') {
-      reader.continuous = false;
-      reader.fit = 'page';
-    } else {
-      reader.fit = 'width';
-    }
+    const desktopSlides = wide && format === 'pptx';
+    reader.continuous = !desktopSlides;
+    reader.fit = desktopSlides ? 'page' : 'width';
   }
 
   function finishOpen(
