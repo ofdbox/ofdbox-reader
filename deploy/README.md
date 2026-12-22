@@ -83,8 +83,8 @@ without the wasm engine looks like.
 ## Why `sw.js` is stamped
 
 `ui/public/sw.js` ships `const CACHE = 'ofdbox-reader-build'`. `scripts/stamp-sw.mjs` runs at
-the end of `npm run build` and replaces it with the entry chunk hash, e.g.
-`ofdbox-reader-CoPHQhVg`. Two consequences:
+the end of `npm run build` and replaces it with a content hash of the whole build output,
+e.g. `ofdbox-reader-CoPHQhVg`. Two consequences:
 
 - the worker's byte content changes on every release, so browsers actually install it;
 - `activate` drops the previous cache, and navigations are network-first, so a returning
