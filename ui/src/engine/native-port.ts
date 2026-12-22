@@ -9,6 +9,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { PortError } from '../lib/port';
+import { strings } from '../lib/strings';
 import { uiLog } from '../lib/ui-log';
 import type {
   AttachmentInfo,
@@ -51,14 +52,14 @@ function toPortError(error: unknown): PortError {
       case 'password-invalid':
       case 'format':
       case 'engine':
-        return new PortError(record.message ?? '打开失败', record.code);
+        return new PortError(record.message ?? strings.openFailed, record.code);
       case 'io':
-        return new PortError(record.message ?? '无法读取文件', 'format');
+        return new PortError(record.message ?? strings.readFileFailed, 'format');
       default:
         if (typeof record.message === 'string') return new PortError(record.message, 'engine');
     }
   }
-  return new PortError(typeof error === 'string' ? error : '引擎错误', 'engine');
+  return new PortError(typeof error === 'string' ? error : strings.engineError, 'engine');
 }
 
 /** Marker for a picker whose activity result never came back. */
@@ -88,7 +89,7 @@ async function pickOnce(): Promise<string | null> {
     if (!leftApp || lostTimer) return;
     lostTimer = setTimeout(() => {
       uiLog('pick: came back without a result');
-      abandon?.(new LostPickerResult('选择器没有返回结果'));
+      abandon?.(new LostPickerResult(strings.pickerNoResult));
     }, 2000);
   };
   document.addEventListener('visibilitychange', onVisibility);
@@ -103,15 +104,15 @@ async function pickOnce(): Promise<string | null> {
         // makes the Windows picker match no files at all. Android instead derives MIME
         // types from extensions, and only `*/*` keeps OFD (which has no MIME type) visible.
         filters: /Android/i.test(navigator.userAgent)
-          ? [{ name: '全部文件', extensions: ['*/*'] }]
+          ? [{ name: strings.allFilesFilter, extensions: ['*/*'] }]
           : [
-              { name: '文档', extensions: ['ofd', 'pdf', 'docx', 'pptx', 'md', 'markdown'] },
-              { name: '所有文件', extensions: ['*'] }
+              { name: strings.documentsFilter, extensions: ['ofd', 'pdf', 'docx', 'pptx', 'md', 'markdown'] },
+              { name: strings.allFilesFilter, extensions: ['*'] }
             ],
       }),
       lost,
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('选择器没有响应，请重试')), 120_000)
+        setTimeout(() => reject(new Error(strings.pickerNoResponse)), 120_000)
       )
     ]);
   } catch (error) {
@@ -148,7 +149,7 @@ export async function pickNativeDocument(): Promise<string | null> {
       uiLog('pick: retrying once after a lost result');
       const second = await pickOnce();
       if (second) return second;
-      throw new Error('选择器没有返回结果，请再试一次');
+      throw new Error(strings.pickerNoResultRetry);
     }
     uiLog(`pick: dialog failed: ${String(error)}`);
     throw error;
@@ -164,7 +165,7 @@ export async function createNativePort(): Promise<ReaderPort> {
     return Promise.race([
       work,
       new Promise<T>((_, reject) =>
-        setTimeout(() => reject(new PortError('瓦片请求超时', 'engine')), ms)
+        setTimeout(() => reject(new PortError(strings.tileRequestTimeout, 'engine')), ms)
       )
     ]);
   }
@@ -178,7 +179,7 @@ export async function createNativePort(): Promise<ReaderPort> {
       (async () => {
         const response = await fetch(url);
         if (response.status === 204) throw new PortError('stale tile', 'engine');
-        if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+        if (!response.ok) throw new PortError(strings.tileRequestFailed(response.status), 'engine');
         return await createImageBitmap(await response.blob());
       })()
     );
@@ -192,12 +193,12 @@ export async function createNativePort(): Promise<ReaderPort> {
       (async () => {
         const response = await fetch(url);
         if (response.status === 204) throw new PortError('stale tile', 'engine');
-        if (!response.ok) throw new PortError(`像素请求失败 (${response.status})`, 'engine');
+        if (!response.ok) throw new PortError(strings.tileRequestFailed(response.status), 'engine');
         const width = Number(response.headers.get('x-tile-width'));
         const height = Number(response.headers.get('x-tile-height'));
         const buffer = await response.arrayBuffer();
         if (!width || !height || buffer.byteLength !== width * height * 4) {
-          throw new PortError('瓦片数据不完整', 'engine');
+          throw new PortError(strings.tileDataIncomplete, 'engine');
         }
         return await createImageBitmap(new ImageData(new Uint8ClampedArray(buffer), width, height));
       })()
@@ -257,7 +258,7 @@ export async function createNativePort(): Promise<ReaderPort> {
 
     async open() {
       // The shell opens by path; `open` only exists so the port satisfies the interface.
-      throw new PortError('原生壳不支持从字节打开，请使用文件选择器', 'unsupported');
+      throw new PortError(strings.openFromBytesUnsupported, 'unsupported');
     },
 
     async refreshGeneration() {

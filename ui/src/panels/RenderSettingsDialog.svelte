@@ -4,7 +4,7 @@
   import { isTauri } from '../lib/engine-select';
   import { app, reader, setShellPreference, setTheme, settings, showToast } from '../lib/state.svelte';
   import type { CompressionLevel, RenderBackend } from '../lib/state.svelte';
-  import { strings } from '../lib/strings';
+  import { i18n, setLocalePreference, strings } from '../lib/strings';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -14,17 +14,17 @@
 
   const { port, onClose }: Props = $props();
 
-  const levels: { id: CompressionLevel; name: string; hint: string }[] = [
-    { id: 'off', name: '关闭压缩', hint: '兼容性最好，绘制最慢' },
-    { id: 'safe', name: '安全（默认）', hint: '合并不相交图形，像素一致' },
-    { id: 'balanced', name: '均衡', hint: '额外合并裁剪刀，速度更快' },
-    { id: 'aggressive', name: '激进', hint: '合并相邻文本，速度最快' }
-  ];
+  const levels = $derived<{ id: CompressionLevel; name: string; hint: string }[]>([
+    { id: 'off', name: strings.compressionOff, hint: strings.compressionOffHint },
+    { id: 'safe', name: strings.compressionSafe, hint: strings.compressionSafeHint },
+    { id: 'balanced', name: strings.compressionBalanced, hint: strings.compressionBalancedHint },
+    { id: 'aggressive', name: strings.compressionAggressive, hint: strings.compressionAggressiveHint }
+  ]);
 
-  const backends: { id: RenderBackend; name: string; icon: 'expand' | 'grid' }[] = [
-    { id: 'gpu', name: 'GPU 硬件渲染', icon: 'expand' },
-    { id: 'cpu', name: 'CPU 软件渲染', icon: 'grid' }
-  ];
+  const backends = $derived<{ id: RenderBackend; name: string; icon: 'expand' | 'grid' }[]>([
+    { id: 'gpu', name: strings.backendGpu, icon: 'expand' },
+    { id: 'cpu', name: strings.backendCpu, icon: 'grid' }
+  ]);
 
   let compression = $state<CompressionLevel>(settings.compression);
   let backend = $state<RenderBackend>(settings.backend);
@@ -51,7 +51,7 @@
     if (theme !== app.theme) setTheme(theme);
     onClose();
     if (!port.setRenderOptions) {
-      showToast('当前引擎不支持渲染设置');
+      showToast(strings.renderUnsupported);
       return;
     }
     void port
@@ -60,13 +60,13 @@
         settings.compression = applied.compact;
         settings.backend = applied.backend;
         if (applied.backend !== backend) {
-          showToast('该引擎仅支持 CPU 渲染');
+          showToast(strings.renderCpuOnly);
         }
         // Compaction changes the scene: reload the tiles already on screen.
         reader.reloadToken += 1;
       })
       .catch((error: unknown) => {
-        showToast(error instanceof Error ? error.message : '渲染设置未能应用');
+        showToast(error instanceof Error ? error.message : strings.renderApplyFailed);
       });
   }
 
@@ -78,7 +78,7 @@
 </script>
 
 <section class="group">
-  <h3>压缩级别</h3>
+  <h3>{strings.compressionTitle}</h3>
   <div class="cards">
     {#each levels as level (level.id)}
       <button class="card" class:on={compression === level.id} onclick={() => (compression = level.id)}>
@@ -93,7 +93,7 @@
 </section>
 
 <section class="group">
-  <h3>渲染后端</h3>
+  <h3>{strings.renderBackend}</h3>
   <div class="seg">
     {#each backends as option (option.id)}
       <button class="seg-item" class:on={backend === option.id} onclick={() => (backend = option.id)}>
@@ -105,15 +105,43 @@
 </section>
 
 <section class="group">
-  <h3>界面主题</h3>
+  <h3>{strings.interfaceTheme}</h3>
   <div class="seg">
     <button class="seg-item" class:on={theme === 'light'} onclick={() => (theme = 'light')}>
-      <Icon name="sun" size={15} />浅色
+      <Icon name="sun" size={15} />{strings.themeLight}
     </button>
     <button class="seg-item" class:on={theme === 'dark'} onclick={() => (theme = 'dark')}>
-      <Icon name="moon" size={15} />深色
+      <Icon name="moon" size={15} />{strings.themeDark}
     </button>
   </div>
+</section>
+
+<section class="group">
+  <h3>{strings.language}</h3>
+  <div class="seg">
+    <button
+      class="seg-item"
+      class:on={i18n.preference === 'system'}
+      onclick={() => setLocalePreference('system')}
+    >
+      {strings.languageSystem}
+    </button>
+    <button
+      class="seg-item"
+      class:on={i18n.preference === 'zh-CN'}
+      onclick={() => setLocalePreference('zh-CN')}
+    >
+      {strings.languageChinese}
+    </button>
+    <button
+      class="seg-item"
+      class:on={i18n.preference === 'en'}
+      onclick={() => setLocalePreference('en')}
+    >
+      {strings.languageEnglish}
+    </button>
+  </div>
+  <p class="note">{strings.languageNote}</p>
 </section>
 
 {#if !isTauri()}
@@ -146,15 +174,15 @@
   </section>
 {/if}
 
-<p class="note">压缩级别会重建场景缓存并立即重新渲染当前页面；渲染后端在下一次打开文档时生效。</p>
+<p class="note">{strings.renderSettingsNote}</p>
 
 <div class="actions">
   <button class="ghost" onclick={restore}>
-    <Icon name="clock" size={14} />恢复默认
+    <Icon name="clock" size={14} />{strings.resetDefaults}
   </button>
   <div class="right">
-    <button class="secondary" onclick={onClose}>取消</button>
-    <button class="primary" onclick={save}>保存并重新渲染</button>
+    <button class="secondary" onclick={onClose}>{strings.cancel}</button>
+    <button class="primary" onclick={save}>{strings.saveRerender}</button>
   </div>
 </div>
 

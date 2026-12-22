@@ -2,10 +2,12 @@ import './app.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
 import { createPort } from './lib/engine-select';
-import { hideBootOverlay } from './lib/boot';
+import { hideBootOverlay, setBootIdle } from './lib/boot';
 
 const target = document.getElementById('app');
 if (!target) throw new Error('#app is missing');
+
+setBootIdle();
 
 // The engine is created before mounting so screens receive a ready port; `?engine=wasm`
 // loads the wasm chunk on demand, the default keeps the mock.

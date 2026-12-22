@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import Icon from '../lib/Icon.svelte';
+  import { strings } from '../lib/strings';
 
   interface Props {
     open: boolean;
@@ -23,7 +24,7 @@
         <h2>{title}</h2>
         {#if hint}<p>{hint}</p>{/if}
       </div>
-      <button class="close" onclick={onClose} aria-label="关闭"><Icon name="x" size={16} /></button>
+      <button class="close" onclick={onClose} aria-label={strings.close}><Icon name="x" size={16} /></button>
     </header>
     <div class="body">
       {@render children()}

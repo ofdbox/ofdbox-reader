@@ -8,6 +8,7 @@
 
 import { PortError } from '../lib/port';
 import { reportEngineProgress, reportEngineReady } from '../lib/boot';
+import { strings } from '../lib/strings';
 import type {
   AttachmentInfo,
   DocInfo,
@@ -115,7 +116,7 @@ function toPortError(error: unknown): PortError {
       record.code === 'format' ||
       record.code === 'engine'
     ) {
-      return new PortError(record.message ?? '打开失败', record.code);
+      return new PortError(record.message ?? strings.openFailed, record.code);
     }
     if (typeof record.message === 'string') return new PortError(record.message, 'engine');
   }

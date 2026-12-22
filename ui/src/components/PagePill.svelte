@@ -24,21 +24,21 @@
       <Icon name="panel-left" size={16} />
     </button>
   {/if}
-  <button class="step" onclick={onPrev} aria-label="上一页" disabled={page <= 1}>
+  <button class="step" onclick={onPrev} aria-label={strings.previousPage} disabled={page <= 1}>
     <Icon name="chevron-left" size={16} />
   </button>
   <span class="label page">{page} / {count}</span>
-  <button class="step" onclick={onNext} aria-label="下一页" disabled={page >= count}>
+  <button class="step" onclick={onNext} aria-label={strings.nextPage} disabled={page >= count}>
     <Icon name="chevron-right" size={16} />
   </button>
 
   <span class="divider" aria-hidden="true"></span>
 
-  <button class="step small" onclick={onZoomOut} aria-label="缩小">
+  <button class="step small" onclick={onZoomOut} aria-label={strings.zoomOut}>
     <Icon name="minus" size={15} />
   </button>
   <span class="label zoom">{Math.round(zoom * 100)}%</span>
-  <button class="step small" onclick={onZoomIn} aria-label="放大">
+  <button class="step small" onclick={onZoomIn} aria-label={strings.zoomIn}>
     <Icon name="plus" size={15} />
   </button>
 </div>

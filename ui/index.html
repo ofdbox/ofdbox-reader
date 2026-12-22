@@ -60,6 +60,18 @@
       </div>
     </div>
     <div id="app"></div>
+    <script>
+      // Apply the system language to the pre-module boot hint; the app resolves the stored
+      // language preference and refreshes the hint once its module has loaded.
+      (function () {
+        var language = (navigator.languages && navigator.languages[0]) || navigator.language || 'zh-CN';
+        if (!/^zh/i.test(language)) {
+          document.documentElement.lang = 'en';
+          var hint = document.getElementById('boot-hint');
+          if (hint) hint.textContent = 'Loading engine…';
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.ts"></script>
     <script>
       // Install as a home-screen app and keep working offline.

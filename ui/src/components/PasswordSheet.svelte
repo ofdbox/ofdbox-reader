@@ -46,13 +46,13 @@
       enterkeyhint="go"
     />
     {#if wrong}
-      <p class="error">密码不正确，请重试</p>
+      <p class="error">{strings.passwordWrong}</p>
     {/if}
 
     <div class="actions">
       <button type="button" class="ghost" onclick={onCancel}>{strings.passwordCancel}</button>
       <button type="submit" class="primary" disabled={busy || !password}>
-        {busy ? '打开中…' : strings.passwordConfirm}
+        {busy ? strings.opening : strings.passwordConfirm}
       </button>
     </div>
   </form>

@@ -40,13 +40,13 @@
   {/if}
   {#if isTauri()}
     <div class="win-group">
-      <button class="win" onclick={() => void windowAction('minimize')} aria-label="最小化">
+      <button class="win" onclick={() => void windowAction('minimize')} aria-label={strings.minimize}>
         <Icon name="minus" size={14} />
       </button>
-      <button class="win" onclick={() => void windowAction('maximize')} aria-label="最大化">
+      <button class="win" onclick={() => void windowAction('maximize')} aria-label={strings.maximize}>
         <Icon name="expand" size={12} />
       </button>
-      <button class="win close" onclick={() => void windowAction('close')} aria-label="关闭">
+      <button class="win close" onclick={() => void windowAction('close')} aria-label={strings.close}>
         <Icon name="x" size={14} />
       </button>
     </div>

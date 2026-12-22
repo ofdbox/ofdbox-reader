@@ -97,7 +97,7 @@
       spellcheck="false"
     />
     {#if reader.query}
-      <button class="clear" onclick={() => void search('')} aria-label="清空">
+      <button class="clear" onclick={() => void search('')} aria-label={strings.clear}>
         <Icon name="x" size={14} />
       </button>
     {/if}
@@ -105,13 +105,13 @@
 </header>
 
 <div class="meta">
-  <span>{reader.searching ? strings.searching : `${total} 处匹配 · ${pages} 页`}</span>
+  <span>{reader.searching ? strings.searching : strings.matches(total, pages)}</span>
   <span class="sort">{strings.sortByPage}</span>
 </div>
 
 <div class="results">
   {#if hits.length === 0}
-    <p class="empty">{reader.query ? '没有匹配结果' : strings.searchEmpty}</p>
+    <p class="empty">{reader.query ? strings.noMatches : strings.searchEmpty}</p>
   {:else}
     {#each hits as hit, index (hit.page + '-' + index)}
       <button class="hit" class:first={index === 0} onclick={() => {
@@ -119,8 +119,8 @@
             onPick(hit.page);
           }}>
         <span class="hit-top">
-          <span class="chip">第 {hit.page + 1} 页</span>
-          <span class="count">{hit.count} 处</span>
+          <span class="chip">{strings.pageLabel(hit.page + 1)}</span>
+          <span class="count">{strings.hitCount(hit.count)}</span>
         </span>
         <span class="snippet">{hit.snippet}</span>
       </button>

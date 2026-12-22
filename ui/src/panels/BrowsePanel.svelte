@@ -202,12 +202,12 @@
     }
   }
 
-  const allTabs: { id: BrowseTab; label: string }[] = [
+  const allTabs: { id: BrowseTab; label: string }[] = $derived([
     { id: 'thumbs', label: strings.thumbnails },
     { id: 'outline', label: strings.outline },
     { id: 'attachments', label: strings.attachments },
     { id: 'bookmarks', label: strings.bookmarks }
-  ];
+  ]);
   const visibleTabs = $derived(
     allowedTabs ? allTabs.filter((entry) => allowedTabs.includes(entry.id)) : allTabs
   );
@@ -266,7 +266,7 @@
           class="cell"
           data-page={page}
           onclick={() => onPick(page)}
-          aria-label={`第 ${page + 1} 页`}
+          aria-label={strings.pageLabel(page + 1)}
         >
           <span class="frame" class:current={page === current}>
             {#if visible.has(page)}
@@ -283,7 +283,7 @@
               <span class="placeholder">{page + 1}</span>
             {/if}
           </span>
-          <span class="cap" class:current={page === current}>第 {page + 1} 页</span>
+          <span class="cap" class:current={page === current}>{strings.pageLabel(page + 1)}</span>
         </button>
       {/each}
     </div>
@@ -341,7 +341,7 @@
         <li>
           <button class="outline-item" onclick={() => onPick(page)}>
             <Icon name="bookmark" size={15} />
-            <span class="outline-title">第 {page + 1} 页</span>
+            <span class="outline-title">{strings.pageLabel(page + 1)}</span>
           </button>
         </li>
       {/each}

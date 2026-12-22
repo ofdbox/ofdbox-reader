@@ -46,15 +46,15 @@
   /** Native shell: the file dialog returns a path, the engine reads it. */
   async function pickNative(): Promise<void> {
     const { pickNativeDocument } = await import('../engine/native-port');
-    step = '等待选择文件…';
+    step = strings.waitingForPicker;
     uiLog('open: waiting for the picker');
     const path = await pickNativeDocument();
     if (!path) {
-      step = '没有选择文件';
+      step = strings.noFilePicked;
       uiLog('open: nothing picked');
       return;
     }
-    step = '已选择，正在读取…';
+    step = strings.filePickedReading;
     uiLog(`open: picked ${path}`);
     busy = true;
     try {
@@ -132,24 +132,24 @@
       format === 'ofd' || format === 'docx' || format === 'pptx' || format === 'md' || format === 'markdown';
     if ((port.setFonts || port.applyFonts) && systemFaces) {
       try {
-        step = '加载字体 0%';
+        step = strings.fontProgressPercent(0);
         const fontsStarted = performance.now();
         await ensureCjkFonts(
           port,
           (loaded, total) => {
             step =
               total > 0
-                ? `加载字体 ${Math.round((loaded / total) * 100)}%`
-                : `加载字体 ${(loaded / 1048576).toFixed(1)} MB`;
+                ? strings.fontProgressPercent(Math.round((loaded / total) * 100))
+                : strings.fontProgressSize((loaded / 1048576).toFixed(1));
           },
           { only: 'fallback' }
         );
         perfMark('fonts', performance.now() - fontsStarted);
       } catch {
-        showToast('字体加载失败，排版可能不完整');
+        showToast(strings.fontLoadFailed);
       }
     }
-    step = '解析文档…';
+    step = strings.parsingDocument;
     const info = await port.openPath(path, password, persisted);
     // Android hands over a content:// URI; only some providers put a readable name in it.
     // A recent entry knows its name; the copy the shell keeps would otherwise title it.
@@ -163,7 +163,7 @@
   /** Browser: open the picked file through bytes. */
   async function openFile(file: File, password?: string): Promise<void> {
     perfReset();
-    step = `读取文件…`;
+    step = strings.readingFile;
     let started = performance.now();
     const bytes = await file.arrayBuffer();
     perfMark('file read', performance.now() - started);
@@ -177,24 +177,24 @@
       format === 'ofd' || format === 'docx' || format === 'pptx' || format === 'md' || format === 'markdown';
     if ((port.setFonts || port.applyFonts) && systemFaces) {
       try {
-        step = '加载字体 0%';
+        step = strings.fontProgressPercent(0);
         const fontsStarted = performance.now();
         await ensureCjkFonts(
           port,
           (loaded, total) => {
             step =
               total > 0
-                ? `加载字体 ${Math.round((loaded / total) * 100)}%`
-                : `加载字体 ${(loaded / 1048576).toFixed(1)} MB`;
+                ? strings.fontProgressPercent(Math.round((loaded / total) * 100))
+                : strings.fontProgressSize((loaded / 1048576).toFixed(1));
           },
           { only: 'fallback' }
         );
         perfMark('fonts', performance.now() - fontsStarted);
       } catch {
-        showToast('字体加载失败，排版可能不完整');
+        showToast(strings.fontLoadFailed);
       }
     }
-    step = '解析文档…';
+    step = strings.parsingDocument;
     started = performance.now();
     const info = await port.open({ name: file.name, bytes, password });
     perfMark('engine open', performance.now() - started);
@@ -247,7 +247,7 @@
     const path = app.pendingOpen;
     if (!path || busy) return;
     app.pendingOpen = null;
-    step = '正在打开外部文件…';
+    step = strings.openingExternalFile;
     busy = true;
     void openPath(path)
       .then(() => {
@@ -393,7 +393,7 @@
   class="body"
   class:wide
   role="region"
-  aria-label="文档列表与拖放区"
+  aria-label={strings.documentListAria}
   ondragover={onDragOver}
   ondrop={onDrop}
 >
@@ -403,7 +403,7 @@
     <p>{strings.homeSubtitle}</p>
     <button class="open-btn" onclick={pick} disabled={busy}>
       <Icon name="folder" size={16} />
-      {busy ? '打开中…' : strings.openDocument}
+      {busy ? strings.opening : strings.openDocument}
     </button>
     {#if step && !busy}
       <p class="step">{step}</p>
@@ -414,7 +414,7 @@
     <div class="busy-overlay" role="status" aria-live="polite">
       <div class="busy-card">
         <span class="busy-spinner"></span>
-        <span class="busy-text">{step || '正在打开文档…'}</span>
+        <span class="busy-text">{step || strings.openingDocument}</span>
       </div>
     </div>
   {/if}

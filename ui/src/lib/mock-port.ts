@@ -10,6 +10,7 @@
 import { TILE_PX, dpiBucket, pageDeviceSize, tileSize } from './geometry';
 import type { PageSize } from './geometry';
 import { PortError } from './port';
+import { strings } from './strings';
 import type {
   AttachmentInfo,
   DocInfo,
@@ -73,14 +74,14 @@ export class MockPort implements ReaderPort {
 
   async open(input: OpenInput): Promise<DocInfo> {
     if (!input.bytes || input.bytes.byteLength === 0) {
-      throw new PortError('文件为空或无法读取', 'format');
+      throw new PortError(strings.emptyFile, 'format');
     }
     // Simulate a locked document so the password flow can be exercised without a real
     // encrypted sample: any name containing 加密/secret/locked asks for the password 1234.
     if (/加密|secret|locked/i.test(input.name) && input.password !== '1234') {
       throw input.password
-        ? new PortError('密码不正确', 'password-invalid')
-        : new PortError('需要打开密码', 'password');
+        ? new PortError(strings.wrongPassword, 'password-invalid')
+        : new PortError(strings.passwordRequired, 'password');
     }
     this.opened = true;
     this.pageCanvases.clear();
@@ -172,7 +173,7 @@ export class MockPort implements ReaderPort {
   }
 
   private assertOpen(): void {
-    if (!this.opened) throw new PortError('尚未打开文档', 'engine');
+    if (!this.opened) throw new PortError(strings.documentNotOpened, 'engine');
   }
 
   /** Render (and cache) the whole page at `dpi`, in page millimetre coordinates. */

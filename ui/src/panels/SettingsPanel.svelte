@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app, reader, setShellPreference, setTheme } from '../lib/state.svelte';
   import { isTauri } from '../lib/engine-select';
-  import { strings } from '../lib/strings';
+  import { i18n, setLocalePreference, strings } from '../lib/strings';
   import { setTileMode, tileMode } from '../lib/tile-mode';
   import { version as appVersion } from '../../package.json';
 
@@ -11,18 +11,22 @@
 
 <div class="body">
 
-  <h3>瓷砖渲染</h3>
+  <h3>{strings.tileRendering}</h3>
   <div class="seg">
-    <button class:active={$tileMode === 'img'} onclick={() => setTileMode('img')}>图像</button>
-    <button class:active={$tileMode === 'canvas'} onclick={() => setTileMode('canvas')}>画布</button>
+    <button class:active={$tileMode === 'img'} onclick={() => setTileMode('img')}>{strings.tileImage}</button>
+    <button class:active={$tileMode === 'canvas'} onclick={() => setTileMode('canvas')}>{strings.tileCanvas}</button>
   </div>
-  <p class="note">图像模式交给系统图像管线解码；画布模式的位图由阅读器自己持有，换文档即释放。两者都不写磁盘缓存。</p>
-  <h3>阅读模式</h3>
+  <p class="note">{strings.tileRenderingNote}</p>
+  <h3>{strings.readingMode}</h3>
   <div class="seg">
-    <button class:active={reader.continuous} onclick={() => (reader.continuous = true)}>连续滚动</button>
-    <button class:active={!reader.continuous} onclick={() => (reader.continuous = false)}>单页</button>
+    <button class:active={reader.continuous} onclick={() => (reader.continuous = true)}>
+      {strings.continuousScroll}
+    </button>
+    <button class:active={!reader.continuous} onclick={() => (reader.continuous = false)}>
+      {strings.singlePage}
+    </button>
   </div>
-  <p class="note">连续滚动为默认；单页模式一屏一页，可用底部页码切换。</p>
+  <p class="note">{strings.readingModeNote}</p>
 
   <h3>{strings.theme}</h3>
   <div class="seg">
@@ -33,6 +37,20 @@
       {strings.themeDark}
     </button>
   </div>
+
+  <h3>{strings.language}</h3>
+  <div class="seg">
+    <button class:active={i18n.preference === 'system'} onclick={() => setLocalePreference('system')}>
+      {strings.languageSystem}
+    </button>
+    <button class:active={i18n.preference === 'zh-CN'} onclick={() => setLocalePreference('zh-CN')}>
+      {strings.languageChinese}
+    </button>
+    <button class:active={i18n.preference === 'en'} onclick={() => setLocalePreference('en')}>
+      {strings.languageEnglish}
+    </button>
+  </div>
+  <p class="note">{strings.languageNote}</p>
 
   {#if !isTauri()}
     <h3>{strings.interfaceMode}</h3>
@@ -64,15 +82,15 @@
     </button>
     <button class:active={memory === 'fast'} onclick={() => (memory = 'fast')}>{strings.memoryFast}</button>
   </div>
-  <p class="note">移动端默认 32 MB 页面缓存 / 96 MB 图像预算 / 32 MB 瓦片缓存。</p>
+  <p class="note">{strings.memoryNote}</p>
 
   <h3>{strings.engine}</h3>
   <p class="row">{strings.engineMock}</p>
-  <p class="note">接入 wasm 端口后此处显示后端、缓存与解析耗时。</p>
+  <p class="note">{strings.engineNote}</p>
 
   <h3>{strings.about}</h3>
   <p class="row">{strings.appName} · {appVersion}</p>
-  <p class="note">版式文档阅读器，支持 OFD / PDF / DOCX / PPTX / Markdown。</p>
+  <p class="note">{strings.aboutNote}</p>
 </div>
 
 <style>

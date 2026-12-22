@@ -1,5 +1,7 @@
 /** Small formatting helpers shared by the home and reader screens. */
 
+import { strings } from './strings';
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -18,9 +20,9 @@ export function formatOpenedAt(timestamp: number, now = Date.now()): string {
   const today = new Date(now);
   const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
   const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-  if (timestamp >= startOfToday) return `今天 ${time}`;
-  if (timestamp >= startOfToday - 86_400_000) return `昨天 ${time}`;
-  return `${date.getMonth() + 1}月${date.getDate()}日`;
+  if (timestamp >= startOfToday) return strings.dateToday(time);
+  if (timestamp >= startOfToday - 86_400_000) return strings.dateYesterday(time);
+  return strings.dateMonthDay(date.getMonth() + 1, date.getDate());
 }
 
 /** Relative path shown under a recent entry (the design shows the folder). */
