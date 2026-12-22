@@ -4,7 +4,7 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-22
 
 ### Added
 
@@ -12,13 +12,47 @@ All notable changes to OFDBox Reader are recorded here. The format follows
   readers and converted to OFD, PDF or PNG through the CLI. Slides are composed and typeset
   through `ofdbox-folio`'s PPTX adapter, which requires the new `pptx` feature; fonts are
   loaded before the eager layout, and the UI file pickers, Android "Open with" filters and
-  format labels include `.pptx`. Presentations open as a single fitted page by default.
+  format labels include `.pptx`. On desktop, presentations open as a single fitted page by
+  default.
+- **Mobile reader UI**: phones get an immersive reader with a left drawer for thumbnails,
+  outline and bookmarks, a grouped More sheet, a document information panel, a bottom pill
+  with a drawer button and a transient page counter while the chrome is hidden. The drawer
+  closes from the scrim, a drag, the system back gesture or page selection and restores the
+  last tab and current page.
 
 ### Changed
 
+- **Shell selection**: the desktop browser phone-preview frame is gone and the app fills the
+  window. The web build chooses its shell from the browser user agent: a phone's "desktop
+  site" mode opens the desktop shell, while a mouse attached to a phone still leaves the mobile
+  shell, and a touch PC gets the desktop shell. A web-only `界面模式` setting (`自动` /
+  `电脑版` / `手机版`) provides an explicit override. Native builds fix the shell at compile
+  time and expose no choice. The desktop shell continues to support touch scrolling and
+  two-finger pinch zooming for touchscreen PCs.
+- **App icons**: the Tauri desktop icons and Web/PWA icons now use the Vivid Azure bookshelf
+  artwork; Android already uses the matching adaptive icon set. Web/PWA adds a separate
+  maskable 512 icon plus favicon assets.
 - **Dependencies**: `ofdbox-folio` is temporarily taken from the upstream git `main` branch
   because the PPTX support is not part of a published release yet. It will return to a
   crates.io version once folio publishes one.
+- **Android test builds**: local debug builds use the Android debug key and always carry the
+  test identity (`com.ofdbox.reader.test`, `OFDBox Reader Test`), including Gradle `debug`
+  builds; `-TestBuild` applies that identity to a development-signed release build.
+
+### Fixed
+
+- **Web cache invalidation**: the service worker cache name is now hashed from the entire
+  build output, so static-only releases such as icon or manifest updates replace the cached
+  worker and old cached assets instead of serving stale files to returning visitors.
+- **About version**: the settings About section now reads the version from `ui/package.json`
+  instead of displaying a hard-coded `0.1.0`.
+- **Reader defaults**: every document open now resets the view mode explicitly. Non-PPTX
+  documents and every mobile document open in continuous fit-width mode; desktop PPTX
+  decks still open as one fitted slide per page.
+- **Shell switches**: the reader now follows the current stage element with its resize
+  observer, ignores transient zero measurements, and restores the current page after the
+  switch, so changing shells no longer leaves the page area unmounted or stuck on a stale
+  viewport.
 
 ## [0.1.2] - 2026-12-18
 
@@ -129,6 +163,7 @@ the web build, and the batch CLI over the shared Rust display core.
   complex colour spaces).
 - The first release of the `ofdbox-folio` dependency used here is 0.1.1.
 
+[0.2.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.2.0
 [0.1.2]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.2
 [0.1.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.0
