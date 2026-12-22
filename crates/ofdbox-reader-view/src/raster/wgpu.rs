@@ -180,6 +180,7 @@ pub fn scene_supported(scene: &Scene) -> bool {
             solid_paths: true,
             strokes: true,
             linear_gradients: true,
+            radial_gradients: true,
             clips: true,
             text_outlines: true,
             images: true,
@@ -190,9 +191,9 @@ pub fn scene_supported(scene: &Scene) -> bool {
 
 /// Check against the backend's real capabilities.
 ///
-/// Images, linear gradients, clips, strokes and text outlines are supported; **radial gradients,
-/// non-solid text fills and non-solid strokes** are degraded or skipped, so they go to the CPU
-/// (vello_cpu) to keep the output correct.
+/// Images, clips, strokes and text outlines are supported when enabled; gradient path fills and
+/// non-solid text fills and strokes are kept on the CPU renderer (vello_cpu) for consistent
+/// output across backends.
 pub fn scene_supported_with(scene: &Scene, capabilities: &WgpuCapabilities) -> bool {
     group_supported(&scene.root, capabilities)
 }
@@ -232,13 +233,11 @@ fn group_supported(group: &Group, capabilities: &WgpuCapabilities) -> bool {
             }
             Element::Path(path) => {
                 if matches!(path.fill, Some(Paint::RadialGradient(_))) {
-                    // The backend flattens radial gradients to a solid color (degraded): use CPU
+                    // Keep gradient fills on the CPU renderer for consistent output across backends.
                     return false;
                 }
                 if matches!(path.fill, Some(Paint::LinearGradient(_))) {
-                    // The compute backend approximates linear gradient fills with two stops and
-                    // renders transformed/clipped fills incorrectly (a red banner disappeared
-                    // entirely on the newspaper sample), so keep those pages on the CPU.
+                    // Keep gradient fills on the CPU renderer for consistent output across backends.
                     return false;
                 }
                 if let Some(stroke) = &path.stroke
@@ -307,6 +306,8 @@ mod tests {
                     },
                 ],
                 extend: Default::default(),
+                extend_start: true,
+                extend_end: true,
             }));
         }
         assert!(!scene_supported(&scene));
@@ -321,6 +322,7 @@ mod tests {
             solid_paths: true,
             strokes: true,
             linear_gradients: true,
+            radial_gradients: true,
             clips: true,
             text_outlines: true,
             images: true,

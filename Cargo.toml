@@ -13,9 +13,7 @@ homepage = "https://github.com/ofdbox/ofdbox-reader"
 
 [workspace.dependencies]
 base64 = "0.23"
-# PPTX support is on folio main but not in a crates.io release yet. Track the git
-# repository temporarily and switch back to a version once folio publishes it.
-ofdbox-folio = { git = "https://github.com/ofdbox/ofdbox-folio", branch = "main", default-features = false, features = ["ofd", "pdf", "docx", "pptx", "markdown", "layout", "cpu", "hayro-syntax"] }
+ofdbox-folio = { version = "0.4.1", default-features = false, features = ["ofd", "pdf", "docx", "pptx", "markdown", "layout", "cpu", "hayro-syntax"] }
 ofdbox-reader-core = { path = "crates/ofdbox-reader-core" }
 ofdbox-reader-view = { path = "crates/ofdbox-reader-view" }
 png = "0.18"
