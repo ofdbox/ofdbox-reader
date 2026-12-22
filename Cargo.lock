@@ -4823,8 +4823,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6d01f17d7ec49d93fdb28a91795ce282b973d02d248d1b5ef52951d8273edb4"
 dependencies = [
  "ofdbox-folio-docx",
  "ofdbox-folio-ir",
@@ -4841,8 +4842,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-docx"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "292a783ee8d747ff0438f414c206ee44a69bcfebe0cac8da62f0ba6080b4f7bf"
 dependencies = [
  "ofdbox-folio-ir",
  "png",
@@ -4853,16 +4855,18 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-ir"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3315dfb128b0115b2e14b5620932d862ddd773d5375d65756f26045c73b96acd"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ofdbox-folio-layout"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82cb75292a35aa011f0922ee0bc6f0ae1cb3fc6af76f6e4212e30301fbe03059"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4871,8 +4875,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-markdown"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4691c2cc1b3be52fb9b5a031713337cd48f470b6622492c01f66b42c9a1b6793"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4880,16 +4885,18 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-metafile"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bd8e0ca3cb5eb325441169188a150a1d05fd355b364445d9484439c262b538a"
 dependencies = [
  "ofdbox-folio-ir",
 ]
 
 [[package]]
 name = "ofdbox-folio-ofd"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6344cdc1f01497dd58898883ae167c59c3445eb83f4265939518be730837d98f"
 dependencies = [
  "bmp",
  "jpeg-decoder",
@@ -4905,8 +4912,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-pdf"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3eb14c408f5fa808b8b87022f0505ee2249892ee8ab6f0f2c58e584b8d49ad12"
 dependencies = [
  "bmp",
  "flate2",
@@ -4929,8 +4937,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-pptx"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acd66c9080ff66df3d8b36b193baf674c382b8afae6199d7b299e3c450dd92e1"
 dependencies = [
  "ofdbox-folio-ir",
  "ofdbox-folio-metafile",
@@ -4941,11 +4950,13 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-render"
-version = "0.2.0"
-source = "git+https://github.com/ofdbox/ofdbox-folio?branch=main#62461caaa1b35a06bafec5d847dbc86d6de36a54"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2f8ca9e87a51e8177a03be39a79adea171e4ebedd85e77f1a7bf98c0ed3706f"
 dependencies = [
  "bmp",
  "gif",
+ "hayro-jpeg2000",
  "jpeg-decoder",
  "justbig2",
  "ofdbox-folio-ir",
