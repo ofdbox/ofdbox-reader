@@ -4,6 +4,15 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-23
+
+### Changed
+
+- **Dependencies**: `ofdbox-folio` moved from the temporary upstream git `main` dependency to
+  the published 0.4.1 release on crates.io. The update brings the published PPTX adapter,
+  Microsoft metafile support, JPEG 2000 image handling, and CPU/GPU gradient and text-stroke
+  rendering improvements from folio 0.3.0 through 0.4.1.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added
@@ -163,6 +172,7 @@ the web build, and the batch CLI over the shared Rust display core.
   complex colour spaces).
 - The first release of the `ofdbox-folio` dependency used here is 0.1.1.
 
+[0.2.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.2.0
 [0.1.2]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.2
 [0.1.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.1.1
