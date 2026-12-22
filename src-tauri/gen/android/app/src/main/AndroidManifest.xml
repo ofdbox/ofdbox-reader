@@ -7,6 +7,7 @@
 
     <application
         android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="${appLabel}"
         android:theme="@style/Theme.ofdbox_reader_app"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
