@@ -4,125 +4,257 @@
   import type { MoreAction } from '../lib/more-actions';
 
   interface Props {
+    docName: string;
+    /** 1-based current page number. */
     page: number;
     count: number;
-    zoom: number;
     night: boolean;
+    bookmarked: boolean;
+    /** Null while the attachment list is still loading. */
+    attachmentCount: number | null;
     onAction: (action: MoreAction) => void;
   }
 
-  const { page, count, zoom, night, onAction }: Props = $props();
-
-  const actions: { id: MoreAction; label: string; icon: string }[] = $derived([
-    { id: 'outline', label: strings.outline, icon: 'list' },
-    { id: 'attachments', label: strings.attachments, icon: 'file' },
-    { id: 'thumbs', label: strings.thumbnails, icon: 'grid' },
-    { id: 'search', label: strings.search, icon: 'search' },
-    { id: 'bookmark', label: strings.bookmarks, icon: 'bookmark' },
-    { id: 'theme', label: night ? strings.day : strings.night, icon: night ? 'sun' : 'moon' },
-    { id: 'share', label: strings.share, icon: 'share' },
-    { id: 'export', label: strings.export, icon: 'download' },
-    { id: 'settings', label: strings.settings, icon: 'settings' }
-  ]);
-
-  const progress = $derived(count > 0 ? Math.min(1, Math.max(0, page / count)) : 0);
+  const { docName, page, count, night, bookmarked, attachmentCount, onAction }: Props =
+    $props();
 </script>
 
-<div class="title-row">
-  <span class="title">第 {page} / {count} 页</span>
-  <span class="zoom">{Math.round(zoom * 100)}%</span>
-</div>
+<div class="more">
+  <div class="head">
+    <h2 class="title">{strings.more}</h2>
+    <p class="subtitle">{docName} · {strings.pageIndicator(page, count)}</p>
+  </div>
 
-<div class="progress">
-  <span class="track"><span class="fill" style="width:{progress * 100}%"></span></span>
-</div>
-
-<div class="grid">
-  {#each actions as action (action.id)}
-    <button class="action" onclick={() => onAction(action.id)}>
-      <span class="badge"><Icon name={action.icon} size={21} /></span>
-      <span class="label">{action.label}</span>
+  <section class="group">
+    <h3 class="group-title">{strings.readingSection}</h3>
+    <button
+      class="row"
+      role="switch"
+      aria-checked={night}
+      onclick={() => onAction('theme')}
+    >
+      <span class="row-left">
+        <span class="row-icon"><Icon name="moon" size={18} /></span>
+        <span class="row-label">{strings.nightMode}</span>
+      </span>
+      <span class="switch" class:on={night} aria-hidden="true"><span class="knob"></span></span>
     </button>
-  {/each}
+  </section>
+
+  <section class="group">
+    <h3 class="group-title">{strings.documentSection}</h3>
+    <button class="row" onclick={() => onAction('bookmark')}>
+      <span class="row-left">
+        <span class="row-icon"><Icon name="bookmark" size={18} /></span>
+        <span class="row-label">{bookmarked ? strings.removeBookmark : strings.addBookmark}</span>
+      </span>
+      <span class="row-right">
+        <span class="value">{strings.pageLabel(page)}</span>
+      </span>
+    </button>
+
+    <button class="row" onclick={() => onAction('attachments')}>
+      <span class="row-left">
+        <span class="row-icon"><Icon name="file" size={18} /></span>
+        <span class="row-label">{strings.attachments}</span>
+      </span>
+      <span class="row-right">
+        {#if attachmentCount !== null}
+          <span class="value">{strings.items(attachmentCount)}</span>
+        {/if}
+        <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+      </span>
+    </button>
+
+    <button class="row" onclick={() => onAction('share')}>
+      <span class="row-left">
+        <span class="row-icon"><Icon name="share" size={18} /></span>
+        <span class="row-label">{strings.share}</span>
+      </span>
+      <span class="row-right">
+        <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+      </span>
+    </button>
+
+    <button class="row" onclick={() => onAction('export')}>
+      <span class="row-left">
+        <span class="row-icon"><Icon name="download" size={18} /></span>
+        <span class="row-label">{strings.export}</span>
+      </span>
+      <span class="row-right">
+        <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+      </span>
+    </button>
+
+    <button class="row" onclick={() => onAction('info')}>
+      <span class="row-left">
+        <span class="row-icon"><Icon name="info" size={18} /></span>
+        <span class="row-label">{strings.fileInfo}</span>
+      </span>
+      <span class="row-right">
+        <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+      </span>
+    </button>
+  </section>
+
+  <section class="group">
+    <h3 class="group-title">{strings.appSection}</h3>
+    <button class="row" onclick={() => onAction('settings')}>
+      <span class="row-left">
+        <span class="row-icon"><Icon name="settings" size={18} /></span>
+        <span class="row-label">{strings.settings}</span>
+      </span>
+      <span class="row-right">
+        <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+      </span>
+    </button>
+  </section>
 </div>
 
 <style>
-  .title-row {
+  .more {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0 0 26px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .head {
     flex: none;
-    height: 30px;
-    padding: 0 20px;
+    padding: 0 20px 6px;
   }
 
   .title {
-    font-size: 12px;
+    margin: 0;
+    font-size: 15px;
     font-weight: 600;
+    line-height: 1.4;
     color: var(--ink);
   }
 
-  .zoom {
-    font-family: 'Inter', var(--font-ui);
-    font-size: 11px;
+  .subtitle {
+    margin: 2px 0 0;
+    overflow: hidden;
+    font-size: 10.5px;
+    line-height: 1.4;
     color: var(--muted-2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .progress {
-    display: flex;
-    align-items: center;
+  .group {
     flex: none;
-    height: 22px;
     padding: 0 20px;
   }
 
-  .track {
-    flex: 1 1 auto;
-    height: 4px;
-    overflow: hidden;
-    border-radius: var(--r-pill);
-    background: var(--track-2);
+  .group-title {
+    display: flex;
+    align-items: center;
+    height: 30px;
+    margin: 0;
+    padding-top: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--muted-2);
+    box-sizing: border-box;
   }
 
-  .fill {
-    display: block;
-    height: 100%;
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    height: 48px;
+    color: var(--ink);
+    text-align: left;
+  }
+
+  .row + .row {
+    border-top: 1px solid var(--hairline);
+  }
+
+  .row:active {
+    background: var(--surface-2);
+  }
+
+  .row-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .row-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    color: var(--muted);
+  }
+
+  .row-label {
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .row-right {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .value {
+    font-size: 10.5px;
+    line-height: 1.4;
+    color: var(--muted-2);
+  }
+
+  .chevron {
+    display: inline-flex;
+    color: var(--chevron);
+  }
+
+  .switch {
+    position: relative;
+    display: inline-block;
+    flex: none;
+    width: 42px;
+    height: 24px;
     border-radius: var(--r-pill);
+    background: var(--border-2);
+    transition: background-color 160ms ease;
+  }
+
+  .switch.on {
     background: var(--brand);
   }
 
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 18px 0;
-    padding: 16px 16px calc(14px + var(--inset-bottom));
+  .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 2px rgba(11, 18, 32, 0.15);
+    transition: transform 160ms ease;
   }
 
-  .action {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 46px;
-    height: 46px;
-    border-radius: 23px;
-    background: var(--surface-2);
-    color: var(--muted);
-  }
-
-  .action:active .badge {
-    background: var(--brand-soft);
-    color: var(--brand);
-  }
-
-  .label {
-    font-size: 10.5px;
-    color: var(--muted);
+  .switch.on .knob {
+    transform: translateX(18px);
   }
 </style>

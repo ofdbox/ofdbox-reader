@@ -44,9 +44,13 @@ $env:NDK_HOME   = "$progs\android-sdk\ndk\27.0.12077973"
 $env:CARGO_PROFILE_DEV_DEBUG = "0"                  # a debug .so with DWARF is ~430 MB
 
 cd src-tauri
-cargo tauri android build --debug --apk --target aarch64   # APK under gen/android/app/build/outputs
+cargo tauri android build --debug --apk --target aarch64   # debug key + test identity
 cargo tauri android dev                                    # device/emulator with hot reload
 ```
+
+Gradle `debug` builds use the Android debug key and the test identity
+(`com.ofdbox.reader.test`, launcher label `OFDBox Reader Test`) even without
+`OFDBOX_TEST_BUILD`, so a local debug install never collides with the release app.
 
 Documents are opened by URI: `tauri-plugin-fs` resolves Android `content://` URIs to a file
 descriptor inside Rust (`read_document`), because Tauri's IPC cannot carry raw bodies on Android.
@@ -84,21 +88,32 @@ artifact exists.
 
 ## Layout
 
-One component set serves both shells, chosen by width in `App.svelte` (`matchMedia(min-width:
-900px)`):
+One component set serves both shells. The shell is chosen from the device or the browser's
+reported client, never from the window width or resolution:
 
-| Width | Shell |
+| Where | Shell |
 |---|---|
-| < 900px | Phone: `TopBar`, bottom `PagePill`, sheets. Inside Tauri the window fills the frame. |
-| ≥ 900px | Desktop: left rail (outline / thumbnails / bookmarks / search), toolbar with page and zoom controls, status bar, keyboard shortcuts. |
+| Native desktop build | Desktop, fixed by the compile target. |
+| Native mobile build | Mobile, fixed by the compile target. |
+| Web browser with a mobile user agent | Mobile. |
+| Web browser with a desktop user agent | Desktop. |
+
+On the web, "Request desktop site" changes the user agent and therefore opens the desktop
+shell; a mouse or touchscreen does not change the choice. The web build's settings include an
+interface-mode setting (`界面模式`: `自动` / `电脑版` / `手机版`) for an explicit override.
+Native builds expose no such choice.
+
+The app fills the window in both shells; there is no preview frame. Phone rotation, physical
+resolution and device pixel ratio never change the shell. The desktop shell also supports touch
+scrolling and two-finger pinch zooming for touchscreen PCs. `?screen=reader` opens a mock
+document without a file and `&spread=1` starts in the two-page spread.
 
 Desktop keys: `←`/`PageUp` previous page, `→`/`PageDown` next page, `+`/`-` zoom, `Home`/`End`
 first/last page. The Tauri window now mirrors the desktop design: custom (undecorated) title bar
 with window buttons, a toolbar with open/history, pointer/hand tools, the page and zoom groups,
 the continuous switch and engine badge, a 56px icon rail with a 400px panel (页面 / 目录 / 书签 /
-搜索), a floating page pill over the stage and a three-section status bar. The window opens at
-1280×860 (min 900×600) so the desktop shell always applies. `?screen=reader` opens a mock
-document for visual checks without a file and `&spread=1` starts in the two-page spread.
+搜索), a floating page pill over the stage and a three-section status bar. The Tauri window opens at
+1280×860 (min 900×600).
 
 Desktop-only controls: **双页** (two-page spread, pairs centred and fit as a unit),
 **自适应宽度** (fit pair when spreading), **适合页面** (fit viewport height), **实际大小** (100%).

@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon from '../lib/Icon.svelte';
-  import { app, reader, setTheme, settings, showToast } from '../lib/state.svelte';
+  import { isTauri } from '../lib/engine-select';
+  import { app, reader, setShellPreference, setTheme, settings, showToast } from '../lib/state.svelte';
   import type { CompressionLevel, RenderBackend } from '../lib/state.svelte';
+  import { strings } from '../lib/strings';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -113,6 +115,36 @@
     </button>
   </div>
 </section>
+
+{#if !isTauri()}
+  <section class="group">
+    <h3>{strings.interfaceMode}</h3>
+    <div class="seg">
+      <button
+        class="seg-item"
+        class:on={app.shellPreference === 'auto'}
+        onclick={() => setShellPreference('auto')}
+      >
+        {strings.interfaceAuto}
+      </button>
+      <button
+        class="seg-item"
+        class:on={app.shellPreference === 'desktop'}
+        onclick={() => setShellPreference('desktop')}
+      >
+        {strings.interfaceDesktop}
+      </button>
+      <button
+        class="seg-item"
+        class:on={app.shellPreference === 'mobile'}
+        onclick={() => setShellPreference('mobile')}
+      >
+        {strings.interfaceMobile}
+      </button>
+    </div>
+    <p class="note">{strings.interfaceModeNote}</p>
+  </section>
+{/if}
 
 <p class="note">压缩级别会重建场景缓存并立即重新渲染当前页面；渲染后端在下一次打开文档时生效。</p>
 
