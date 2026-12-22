@@ -33,6 +33,11 @@ android {
     }
     buildTypes {
         getByName("debug") {
+            // Local debug builds are test installs even when OFDBOX_TEST_BUILD is unset. Keep
+            // them under the test identity so they never collide with the release app.
+            if (!testBuild) {
+                manifestPlaceholders["appLabel"] = "OFDBox Reader Test"
+            }
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             isDebuggable = true
             isJniDebuggable = true
