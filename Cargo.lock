@@ -4974,7 +4974,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jni 0.21.1",
  "ofdbox-folio",
@@ -4990,7 +4990,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5001,7 +5001,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.23.1",
  "ofdbox-folio",
@@ -5013,7 +5013,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "dhat",
@@ -5027,7 +5027,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ofdbox-folio",
  "ofdbox-reader-core",
@@ -5040,7 +5040,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-view"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "js-sys",
  "ofdbox-folio",
@@ -5055,7 +5055,7 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-reader-wasm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
