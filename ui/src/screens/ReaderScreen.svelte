@@ -210,14 +210,14 @@
   /** Panel header text for the desktop rail. */
   const panelTitle = $derived(
     railSearch
-      ? '搜索'
+      ? strings.search
       : app.browseTab === 'thumbs'
-        ? '页面'
+        ? strings.pagesTitle
         : app.browseTab === 'outline'
-          ? '目录'
+          ? strings.outline
           : app.browseTab === 'attachments'
-            ? '附件'
-            : '书签'
+            ? strings.attachments
+            : strings.bookmarks
   );
 
   /** "A4 210 × 297 mm" style label for the status bar. */
@@ -1195,9 +1195,9 @@
     if (!selection?.text) return;
     try {
       if (!(await copyText(selection.text))) throw new Error('clipboard refused');
-      showToast(`已复制 ${selection.text.length} 个字符`);
+      showToast(strings.copiedChars(selection.text.length));
     } catch {
-      showToast('复制失败');
+      showToast(strings.copyFailed);
     }
   }
 
@@ -1313,7 +1313,7 @@
 
   /** Zoom label shown in the toolbar's preset button. */
   const zoomLabel = $derived(
-    reader.fit === 'page' ? '适配页面' : reader.fit === 'width' ? '适配' : '自定义'
+    reader.fit === 'page' ? strings.fitPage : reader.fit === 'width' ? strings.fitShort : strings.fitCustom
   );
 
   function openFromMenu(): void {
@@ -1423,13 +1423,11 @@
     <div class="paint-cover" class:gone={firstPaint}></div>
     {#if missingFonts.length > 0}
       <div class="font-missing" role="status">
-        <span class="font-missing-text">
-          缺少字体：{missingFonts.slice(0, 3).join('、')}{missingFonts.length > 3 ? ' 等' : ''}
-        </span>
+        <span class="font-missing-text">{strings.missingFonts(missingFonts)}</span>
         <button class="font-missing-action" disabled={fontBusy} onclick={() => void loadMissingFonts()}>
-          {fontBusy ? '加载中…' : '加载替代字体'}
+          {fontBusy ? strings.loading : strings.loadFallbackFonts}
         </button>
-        <button class="font-missing-close" aria-label="忽略" onclick={() => (missingFonts = [])}>
+        <button class="font-missing-close" aria-label={strings.ignore} onclick={() => (missingFonts = [])}>
           <Icon name="x" size={12} />
         </button>
       </div>
@@ -1440,11 +1438,11 @@
       class="selection-bar"
       style="left:{selectionToolbar.x}px;top:{selectionToolbar.y}px"
     >
-      <span class="selection-count">已选 {selection.text.length} 字</span>
+      <span class="selection-count">{strings.selectedChars(selection.text.length)}</span>
       <button class="selection-action" onclick={() => void copySelection()}>
-        <Icon name="download" size={13} />复制
+        <Icon name="download" size={13} />{strings.copy}
       </button>
-      <button class="selection-close" onclick={clearSelection} aria-label="取消选择">
+      <button class="selection-close" onclick={clearSelection} aria-label={strings.cancelSelection}>
         <Icon name="x" size={13} />
       </button>
     </div>
@@ -1457,21 +1455,21 @@
   <div class="toolbar">
     <div class="tb-side">
       <button class="primary" onclick={openFromMenu}>
-        <Icon name="folder" size={15} />打开
+        <Icon name="folder" size={15} />{strings.open}
       </button>
-      <button class="round" onclick={closeReader} title="最近文档">
+      <button class="round" onclick={closeReader} title={strings.recentDocuments}>
         <Icon name="clock" size={16} />
       </button>
       <span class="vdiv"></span>
       <div class="tools">
-        <button class="tool" class:on={!handTool} onclick={() => (handTool = false)} title="指针">
+        <button class="tool" class:on={!handTool} onclick={() => (handTool = false)} title={strings.pointerTool}>
           <Icon name="cursor" size={16} />
         </button>
         <button
           class="tool"
           class:on={handTool}
           onclick={() => (handTool = true)}
-          title="抓手（拖动平移）"><Icon name="hand" size={16} /></button
+          title={strings.handTool}><Icon name="hand" size={16} /></button
         >
       </div>
     </div>
@@ -1482,14 +1480,14 @@
           class="g"
           onclick={() => goTo(pageIndex - 1)}
           disabled={pageIndex <= 0}
-          aria-label="上一页"><Icon name="chevron-left" size={16} /></button
+          aria-label={strings.previousPage}><Icon name="chevron-left" size={16} /></button
         >
         <span class="g-value pg mono">{pageIndex + 1}<em>/ {count}</em></span>
         <button
           class="g"
           onclick={() => goTo(pageIndex + 1)}
           disabled={pageIndex >= count - 1}
-          aria-label="下一页"><Icon name="chevron-right" size={16} /></button
+          aria-label={strings.nextPage}><Icon name="chevron-right" size={16} /></button
         >
       </div>
 
@@ -1498,14 +1496,14 @@
           {zoomLabel}
           <Icon name="chevron-down" size={13} />
         </button>
-        <button class="g" onclick={() => zoomBy(1 / 1.25)} aria-label="缩小">
+        <button class="g" onclick={() => zoomBy(1 / 1.25)} aria-label={strings.zoomOut}>
           <Icon name="minus" size={15} />
         </button>
         <span class="g-value zm mono">{Math.round(zoom * 100)}%</span>
-        <button class="g" onclick={() => zoomBy(1.25)} aria-label="放大">
+        <button class="g" onclick={() => zoomBy(1.25)} aria-label={strings.zoomIn}>
           <Icon name="plus" size={15} />
         </button>
-        <button class="g" onclick={() => void toggleFullscreen()} aria-label="全屏">
+        <button class="g" onclick={() => void toggleFullscreen()} aria-label={strings.fullscreen}>
           <Icon name="expand" size={14} />
         </button>
       </div>
@@ -1516,32 +1514,32 @@
             onclick={() => {
               reader.fit = 'width';
               zoomMenu = false;
-            }}>适配宽度</button
+            }}>{strings.fitWidth}</button
           >
           <button
             onclick={() => {
               reader.fit = 'page';
               zoomMenu = false;
-            }}>适配页面</button
+            }}>{strings.fitPage}</button
           >
           <button
             onclick={() => {
               reader.fit = 'custom';
               zoomMenu = false;
               zoomTo(1);
-            }}>实际大小 (100%)</button
+            }}>{strings.fitActual}</button
           >
         </div>
       {/if}
     </div>
 
     <div class="tb-side right">
-      <span class="cont-label">连续</span>
+      <span class="cont-label">{strings.continuous}</span>
       <button
         class="switch"
         class:on={reader.continuous}
         onclick={() => (reader.continuous = !reader.continuous)}
-        aria-label="连续滚动"><span></span></button
+        aria-label={strings.continuousScroll}><span></span></button
       >
       <button
         class="round"
@@ -1549,15 +1547,15 @@
           app.railHidden = false;
           railSearch = true;
         }}
-        aria-label="搜索"><Icon name="search" size={16} /></button
+        aria-label={strings.search}><Icon name="search" size={16} /></button
       >
-      <span class="engine" title={engineKind === 'gpu' ? 'GPU 光栅化' : 'CPU 光栅化'}
+      <span class="engine" title={engineKind === 'gpu' ? strings.engineGpu : strings.engineCpu}
         ><i></i>{engineBadge}</span
       >
-      <button class="round" onclick={() => (app.sheet = 'settings')} aria-label="设置">
+      <button class="round" onclick={() => (app.sheet = 'settings')} aria-label={strings.settings}>
         <Icon name="settings" size={16} />
       </button>
-      <button class="round" onclick={() => toggleTheme()} aria-label="主题">
+      <button class="round" onclick={() => toggleTheme()} aria-label={strings.theme}>
         <Icon name={app.theme === 'dark' ? 'sun' : 'moon'} size={16} />
       </button>
     </div>
@@ -1569,25 +1567,25 @@
         class="rail-btn"
         class:on={!app.railHidden && !railSearch && app.browseTab === 'thumbs'}
         onclick={() => selectPanel('thumbs')}
-        title="页面"><Icon name="grid" size={17} /></button
+        title={strings.pagesTitle}><Icon name="grid" size={17} /></button
       >
       <button
         class="rail-btn"
         class:on={!app.railHidden && !railSearch && app.browseTab === 'outline'}
         onclick={() => selectPanel('outline')}
-        title="大纲"><Icon name="list" size={17} /></button
+        title={strings.outline}><Icon name="list" size={17} /></button
       >
       <button
         class="rail-btn"
         class:on={!app.railHidden && !railSearch && app.browseTab === 'attachments'}
         onclick={() => selectPanel('attachments')}
-        title="附件"><Icon name="file" size={17} /></button
+        title={strings.attachments}><Icon name="file" size={17} /></button
       >
       <button
         class="rail-btn"
         class:on={!app.railHidden && !railSearch && app.browseTab === 'bookmarks'}
         onclick={() => selectPanel('bookmarks')}
-        title="书签"><Icon name="bookmark" size={17} /></button
+        title={strings.bookmarks}><Icon name="bookmark" size={17} /></button
       >
       <button
         class="rail-btn"
@@ -1596,16 +1594,16 @@
           app.railHidden = false;
           railSearch = true;
         }}
-        title="搜索"><Icon name="search" size={17} /></button
+        title={strings.search}><Icon name="search" size={17} /></button
       >
-      <button class="rail-btn" onclick={closeReader} title="最近文档">
+      <button class="rail-btn" onclick={closeReader} title={strings.recentDocuments}>
         <Icon name="clock" size={17} />
       </button>
       <span class="rail-grow"></span>
       <button
         class="rail-btn"
-        onclick={() => showToast('←/→ 翻页 · +/- 缩放 · Home/End 首末页')}
-        title="帮助"><Icon name="help" size={17} /></button
+        onclick={() => showToast(strings.keyboardHelp)}
+        title={strings.help}><Icon name="help" size={17} /></button
       >
     </nav>
 
@@ -1615,7 +1613,10 @@
           <span class="panel-title"
             >{panelTitle}{#if !railSearch && app.browseTab === 'thumbs'}<em>{count}</em>{/if}</span
           >
-          <button class="round small" onclick={() => (app.railHidden = true)} aria-label="收起面板">
+          <button
+            class="round small"
+            onclick={() => (app.railHidden = true)}
+            aria-label={strings.collapsePanel}>
             <Icon name={railSearch ? 'x' : 'chevron-left'} size={14} />
           </button>
         </header>
@@ -1654,8 +1655,8 @@
 
   <footer class="statusbar">
     <span class="sb-left"
-      >{doc?.name ?? '未打开文档'}{#if count > 0} · {count} 页{/if} ·
-      {handTool ? '平移工具' : '选择工具'}</span
+      >{doc?.name ?? strings.documentNotOpen}{#if count > 0} · {strings.pages(count)}{/if} ·
+      {handTool ? strings.panTool : strings.selectTool}</span
     >
     <span class="sb-center">
       {#if doc}
@@ -1664,7 +1665,7 @@
         OFD · PDF · DOCX · PPTX · MD
       {/if}
     </span>
-    <span class="sb-right">第 {count > 0 ? pageIndex + 1 : 0} / {count} 页</span>
+    <span class="sb-right">{strings.pageIndicator(count > 0 ? pageIndex + 1 : 0, count)}</span>
   </footer>
 {:else}
   <div class="mobile-reader" class:immersive={!chromeVisible}>
@@ -1762,8 +1763,8 @@
 {#if shell === 'desktop'}
   <Dialog
     open={app.sheet === 'settings'}
-    title="渲染设置"
-    hint="压缩级别立即生效；渲染后端在下一次打开文档时生效"
+    title={strings.renderSettings}
+    hint={strings.renderSettingsHint}
     onClose={() => (app.sheet = null)}
   >
     <RenderSettingsDialog {port} onClose={() => (app.sheet = null)} />

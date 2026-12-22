@@ -454,8 +454,10 @@ Further details, still shared by both shells:- **Design references**: `design/of
 - **Theming**: CSS custom properties for light/dark; the night mode in the more-sheet flips a
   `data-theme` attribute. The tile canvases stay white-on-white; only chrome and page background
   change (inverting rendered content is out of scope).
-- **i18n**: UI strings are Chinese (product language, per `AGENTS.md`), kept in one `strings.ts`
-  module so a later locale pass is mechanical.
+- **i18n**: UI strings live in `ui/src/lib/i18n.svelte.ts` with Simplified Chinese and English
+  dictionaries behind a reactive `strings` facade. The settings sheets expose a persisted
+  system / Chinese / English preference; adding another locale means extending the dictionary
+  map and the language selector.
 - **State**: Svelte 5 runes, one `reader` store (document, geometry, page, zoom, mode, overlays)
   plus one `recents` store; no external state library.
 

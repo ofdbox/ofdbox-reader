@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from '../lib/Icon.svelte';
+  import { strings } from '../lib/strings';
 
   interface Props {
     title: string;
@@ -12,17 +13,17 @@
 </script>
 
 <header class="topbar">
-  <button class="icon-btn" onclick={onBack} aria-label="返回">
+  <button class="icon-btn" onclick={onBack} aria-label={strings.back}>
     <Icon name="chevron-left" />
   </button>
   <div class="title" title={title}>{title}</div>
   {#if onSearch}
-    <button class="icon-btn" onclick={() => onSearch?.()} aria-label="搜索">
+    <button class="icon-btn" onclick={() => onSearch?.()} aria-label={strings.search}>
       <Icon name="search" />
     </button>
   {/if}
   {#if onMore}
-    <button class="icon-btn" onclick={() => onMore?.()} aria-label="更多">
+    <button class="icon-btn" onclick={() => onMore?.()} aria-label={strings.more}>
       <Icon name="more" />
     </button>
   {/if}
