@@ -4,9 +4,10 @@
 #
 # Produces src-tauri/gen/android/app/build/outputs/apk/universal/<profile>/ and copies a
 # signed copy to .dsh-build/apk-out/ofdbox-reader-<version>-<abi>.apk (or
-# ofdbox-reader-test-<version>-<abi>.apk with -TestBuild).
+# ofdbox-reader-test-<version>-<abi>.apk for a test identity).
 #
-# -TestBuild sets OFDBOX_TEST_BUILD for Gradle, which switches the applicationId to
+# -DebugBuild uses the Android debug key and always uses the test identity, even when -TestBuild
+# is omitted. -TestBuild sets OFDBOX_TEST_BUILD for Gradle, which switches the applicationId to
 # com.ofdbox.reader.test and the launcher label to OFDBox Reader Test, so a test APK can be
 # installed next to the release app.
 #
@@ -36,6 +37,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Local debug builds are test installs: keep them under the test identity so they never
+# collide with a release app signed with another key.
+$testIdentity = [bool]$TestBuild -or [bool]$DebugBuild
 $root = Split-Path $PSScriptRoot -Parent
 $outDir = Join-Path $root '.dsh-build/apk-out'
 # The signing key lives outside the repository: a keystore must never be committed.
@@ -120,7 +124,7 @@ if (-not $SkipUiBuild) {
 }
 
 $previousTestBuild = $env:OFDBOX_TEST_BUILD
-if ($TestBuild) {
+if ($testIdentity) {
     $env:OFDBOX_TEST_BUILD = '1'
 } else {
     Remove-Item Env:OFDBOX_TEST_BUILD -ErrorAction SilentlyContinue
@@ -148,7 +152,7 @@ try {
 $profile = if ($DebugBuild) { 'debug' } else { 'release' }
 $version = (Select-String -Path (Join-Path $root 'src-tauri/tauri.conf.json') -Pattern '"version"\s*:\s*"([^"]+)"' |
     Select-Object -First 1).Matches[0].Groups[1].Value
-$prefix = if ($TestBuild) { 'ofdbox-reader-test' } else { 'ofdbox-reader' }
+$prefix = if ($testIdentity) { 'ofdbox-reader-test' } else { 'ofdbox-reader' }
 $final = Join-Path $outDir "$prefix-$version-$Target.apk"
 $apkRoot = Join-Path $root "src-tauri/gen/android/app/build/outputs/apk"
 $unsigned = Get-ChildItem $apkRoot -Recurse -Filter "*universal-$profile-unsigned.apk" |

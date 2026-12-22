@@ -87,17 +87,19 @@ cargo tauri build --bundles deb,appimage --ci                  # Linux packages
 With `ui/public` fonts, the wasm package and `ui/dist` prepared by the web build:
 
 ```powershell
-pwsh scripts/build-apk.ps1                         # signed APK when a keystore is provided
-pwsh scripts/build-apk.ps1 -DebugBuild             # debug APK with a development key
+pwsh scripts/build-apk.ps1                         # signed release APK when a keystore is provided
+pwsh scripts/build-apk.ps1 -DebugBuild             # local test APK with the Android debug key
 ```
 
 The signed APK is written to `.dsh-build/apk-out/ofdbox-reader-<version>-<abi>.apk`. Use
 `-Keystore`, `-KeystorePassword` and `-KeyAlias` for a release key; the manual Android
 workflow can also build with repository secrets.
 
-For local testing, `-TestBuild` produces `ofdbox-reader-test-<version>-<abi>.apk` with the
-application id `com.ofdbox.reader.test` and the launcher label `OFDBox Reader Test`, so it can
-be installed next to the release app.
+Local debug builds (`-DebugBuild`, or any Gradle `debug` build) use the Android debug key and
+always get the test identity: application id `com.ofdbox.reader.test` and launcher label
+`OFDBox Reader Test`, so they install next to the release app. The output is
+`ofdbox-reader-test-<version>-<abi>.apk`. `-TestBuild` applies the same test identity to a
+release build signed with the development keystore.
 
 ### CLI
 
