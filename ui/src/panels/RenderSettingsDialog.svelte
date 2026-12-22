@@ -4,7 +4,8 @@
   import { isTauri } from '../lib/engine-select';
   import { app, reader, setShellPreference, setTheme, settings, showToast } from '../lib/state.svelte';
   import type { CompressionLevel, RenderBackend } from '../lib/state.svelte';
-  import { i18n, setLocalePreference, strings } from '../lib/strings';
+  import { LANGUAGE_OPTIONS, i18n, setLocalePreference, strings } from '../lib/strings';
+  import type { LocalePreference } from '../lib/strings';
   import type { ReaderPort } from '../lib/port';
 
   interface Props {
@@ -13,6 +14,10 @@
   }
 
   const { port, onClose }: Props = $props();
+
+  function onLanguageChange(event: Event): void {
+    setLocalePreference((event.currentTarget as HTMLSelectElement).value as LocalePreference);
+  }
 
   const levels = $derived<{ id: CompressionLevel; name: string; hint: string }[]>([
     { id: 'off', name: strings.compressionOff, hint: strings.compressionOffHint },
@@ -119,27 +124,17 @@
 <section class="group">
   <h3>{strings.language}</h3>
   <div class="seg">
-    <button
-      class="seg-item"
-      class:on={i18n.preference === 'system'}
-      onclick={() => setLocalePreference('system')}
+    <select
+      class="lang-select"
+      aria-label={strings.language}
+      value={i18n.preference}
+      onchange={onLanguageChange}
     >
-      {strings.languageSystem}
-    </button>
-    <button
-      class="seg-item"
-      class:on={i18n.preference === 'zh-CN'}
-      onclick={() => setLocalePreference('zh-CN')}
-    >
-      {strings.languageChinese}
-    </button>
-    <button
-      class="seg-item"
-      class:on={i18n.preference === 'en'}
-      onclick={() => setLocalePreference('en')}
-    >
-      {strings.languageEnglish}
-    </button>
+      <option value="system">{strings.languageSystem}</option>
+      {#each LANGUAGE_OPTIONS as option (option.value)}
+        <option value={option.value}>{option.label}</option>
+      {/each}
+    </select>
   </div>
   <p class="note">{strings.languageNote}</p>
 </section>
@@ -292,6 +287,19 @@
     background: var(--bg);
     color: var(--ink);
     font-weight: 600;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+  }
+
+  .lang-select {
+    width: 100%;
+    height: 38px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
   }
 

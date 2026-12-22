@@ -64,12 +64,65 @@
       // Apply the system language to the pre-module boot hint; the app resolves the stored
       // language preference and refreshes the hint once its module has loaded.
       (function () {
-        var language = (navigator.languages && navigator.languages[0]) || navigator.language || 'zh-CN';
-        if (!/^zh/i.test(language)) {
-          document.documentElement.lang = 'en';
-          var hint = document.getElementById('boot-hint');
-          if (hint) hint.textContent = 'Loading engine…';
+        var tags =
+          navigator.languages && navigator.languages.length
+            ? navigator.languages
+            : navigator.language
+              ? [navigator.language]
+              : [];
+        var lang = tags.length ? 'en' : 'zh-CN';
+        var text = tags.length ? 'Loading engine…' : '正在加载引擎…';
+        for (var i = 0; i < tags.length; i++) {
+          var tag = String(tags[i]).toLowerCase().replace(/_/g, '-');
+          if (tag === 'zh-tw' || tag === 'zh-hk' || tag === 'zh-mo' || tag.indexOf('zh-hant') === 0) {
+            lang = 'zh-TW';
+            text = '正在載入引擎…';
+            break;
+          }
+          if (tag.indexOf('zh') === 0) {
+            lang = 'zh-CN';
+            text = '正在加载引擎…';
+            break;
+          }
+          if (tag.indexOf('ja') === 0) {
+            lang = 'ja';
+            text = 'エンジンを読み込み中…';
+            break;
+          }
+          if (tag.indexOf('ko') === 0) {
+            lang = 'ko';
+            text = '엔진을 불러오는 중…';
+            break;
+          }
+          if (tag.indexOf('es') === 0) {
+            lang = 'es';
+            text = 'Cargando motor…';
+            break;
+          }
+          if (tag.indexOf('fr') === 0) {
+            lang = 'fr';
+            text = 'Chargement du moteur…';
+            break;
+          }
+          if (tag.indexOf('de') === 0) {
+            lang = 'de';
+            text = 'Engine wird geladen…';
+            break;
+          }
+          if (tag.indexOf('pt') === 0) {
+            lang = 'pt-BR';
+            text = 'Carregando mecanismo…';
+            break;
+          }
+          if (tag.indexOf('en') === 0) {
+            lang = 'en';
+            text = 'Loading engine…';
+            break;
+          }
         }
+        document.documentElement.lang = lang;
+        var hint = document.getElementById('boot-hint');
+        if (hint) hint.textContent = text;
       })();
     </script>
     <script type="module" src="/src/main.ts"></script>

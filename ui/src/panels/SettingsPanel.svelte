@@ -1,12 +1,17 @@
 <script lang="ts">
   import { app, reader, setShellPreference, setTheme } from '../lib/state.svelte';
   import { isTauri } from '../lib/engine-select';
-  import { i18n, setLocalePreference, strings } from '../lib/strings';
+  import { LANGUAGE_OPTIONS, i18n, setLocalePreference, strings } from '../lib/strings';
+  import type { LocalePreference } from '../lib/strings';
   import { setTileMode, tileMode } from '../lib/tile-mode';
   import { version as appVersion } from '../../package.json';
 
   /** Settings are UI-only until the engine port exposes cache options. */
   let memory = $state<'low' | 'balanced' | 'fast'>('balanced');
+
+  function onLanguageChange(event: Event): void {
+    setLocalePreference((event.currentTarget as HTMLSelectElement).value as LocalePreference);
+  }
 </script>
 
 <div class="body">
@@ -40,15 +45,17 @@
 
   <h3>{strings.language}</h3>
   <div class="seg">
-    <button class:active={i18n.preference === 'system'} onclick={() => setLocalePreference('system')}>
-      {strings.languageSystem}
-    </button>
-    <button class:active={i18n.preference === 'zh-CN'} onclick={() => setLocalePreference('zh-CN')}>
-      {strings.languageChinese}
-    </button>
-    <button class:active={i18n.preference === 'en'} onclick={() => setLocalePreference('en')}>
-      {strings.languageEnglish}
-    </button>
+    <select
+      class="lang-select"
+      aria-label={strings.language}
+      value={i18n.preference}
+      onchange={onLanguageChange}
+    >
+      <option value="system">{strings.languageSystem}</option>
+      {#each LANGUAGE_OPTIONS as option (option.value)}
+        <option value={option.value}>{option.label}</option>
+      {/each}
+    </select>
   </div>
   <p class="note">{strings.languageNote}</p>
 
@@ -129,6 +136,19 @@
     background: var(--bg);
     color: var(--ink);
     font-weight: 600;
+    box-shadow: 0 1px 2px rgba(11, 18, 32, 0.08);
+  }
+
+  .lang-select {
+    width: 100%;
+    height: 30px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
     box-shadow: 0 1px 2px rgba(11, 18, 32, 0.08);
   }
 
