@@ -8,10 +8,13 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 
 ### Added
 
-- **Localization**: the reader UI is available in Simplified Chinese and English. The
-  language follows the browser or WebView locale by default (Chinese for `zh*` locales,
-  English otherwise) and can be overridden in settings. The preference is persisted locally,
-  and interface labels update immediately without a reload.
+- **Localization**: the reader UI is available in Simplified Chinese, Traditional Chinese,
+  English, Japanese, Korean, Spanish, French, German, and Brazilian Portuguese. The language
+  follows the browser or WebView locale by default (Traditional Chinese for `zh-Hant` and
+  TW/HK/MO, Simplified Chinese for other `zh*` tags, Brazilian Portuguese for `pt*` tags, and
+  English for unsupported locales) and can be overridden in settings. The preference is
+  persisted locally, and interface labels update immediately without a reload. Dictionaries
+  live under `ui/src/lib/locales/`.
 
 ## [0.2.1] - 2026-12-23
 

@@ -103,10 +103,12 @@ shell; a mouse or touchscreen does not change the choice. The web build's settin
 interface-mode setting (`界面模式`: `自动` / `电脑版` / `手机版`) for an explicit override.
 Native builds expose no such choice.
 
-The settings sheet and the render-settings dialog include a language selector (`语言` /
-`Language`: system / `简体中文` / English). The choice is stored in `localStorage`; the
-default follows the browser or WebView locale, using Chinese for `zh*` locales and English
-otherwise. Labels update reactively without reloading the page.
+The settings sheet and the render-settings dialog include a language selector (system, 简体中文,
+繁體中文, English, 日本語, 한국어, Español, Français, Deutsch, Português (Brasil)). The choice is
+stored in `localStorage`; the default follows the browser or WebView locale (`zh-Hant`, TW, HK
+and MO map to Traditional Chinese, other `zh*` tags to Simplified Chinese, all Portuguese tags
+to Brazilian Portuguese, and unsupported locales to English). Labels update reactively without
+reloading the page. Dictionaries live in `src/lib/locales/`.
 
 The app fills the window in both shells; there is no preview frame. Phone rotation, physical
 resolution and device pixel ratio never change the shell. The desktop shell also supports touch
@@ -148,7 +150,8 @@ src/
     port.ts             ReaderPort contract (wasm and native implement it)
     mock-port.ts        Canvas 2D engine used until the wasm port lands
     state.svelte.ts     app/reader state, recents, bookmarks, theme
-    i18n.svelte.ts      zh-CN / en dictionaries, locale resolution, reactive strings
+    i18n.svelte.ts      locale state, detection, reactive strings facade
+    locales/            zh-CN, zh-TW, en, ja, ko, es, fr, de and pt-BR dictionaries
     strings.ts          re-export of the reactive strings facade
     Icon.svelte         inline icon subset
 ```
