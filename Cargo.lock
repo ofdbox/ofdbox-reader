@@ -173,7 +173,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -184,7 +184,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1297,7 +1297,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08bc795bdbccdbd461736fb163930a009da6597b226d6f6fce33e7a8eb6ec519"
 dependencies = [
  "cosmic-text",
- "etagere",
+ "etagere 0.2.15",
  "lru",
  "rustc-hash 2.1.3",
  "wgpu 27.0.1",
@@ -1562,7 +1562,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1600,7 +1600,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
- "libloading 0.8.9",
+ "libloading 0.7.4",
 ]
 
 [[package]]
@@ -1829,7 +1829,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1846,6 +1846,15 @@ checksum = "fc89bf99e5dc15954a60f707c1e09d7540e5cd9af85fa75caa0b510bc08c5342"
 dependencies = [
  "euclid",
  "svg_fmt",
+]
+
+[[package]]
+name = "etagere"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "482e9b9608874cd691324c61fcc7cc796cf3f7d309b4a6ba4291e240e158fc6f"
+dependencies = [
+ "euclid",
 ]
 
 [[package]]
@@ -1917,15 +1926,20 @@ dependencies = [
 
 [[package]]
 name = "fearless_simd"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4beca3cb2444e3304ac30843cc091f44ed58932353cd492ce740067bfce6b12"
-
-[[package]]
-name = "fearless_simd"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
+
+[[package]]
+name = "fearless_simd_macros"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e91d94c6885390b81782d7ee60fd6583b33907333a8b340de25ccf468353315"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
 
 [[package]]
 name = "ff"
@@ -2435,9 +2449,8 @@ dependencies = [
 
 [[package]]
 name = "glifo"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f1218dedd5348c1b166ec3b8b3cbca49d2f527bd43b3fa072ea5123c523ed3f"
+version = "0.6.0"
+source = "git+https://github.com/ofdbox/vello.git?branch=feat%2Fcustom-paint-shader#1ea890fe693af57295572272182c586ead70b9cd"
 dependencies = [
  "bytemuck",
  "foldhash 0.2.0",
@@ -2445,7 +2458,7 @@ dependencies = [
  "log",
  "peniko",
  "png",
- "skrifa 0.44.0",
+ "skrifa 0.50.0",
  "smallvec",
  "vello_common",
 ]
@@ -2734,7 +2747,7 @@ version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e5e5f2b3de970707fc22fd956d8f44211602939d5e4588603afa919cb7b3740"
 dependencies = [
- "fearless_simd 1.3.0",
+ "fearless_simd",
 ]
 
 [[package]]
@@ -4061,7 +4074,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4824,8 +4837,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6d01f17d7ec49d93fdb28a91795ce282b973d02d248d1b5ef52951d8273edb4"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "ofdbox-folio-docx",
  "ofdbox-folio-ir",
@@ -4843,8 +4855,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-docx"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "292a783ee8d747ff0438f414c206ee44a69bcfebe0cac8da62f0ba6080b4f7bf"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "ofdbox-folio-ir",
  "png",
@@ -4856,8 +4867,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-ir"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3315dfb128b0115b2e14b5620932d862ddd773d5375d65756f26045c73b96acd"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -4865,8 +4875,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-layout"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82cb75292a35aa011f0922ee0bc6f0ae1cb3fc6af76f6e4212e30301fbe03059"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4876,8 +4885,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-markdown"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4691c2cc1b3be52fb9b5a031713337cd48f470b6622492c01f66b42c9a1b6793"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4886,8 +4894,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-metafile"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bd8e0ca3cb5eb325441169188a150a1d05fd355b364445d9484439c262b538a"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "ofdbox-folio-ir",
 ]
@@ -4895,8 +4902,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-ofd"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6344cdc1f01497dd58898883ae167c59c3445eb83f4265939518be730837d98f"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "bmp",
  "jpeg-decoder",
@@ -4913,8 +4919,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-pdf"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eb14c408f5fa808b8b87022f0505ee2249892ee8ab6f0f2c58e584b8d49ad12"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "bmp",
  "flate2",
@@ -4938,8 +4943,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-pptx"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acd66c9080ff66df3d8b36b193baf674c382b8afae6199d7b299e3c450dd92e1"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "ofdbox-folio-ir",
  "ofdbox-folio-metafile",
@@ -4951,8 +4955,7 @@ dependencies = [
 [[package]]
 name = "ofdbox-folio-render"
 version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2f8ca9e87a51e8177a03be39a79adea171e4ebedd85e77f1a7bf98c0ed3706f"
+source = "git+https://github.com/ofdbox/ofdbox-folio.git?branch=feat%2Fvello-0.5-custom-shader#e010ab2e89a3d176e12cfc6354860ed21aec7db7"
 dependencies = [
  "bmp",
  "gif",
@@ -5874,6 +5877,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "read-fonts"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "font-types 0.12.7",
+ "once_cell",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "reborrow"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6128,7 +6145,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6595,6 +6612,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "skrifa"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
+dependencies = [
+ "bytemuck",
+ "once_cell",
+ "read-fonts 0.47.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6729,7 +6759,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6913,7 +6943,7 @@ version = "0.2.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c2499c2d826531388872b2268718aed907a39bd785ab0dcfe57fab26283f92e"
 dependencies = [
- "skrifa 0.44.0",
+ "skrifa 0.37.0",
  "yazi",
  "zeno",
 ]
@@ -7339,10 +7369,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7758,7 +7788,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -7802,7 +7832,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -7912,12 +7942,13 @@ dependencies = [
 
 [[package]]
 name = "vello_common"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73c2fbe53548bcd25c8ff42f75a93770a8611a16b37bee56d7ef7b44e36027f1"
+version = "0.5.0"
+source = "git+https://github.com/ofdbox/vello.git?branch=feat%2Fcustom-paint-shader#1ea890fe693af57295572272182c586ead70b9cd"
 dependencies = [
  "bytemuck",
- "fearless_simd 0.7.0",
+ "etagere 0.3.1",
+ "fearless_simd",
+ "fearless_simd_macros",
  "guillotiere 0.7.0",
  "log",
  "peniko",
@@ -7928,11 +7959,12 @@ dependencies = [
 
 [[package]]
 name = "vello_cpu"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed1fec424fbba6acf6cbc78bb526447eb77590d95f40419d598870fe37535212"
+version = "0.5.0"
+source = "git+https://github.com/ofdbox/vello.git?branch=feat%2Fcustom-paint-shader#1ea890fe693af57295572272182c586ead70b9cd"
 dependencies = [
  "bytemuck",
+ "fearless_simd",
+ "fearless_simd_macros",
  "glifo",
  "hashbrown 0.17.1",
  "png",
@@ -8697,7 +8729,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8718,7 +8750,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "windows-version",
 ]
 
@@ -9227,7 +9259,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
