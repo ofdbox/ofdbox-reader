@@ -3,7 +3,7 @@
  * imports the same proxies, so there is no store boilerplate.
  */
 
-import type { DocInfo, SearchHit } from './port';
+import type { DocInfo, ReaderPort, SearchHit } from './port';
 import type { ShellPreference } from './shell';
 
 const RECENTS_KEY = 'ofdbox.reader.recents.v1';
@@ -93,16 +93,51 @@ export const app = $state({
 });
 
 /**
- * Render settings from the desktop dialog. The engine port does not expose them yet, so they are
- * kept here (and persisted) until the pipeline can apply them to the next document.
+ * Render settings shared by the desktop dialog and the mobile settings sheet. The render backend
+ * applies to the next document; the selection is persisted so the native engine can restore it
+ * before the first document opens.
  */
 export type CompressionLevel = 'off' | 'safe' | 'balanced' | 'aggressive';
 export type RenderBackend = 'gpu' | 'cpu';
 
+const RENDER_BACKEND_KEY = 'ofdbox.reader.render-backend.v1';
+
+function loadRenderBackend(): RenderBackend {
+  try {
+    const stored = localStorage.getItem(RENDER_BACKEND_KEY);
+    if (stored === 'gpu' || stored === 'cpu') return stored;
+  } catch {
+    // Storage can be unavailable; CPU rendering works on every target.
+  }
+  return 'cpu';
+}
+
 export const settings = $state({
   compression: 'safe' as CompressionLevel,
-  backend: 'cpu' as RenderBackend
+  backend: loadRenderBackend() as RenderBackend
 });
+
+export function setRenderBackendPreference(backend: RenderBackend): void {
+  settings.backend = backend;
+  try {
+    localStorage.setItem(RENDER_BACKEND_KEY, backend);
+  } catch {
+    // The current session still uses the selected backend.
+  }
+}
+
+/** Restore the persisted native render backend before the first document is opened. */
+export async function restoreRenderBackend(port: ReaderPort): Promise<void> {
+  const { renderOptions, setRenderOptions } = port;
+  if (port.kind !== 'native' || !renderOptions || !setRenderOptions) return;
+  try {
+    const current = await renderOptions.call(port);
+    if (current.backend === settings.backend) return;
+    await setRenderOptions.call(port, { compact: current.compact, backend: settings.backend });
+  } catch (error) {
+    console.warn('[reader] could not restore the saved render backend', error);
+  }
+}
 
 export const reader = $state({
   doc: null as DocInfo | null,

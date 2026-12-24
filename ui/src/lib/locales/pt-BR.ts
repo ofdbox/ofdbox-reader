@@ -156,6 +156,7 @@ export const ptBR: Strings = {
   renderBackend: 'Backend de renderização',
   backendGpu: 'Renderização por GPU (hardware)',
   backendCpu: 'Renderização por CPU (software)',
+  renderBackendHint: 'O backend de renderização entra em vigor na próxima vez que um documento for aberto',
   interfaceTheme: 'Tema da interface',
   renderSettingsNote:
     'O nível de compactação reconstrói o cache de cenas e renderiza novamente a página atual imediatamente; o backend de renderização vale na próxima vez que um documento for aberto.',

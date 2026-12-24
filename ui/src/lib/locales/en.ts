@@ -139,6 +139,7 @@ export const en: Strings = {
   renderBackend: 'Render backend',
   backendGpu: 'GPU hardware rendering',
   backendCpu: 'CPU software rendering',
+  renderBackendHint: 'The render backend takes effect the next time a document is opened',
   interfaceTheme: 'Interface theme',
   renderSettingsNote:
     'Compression rebuilds the scene cache and re-renders the current page immediately; the render backend takes effect the next time a document is opened.',

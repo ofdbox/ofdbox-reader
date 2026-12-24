@@ -452,7 +452,7 @@
 />
 
 <Sheet open={app.sheet === 'settings'} onClose={() => (app.sheet = null)}>
-  <SettingsPanel />
+  <SettingsPanel {port} />
 </Sheet>
 
 <PasswordSheet

@@ -1,13 +1,71 @@
 <script lang="ts">
-  import { app, reader, setShellPreference, setTheme } from '../lib/state.svelte';
+  import { onMount } from 'svelte';
+  import {
+    app,
+    reader,
+    setRenderBackendPreference,
+    setShellPreference,
+    setTheme,
+    settings,
+    showToast
+  } from '../lib/state.svelte';
+  import type { RenderBackend } from '../lib/state.svelte';
   import { isTauri } from '../lib/engine-select';
   import { LANGUAGE_OPTIONS, i18n, setLocalePreference, strings } from '../lib/strings';
   import type { LocalePreference } from '../lib/strings';
   import { setTileMode, tileMode } from '../lib/tile-mode';
+  import type { ReaderPort } from '../lib/port';
   import { version as appVersion } from '../../package.json';
+
+  interface Props {
+    port: ReaderPort;
+  }
+
+  const { port }: Props = $props();
+  const canSwitchBackend = $derived.by(
+    () =>
+      port.kind === 'native' &&
+      port.renderOptions !== undefined &&
+      port.setRenderOptions !== undefined
+  );
+
+  let backend = $state<RenderBackend>(settings.backend);
+  let backendBusy = $state(false);
 
   /** Settings are UI-only until the engine port exposes cache options. */
   let memory = $state<'low' | 'balanced' | 'fast'>('balanced');
+
+  onMount(() => {
+    if (port.kind !== 'native' || !port.renderOptions) return;
+    void port.renderOptions()
+      .then((current) => {
+        backend = current.backend;
+        setRenderBackendPreference(current.backend);
+      })
+      .catch(() => {
+        /* keep the stored value */
+      });
+  });
+
+  async function chooseBackend(next: RenderBackend): Promise<void> {
+    if (!port.renderOptions || !port.setRenderOptions || backendBusy || next === backend) return;
+    backendBusy = true;
+    try {
+      const current = await port.renderOptions().catch(() => ({
+        compact: settings.compression,
+        backend
+      }));
+      const applied = await port.setRenderOptions({ compact: current.compact, backend: next });
+      backend = applied.backend;
+      setRenderBackendPreference(applied.backend);
+      if (applied.backend !== next) showToast(strings.renderCpuOnly);
+      reader.reloadToken += 1;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : strings.renderApplyFailed);
+    } finally {
+      backendBusy = false;
+    }
+  }
 
   function onLanguageChange(event: Event): void {
     setLocalePreference((event.currentTarget as HTMLSelectElement).value as LocalePreference);
@@ -32,6 +90,27 @@
     </button>
   </div>
   <p class="note">{strings.readingModeNote}</p>
+
+  {#if canSwitchBackend}
+    <h3>{strings.renderBackend}</h3>
+    <div class="seg">
+      <button
+        class:active={backend === 'gpu'}
+        disabled={backendBusy}
+        onclick={() => void chooseBackend('gpu')}
+      >
+        {strings.backendGpu}
+      </button>
+      <button
+        class:active={backend === 'cpu'}
+        disabled={backendBusy}
+        onclick={() => void chooseBackend('cpu')}
+      >
+        {strings.backendCpu}
+      </button>
+    </div>
+    <p class="note">{strings.renderBackendHint}</p>
+  {/if}
 
   <h3>{strings.theme}</h3>
   <div class="seg">
@@ -137,6 +216,10 @@
     color: var(--ink);
     font-weight: 600;
     box-shadow: 0 1px 2px rgba(11, 18, 32, 0.08);
+  }
+
+  .seg button:disabled {
+    opacity: 0.55;
   }
 
   .lang-select {

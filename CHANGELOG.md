@@ -15,6 +15,11 @@ All notable changes to OFDBox Reader are recorded here. The format follows
   English for unsupported locales) and can be overridden in settings. The preference is
   persisted locally, and interface labels update immediately without a reload. Dictionaries
   live under `ui/src/lib/locales/`.
+- **Native render backend switching**: the Android settings sheet now offers the CPU/GPU render
+  backend choice already available in the desktop render-settings dialog. Native Tauri clients
+  persist the selection, restore it before opening the first document, and report a CPU fallback
+  when GPU initialization fails instead of leaving the GPU label selected. Unsupported scenes
+  still fall back to CPU per page; the wasm/web build stays CPU-only.
 
 ## [0.2.1] - 2026-12-23
 

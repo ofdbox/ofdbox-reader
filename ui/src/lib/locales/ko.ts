@@ -135,6 +135,7 @@ export const ko: Strings = {
   renderBackend: '렌더링 백엔드',
   backendGpu: 'GPU 하드웨어 렌더링',
   backendCpu: 'CPU 소프트웨어 렌더링',
+  renderBackendHint: '렌더링 백엔드는 다음에 문서를 열 때 적용됩니다',
   interfaceTheme: '인터페이스 테마',
   renderSettingsNote:
     '압축 수준을 변경하면 장면 캐시를 다시 만들고 현재 페이지를 즉시 다시 렌더링합니다. 렌더링 백엔드는 다음에 문서를 열 때 적용됩니다.',

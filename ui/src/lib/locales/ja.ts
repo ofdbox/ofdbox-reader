@@ -136,6 +136,7 @@ export const ja: Strings = {
   renderBackend: 'レンダリングバックエンド',
   backendGpu: 'GPU ハードウェアレンダリング',
   backendCpu: 'CPU ソフトウェアレンダリング',
+  renderBackendHint: 'レンダーバックエンドは次にドキュメントを開いたときに有効になります',
   interfaceTheme: 'インターフェーステーマ',
   renderSettingsNote:
     '圧縮レベルを変更するとシーンキャッシュを再構築し、現在のページをすぐ再描画します。レンダリングバックエンドは次回ドキュメントを開いたときに反映されます。',

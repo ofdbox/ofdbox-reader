@@ -133,6 +133,7 @@ export const zhTW: Strings = {
   renderBackend: '渲染後端',
   backendGpu: 'GPU 硬體渲染',
   backendCpu: 'CPU 軟體渲染',
+  renderBackendHint: '渲染後端於下次開啟文件時生效',
   interfaceTheme: '介面主題',
   renderSettingsNote:
     '壓縮層級會重建場景快取並立即重新渲染目前頁面；渲染後端於下一次開啟文件時生效。',

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from '../lib/Icon.svelte';
   import { isTauri } from '../lib/engine-select';
-  import { app, reader, setShellPreference, setTheme, settings, showToast } from '../lib/state.svelte';
+  import { app, reader, setRenderBackendPreference, setShellPreference, setTheme, settings, showToast } from '../lib/state.svelte';
   import type { CompressionLevel, RenderBackend } from '../lib/state.svelte';
   import { LANGUAGE_OPTIONS, i18n, setLocalePreference, strings } from '../lib/strings';
   import type { LocalePreference } from '../lib/strings';
@@ -43,7 +43,7 @@
         compression = current.compact;
         backend = current.backend;
         settings.compression = current.compact;
-        settings.backend = current.backend;
+        setRenderBackendPreference(current.backend);
       })
       .catch(() => {
         /* keep the stored values */
@@ -52,7 +52,6 @@
 
   function save(): void {
     settings.compression = compression;
-    settings.backend = backend;
     if (theme !== app.theme) setTheme(theme);
     onClose();
     if (!port.setRenderOptions) {
@@ -63,7 +62,7 @@
       .setRenderOptions({ compact: compression, backend })
       .then((applied) => {
         settings.compression = applied.compact;
-        settings.backend = applied.backend;
+        setRenderBackendPreference(applied.backend);
         if (applied.backend !== backend) {
           showToast(strings.renderCpuOnly);
         }

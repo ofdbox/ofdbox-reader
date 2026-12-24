@@ -144,7 +144,7 @@ src/
     BrowsePanel.svelte  thumbnails / outline / bookmarks tabs
     SearchPanel.svelte  query, hits, jump
     MorePanel.svelte    page progress + 8 actions
-    SettingsPanel.svelte language, theme, memory profile, about
+    SettingsPanel.svelte language, theme, memory profile, native render backend, about
   lib/
     geometry.ts         TS mirror of reader-view geometry + tile math
     port.ts             ReaderPort contract (wasm and native implement it)
