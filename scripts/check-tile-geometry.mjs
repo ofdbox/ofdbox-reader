@@ -26,7 +26,8 @@ const bundle = await build({
 const source = bundle.outputFiles[0].text;
 const geometry = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 
-const { TILE_PX, dpiBucket, pageDeviceSize, tileGrid, tileRect, tileSize } = geometry;
+const { TILE_PX, dpiBucket, pageDeviceSize, tileGrid, tileRect, tileSize, tileWindowForViewport } =
+  geometry;
 
 const PAGES = [
   [210, 297], // A4
@@ -99,7 +100,7 @@ for (const page of PAGES) {
 
 // --- document column (continuous mode) -----------------------------------------------------
 
-const { pageLayouts, PAGE_GAP_CSS, CONTENT_PAD_X, CONTENT_PAD_Y, dpiForZoom } = geometry;
+const { pageLayouts, PAGE_GAP_CSS, CONTENT_PAD_Y, dpiForZoom, contentPadX } = geometry;
 
 {
   const sizes = [
@@ -124,9 +125,10 @@ const { pageLayouts, PAGE_GAP_CSS, CONTENT_PAD_X, CONTENT_PAD_Y, dpiForZoom } = 
     Math.abs(column.totalHeight - (last.y + last.h + CONTENT_PAD_Y)) < 0.01,
     `total height ${column.totalHeight} vs ${last.y + last.h + CONTENT_PAD_Y}`
   );
+  const padX = contentPadX(390);
   for (const page of column.pages) {
     const expectedLeft =
-      CONTENT_PAD_X + Math.max(0, (column.totalWidth - CONTENT_PAD_X * 2 - page.w) / 2);
+      padX + Math.max(0, (column.totalWidth - padX * 2 - page.w) / 2);
     assertColumn(
       Math.abs(page.x - expectedLeft) < 0.01,
       `page ${page.page} centred at ${page.x}, want ${expectedLeft}`
@@ -179,6 +181,48 @@ const { pageLayouts, PAGE_GAP_CSS, CONTENT_PAD_X, CONTENT_PAD_Y, dpiForZoom } = 
   assertColumn(
     Math.abs((pairLeft + pairRight) / 2 - spread.totalWidth / 2) < 0.01,
     'the pair is centred in the column'
+  );
+}
+
+// --- viewport tile window (bounded zoom requests) -------------------------------------------
+
+{
+  const dpr = 3.5;
+  const viewport = { w: 347, h: 754 };
+  const margin = 64;
+  const column = pageLayouts([[210, 297]], 4.74, dpr, viewport.w);
+  const page = column.pages[0];
+  const scroll = { left: page.x, top: page.y + page.h * 0.42 };
+  const window = tileWindowForViewport(page, scroll, viewport, dpr, margin);
+  assertColumn(window !== null, 'high zoom has a tile window');
+  const cols = window.lastCol - window.firstCol + 1;
+  const rows = window.lastRow - window.firstRow + 1;
+  assertColumn(cols >= 3 && cols <= 5, `phone high-zoom columns bounded, got ${cols}`);
+  assertColumn(rows >= 6 && rows <= 8, `phone high-zoom rows bounded, got ${rows}`);
+  assertColumn(cols * rows <= 35, `phone high-zoom window stays bounded, got ${cols * rows}`);
+
+  // Every tile intersecting the expanded viewport must be in the returned window.
+  const left = scroll.left - margin;
+  const top = scroll.top - margin;
+  const right = scroll.left + viewport.w + margin;
+  const bottom = scroll.top + viewport.h + margin;
+  const { cols: totalCols, rows: totalRows } = tileGrid(page.device);
+  for (let row = 0; row < totalRows; row += 1) {
+    for (let col = 0; col < totalCols; col += 1) {
+      const rect = tileRect(page.device, dpr, col, row);
+      const x0 = page.x + rect.x;
+      const y0 = page.y + rect.y;
+      const intersects = x0 < right && x0 + rect.w > left && y0 < bottom && y0 + rect.h > top;
+      const included =
+        col >= window.firstCol && col <= window.lastCol && row >= window.firstRow && row <= window.lastRow;
+      if (intersects) {
+        assertColumn(included, `tile ${col},${row} intersects the viewport window but was omitted`);
+      }
+    }
+  }
+  assertColumn(
+    tileWindowForViewport(page, { left: -page.w * 2, top: -page.h * 2 }, viewport, dpr, margin) === null,
+    'off-screen page has no tile window'
   );
 }
 

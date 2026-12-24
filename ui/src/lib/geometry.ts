@@ -271,3 +271,44 @@ export function tileRect(
 }
 
 export type PageSize = [number, number];
+
+/** Inclusive tile-index range that intersects one page for the current viewport and margin. */
+export interface TileWindow {
+  firstCol: number;
+  lastCol: number;
+  firstRow: number;
+  lastRow: number;
+}
+
+/**
+ * Tiles intersecting one page's viewport window.
+ *
+ * `margin` is in CSS pixels and is applied on every side. A tile that only touches the
+ * window boundary is excluded, matching the half-open CSS boxes used by `tileRect`. The
+ * old caller added an extra tile on every side on top of its margin; this helper keeps the
+ * window bounded while still prefetching the tiles that are about to scroll into view.
+ */
+export function tileWindowForViewport(
+  page: PageLayout,
+  scroll: { left: number; top: number },
+  viewport: { w: number; h: number },
+  dpr: number,
+  margin = 0
+): TileWindow | null {
+  if (!(viewport.w > 0) || !(viewport.h > 0) || !(dpr > 0)) return null;
+  const left = scroll.left - margin;
+  const top = scroll.top - margin;
+  const right = scroll.left + viewport.w + margin;
+  const bottom = scroll.top + viewport.h + margin;
+  if (page.x + page.w < left || page.x > right || page.y + page.h < top || page.y > bottom) {
+    return null;
+  }
+  const { cols, rows } = tileGrid(page.device);
+  const edge = TILE_PX / dpr;
+  const firstCol = Math.max(0, Math.floor((left - page.x) / edge));
+  const lastCol = Math.min(cols - 1, Math.ceil((right - page.x) / edge) - 1);
+  const firstRow = Math.max(0, Math.floor((top - page.y) / edge));
+  const lastRow = Math.min(rows - 1, Math.ceil((bottom - page.y) / edge) - 1);
+  if (firstCol > lastCol || firstRow > lastRow) return null;
+  return { firstCol, lastCol, firstRow, lastRow };
+}
