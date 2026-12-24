@@ -21,6 +21,15 @@ All notable changes to OFDBox Reader are recorded here. The format follows
   when GPU initialization fails instead of leaving the GPU label selected. Unsupported scenes
   still fall back to CPU per page; the wasm/web build stays CPU-only.
 
+### Fixed
+
+- **Zoom tile scheduling**: zooming no longer mounts every intermediate tile window.
+  Requests wait for the anchor scroll and for stepped zooms to settle, the viewport
+  window uses one bounded tile margin instead of a second full-tile border, and image
+  layers release older layers once the active visible images load instead of waiting
+  for the eight-second watchdog. This substantially reduces tile requests and stale
+  work during high-zoom and rapid zoom gestures.
+
 ## [0.2.1] - 2026-12-23
 
 ### Changed

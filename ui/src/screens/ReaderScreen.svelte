@@ -37,6 +37,7 @@
     spreadLayouts,
     tileGrid,
     tileRect,
+    tileWindowForViewport,
     TILE_PX
   } from '../lib/geometry';
   import type { PageLayout } from '../lib/geometry';
@@ -103,8 +104,13 @@
     tileGeneration += 1;
   }
 
-  /** Tiles mounted beyond the viewport, in CSS px, so scrolling does not show holes. */
-  const TILE_MARGIN = 100;
+  /**
+   * Tiles mounted beyond the viewport, in CSS px, so scrolling does not show holes.
+   *
+   * Keep this smaller than one tile: on a phone the old 100 px margin plus a second
+   * full-tile border requested roughly four times the visible tile window on every zoom.
+   */
+  const TILE_MARGIN = 64;
 
   /** One page of the column plus the tiles currently mounted for it. */
   interface PageTiles {
@@ -266,6 +272,13 @@
   let docSeq = 0;
   const bitmaps = new Map<string, ImageBitmap>();
   const inflight = new Set<string>();
+  /** Tile keys whose active-layer image elements have fired `load`. */
+  const imgLoaded = new Set<string>();
+  /** Tile work is deferred while a zoom transaction anchors and settles. */
+  let zoomSyncDeferred = false;
+  let zoomSettleTimer: number | undefined;
+  let zoomActionSeq = 0;
+  const ZOOM_SETTLE_MS = 90;
   /** Settled promises of in-flight tile requests, so callers can await a prefetch. */
   const inflightPromises = new Map<string, Promise<void>>();
   /** Bumped by every jump so a slow prefetch cannot scroll to a stale page. */
@@ -283,16 +296,18 @@
     inflight.clear();
     inflightPromises.clear();
     // Layers belong to the document that was rendered when they were captured.
+    cancelZoomSync();
     firstPaint = false;
     // The cover lifts when the layer has had time to paint. That clock only started on a zoom,
     // so a freshly opened document kept the cover on screen for good - a blank page under the
     // toolbar whenever the tiles are images (the native shells).
     layerStartedAt = Date.now();
-    imgPainted = 0;
+    imgLoaded.clear();
     const fresh = ++layerSeq;
     layers = [{ id: fresh, zoom: reader.zoom }];
     layerPages = { [fresh]: [] };
     activeLayer = fresh;
+    scheduleImageLayerRelease(fresh);
     touchLayers();
     // Canvases are reused across documents when the tile key is identical (same page and DPI),
     // so wipe their pixels and forget them; the next sync re-registers and repaints them.
@@ -537,25 +552,42 @@
 
   /** Starts a layer for the zoom about to be applied, keeping the current one on screen. */
   let layerStartedAt = 0;
-  /** Tiles that have decoded as images; the cover waits for the first one. */
-  let imgPainted = 0;
+
+  /** Give image layers a grace release even when no tile finishes loading. */
+  function scheduleImageLayerRelease(id: number): void {
+    if (!imgTiles) return;
+    window.setTimeout(() => {
+      if (activeLayer === id) releaseLayers();
+    }, 1600);
+  }
 
   function startLayer(nextZoom: number): void {
     const id = ++layerSeq;
     layerStartedAt = Date.now();
+    imgLoaded.clear();
     if (!useLayers) {
       layers = [{ id, zoom: nextZoom }];
       layerPages = { [id]: [] };
       activeLayer = id;
+      scheduleImageLayerRelease(id);
       touchLayers();
       return;
     }
     layers.push({ id, zoom: nextZoom });
     layerPages[id] = [];
     activeLayer = id;
-    // The visible layer and the one being painted are enough.
-    if (layers.length > 2) layers = layers.filter((candidate) => candidate.id > id - 2);
+    // The visible layer and the one being painted are enough. During a rapid zoom burst the
+    // last layer may still be empty while tile requests are deferred; retain the newest layer
+    // that actually has tiles instead of pruning the visible picture away.
+    if (layers.length > 2) {
+      const previous = layers
+        .slice(0, -1)
+        .reverse()
+        .find((candidate) => (layerPages[candidate.id]?.length ?? 0) > 0);
+      layers = previous ? [previous, layers[layers.length - 1]] : layers.slice(-2);
+    }
     touchLayers();
+    scheduleImageLayerRelease(id);
     // A layer that never finishes must not pin the old picture forever.
     const watchdog = id;
     window.setTimeout(() => {
@@ -568,12 +600,8 @@
 
   /** Whether the tiles the reader can see are painted for the active layer. */
   function layerPainted(): boolean {
-    if (imgTiles) {
-      // Image tiles load themselves. Wait for the first one, with a grace period so a document
-      // whose tiles all fail still uncovers the stage (and its error handling).
-      if (layerStartedAt === 0) return false;
-      return imgPainted > 0 || Date.now() - layerStartedAt > 1500;
-    }
+    if (layerStartedAt === 0) return false;
+    if (imgTiles && Date.now() - layerStartedAt > 1500) return true;
     const pages = layerPages[activeLayer] ?? [];
     const el = stage;
     if (!el || pages.length === 0) return false;
@@ -584,14 +612,15 @@
         const y = page.y + slot.y;
         return y + slot.h > top && y < bottom;
       });
+      if (visible.length === 0) return true;
+      if (imgTiles) {
+        return visible.every((slot) => imgLoaded.has(keyId(slot.key)));
+      }
       // A cached bitmap is not enough: the canvas that shows it may not exist yet (the layer
       // renders one frame after the tiles arrive), and dropping the old layer then shows an
       // empty page for a frame.
-      return (
-        visible.length === 0 ||
-        visible.every(
-          (slot) => bitmaps.has(keyId(slot.key)) && canvasesFor(slot.key).length > 0
-        )
+      return visible.every(
+        (slot) => bitmaps.has(keyId(slot.key)) && canvasesFor(slot.key).length > 0
       );
     });
   }
@@ -642,33 +671,32 @@
   // ------------------------------------------------------------------- layout
 
   function syncTiles(): void {
+    if (zoomSyncDeferred) return;
     if (!doc) {
       mounted = [];
       layerPages[activeLayer] = [];
       return;
     }
     const el = stage;
+    const scrollX = el ? el.scrollLeft : 0;
     const scrollY = el ? el.scrollTop : 0;
-    const top = scrollY - TILE_MARGIN;
-    const bottom = scrollY + viewport.h + TILE_MARGIN;
 
     const pages: PageTiles[] = [];
     const wanted = new Set<string>();
-    const viewLeft = el ? el.scrollLeft : 0;
-    const viewRight = viewLeft + viewport.w;
-    // Tile edge in CSS px; tileRect() places tile n at n * TILE_PX / dpr.
-    const tileEdge = TILE_PX / dpr;
+    const orderedSlots: TileSlot[] = [];
     for (const page of layout.pages) {
-      if (page.y + page.h < top || page.y > bottom) continue;
-      if (page.x + page.w < viewLeft || page.x > viewRight) continue;
-      const { cols, rows } = tileGrid(page.device);
-      // Only the tiles the viewport covers. Iterating the whole grid asked for hundreds of
-      // off-screen tiles per page: at 800% a page is 50 columns wide, so the reader queued
-      // ~250 tiles where the screen needs a dozen, and they arrived one by one.
-      const firstRow = Math.max(0, Math.floor((top - page.y) / tileEdge) - 1);
-      const lastRow = Math.min(rows - 1, Math.ceil((bottom - page.y) / tileEdge) + 1);
-      const firstCol = Math.max(0, Math.floor((viewLeft - page.x) / tileEdge) - 1);
-      const lastCol = Math.min(cols - 1, Math.ceil((viewRight - page.x) / tileEdge) + 1);
+      // Only the tiles the viewport (plus a small scroll margin) covers. The helper bounds
+      // the window exactly once; the old extra full-tile border on every side asked for
+      // hundreds of off-screen tiles during a zoom.
+      const window = tileWindowForViewport(
+        page,
+        { left: scrollX, top: scrollY },
+        viewport,
+        dpr,
+        TILE_MARGIN
+      );
+      if (!window) continue;
+      const { firstRow, lastRow, firstCol, lastCol } = window;
       const centre = scrollY + viewport.h / 2;
       const slots: TileSlot[] = [];
       for (let row = firstRow; row <= lastRow; row += 1) {
@@ -686,14 +714,9 @@
       }
       if (slots.length === 0) continue;
       pages.push({ page: page.page, x: page.x, y: page.y, w: page.w, h: page.h, slots });
-      for (const slot of slots) wanted.add(keyId(slot.key));
-      if (!imgTiles) {
-        // Request order is what the concurrency queue and the shell see, so ask for the
-        // visible tiles nearest the centre first; the margin rows can wait.
-        const ordered = [...slots].sort(
-          (a, b) => (a.priority ?? 0) - (b.priority ?? 0) || (a.distance ?? 0) - (b.distance ?? 0)
-        );
-        for (const slot of ordered) requestTile(slot.key);
+      for (const slot of slots) {
+        wanted.add(keyId(slot.key));
+        orderedSlots.push(slot);
       }
     }
     mounted = pages;
@@ -704,6 +727,15 @@
       layerPages[activeLayer] = pages;
     }
     touchLayers();
+    if (!imgTiles) {
+      // Request order is what the concurrency queue and the shell see, so ask for the
+      // visible tiles nearest the centre first; margin tiles can wait. wantedKeys is already
+      // current, so a request queued behind a newer zoom can be dropped before it starts.
+      orderedSlots.sort(
+        (a, b) => (a.priority ?? 0) - (b.priority ?? 0) || (a.distance ?? 0) - (b.distance ?? 0)
+      );
+      for (const slot of orderedSlots) requestTile(slot.key);
+    }
   }
 
   let frame = 0;
@@ -833,7 +865,10 @@
     toggleChrome();
   }
 
-  onDestroy(clearPageToast);
+  onDestroy(() => {
+    clearPageToast();
+    if (zoomSettleTimer !== undefined) window.clearTimeout(zoomSettleTimer);
+  });
 
   function handleScroll(): void {
     if (reader.continuous) {
@@ -905,30 +940,74 @@
   }
 
   /** Put the anchored page point back under the same viewport position after a zoom. */
-  function applyAnchor(anchor: ZoomAnchor): void {
+  function applyAnchor(anchor: ZoomAnchor, onApplied?: () => void): void {
     requestAnimationFrame(() => {
       const el = stage;
-      if (!el) return;
-      const page = layout.pages.find((entry) => entry.page === anchor.page);
-      if (!page) return;
-      el.scrollLeft = Math.max(0, page.x + anchor.fx * page.w - anchor.viewX);
-      el.scrollTop = Math.max(0, page.y + anchor.fy * page.h - anchor.viewY);
-      scheduleSync();
+      const page = el ? layout.pages.find((entry) => entry.page === anchor.page) : undefined;
+      if (el && page) {
+        el.scrollLeft = Math.max(0, page.x + anchor.fx * page.w - anchor.viewX);
+        el.scrollTop = Math.max(0, page.y + anchor.fy * page.h - anchor.viewY);
+      }
+      onApplied?.();
     });
+  }
+
+  /** Cancel a pending settle timer when the document or tile mode changes. */
+  function cancelZoomSync(): void {
+    if (zoomSettleTimer !== undefined) {
+      window.clearTimeout(zoomSettleTimer);
+      zoomSettleTimer = undefined;
+    }
+    zoomActionSeq += 1;
+    zoomSyncDeferred = false;
+  }
+
+  function finishZoomSync(): void {
+    if (!zoomSyncDeferred) return;
+    zoomSyncDeferred = false;
+    scheduleSync();
+  }
+
+  /**
+   * Commit a zoom after its anchor has moved. Tile requests are suppressed until the anchor
+   * scroll is applied, and rapid stepped zooms settle before mounting a grid for the final DPI.
+   */
+  function startZoom(targetZoom: number, anchor: ZoomAnchor | null, settle: boolean): void {
+    const target = clampZoom(targetZoom);
+    if (target === reader.zoom) return;
+    if (zoomSettleTimer !== undefined) {
+      window.clearTimeout(zoomSettleTimer);
+      zoomSettleTimer = undefined;
+    }
+    const token = ++zoomActionSeq;
+    zoomSyncDeferred = true;
+    startLayer(target);
+    reader.zoom = target;
+    if (anchor) {
+      applyAnchor(anchor, () => {
+        if (token !== zoomActionSeq) return;
+        if (!settle) finishZoomSync();
+      });
+    } else if (!settle) {
+      finishZoomSync();
+    }
+    if (settle) {
+      zoomSettleTimer = window.setTimeout(() => {
+        zoomSettleTimer = undefined;
+        if (token !== zoomActionSeq) return;
+        finishZoomSync();
+      }, ZOOM_SETTLE_MS);
+    }
   }
 
   /** Change zoom while keeping the page point under the viewport centre in place. */
   function zoomTo(nextZoom: number): void {
-    const anchor = captureAnchor(viewport.w / 2, viewport.h / 2);
-    const target = clampZoom(nextZoom);
-    startLayer(target);
-    reader.zoom = target;
-    if (anchor) applyAnchor(anchor);
+    startZoom(nextZoom, captureAnchor(viewport.w / 2, viewport.h / 2), false);
   }
 
   function zoomBy(factor: number): void {
     reader.fit = 'custom';
-    zoomTo(reader.zoom * factor);
+    startZoom(reader.zoom * factor, captureAnchor(viewport.w / 2, viewport.h / 2), true);
   }
 
   // Pinch scales linearly and only commits on release.
@@ -1034,12 +1113,9 @@
       previewScale = 1;
       if (Math.abs(ratio - 1) > 0.02) {
         reader.fit = 'custom';
-        const target = clampZoom(pinchStartZoom * ratio);
         // The tiles on screen are full resolution, so keeping them is what avoids a blur when
         // the gesture ends; the new zoom renders into a fresh layer behind them.
-        startLayer(target);
-        reader.zoom = target;
-        if (pinchAnchor) applyAnchor(pinchAnchor);
+        startZoom(pinchStartZoom * ratio, pinchAnchor, false);
       }
       pinchAnchor = null;
       return;
@@ -1391,8 +1467,9 @@
                     draggable="false"
                     style="left:{slot.x}px;top:{slot.y}px;width:{slot.w}px;height:{slot.h}px"
                     onload={() => {
-                      imgPainted += 1;
-                      if (!firstPaint) releaseLayers();
+                      if (layer.id !== activeLayer) return;
+                      imgLoaded.add(keyId(slot.key));
+                      releaseLayers();
                     }}
                     onerror={() => void retryImgTile(slot.key)}
                   />
