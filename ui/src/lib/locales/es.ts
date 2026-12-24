@@ -141,6 +141,7 @@ export const es: Strings = {
   renderBackend: 'Backend de renderizado',
   backendGpu: 'Renderizado GPU por hardware',
   backendCpu: 'Renderizado CPU por software',
+  renderBackendHint: 'El backend de renderizado se aplica la próxima vez que se abra un documento',
   interfaceTheme: 'Tema de la interfaz',
   renderSettingsNote:
     'El nivel de compresión reconstruye la caché de escenas y vuelve a renderizar la página actual de inmediato; el backend de renderizado se aplica la próxima vez que se abra un documento.',

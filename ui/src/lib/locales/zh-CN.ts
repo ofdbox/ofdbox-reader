@@ -131,6 +131,7 @@ export const zhCN = {
   renderBackend: '渲染后端',
   backendGpu: 'GPU 硬件渲染',
   backendCpu: 'CPU 软件渲染',
+  renderBackendHint: '渲染后端在下一次打开文档时生效',
   interfaceTheme: '界面主题',
   renderSettingsNote:
     '压缩级别会重建场景缓存并立即重新渲染当前页面；渲染后端在下一次打开文档时生效。',

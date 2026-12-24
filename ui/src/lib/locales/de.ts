@@ -154,6 +154,7 @@ export const de: Strings = {
   renderBackend: 'Render-Backend',
   backendGpu: 'GPU-Hardware-Rendering',
   backendCpu: 'CPU-Software-Rendering',
+  renderBackendHint: 'Das Render-Backend wird beim nächsten Öffnen eines Dokuments wirksam',
   interfaceTheme: 'Oberflächendesign',
   renderSettingsNote:
     'Die Komprimierungsstufe baut den Szenen-Cache neu auf und zeichnet die aktuelle Seite sofort neu; das Render-Backend wirkt beim nächsten Öffnen eines Dokuments.',

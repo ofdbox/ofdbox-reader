@@ -43,7 +43,7 @@ annotations, OCR, cloud sync, multi-tab, printing.
 | D3 | Engine in the browser | `ofdbox-reader-wasm` (wasm-bindgen, cdylib) | the engine already builds for wasm32; only the port is new |
 | D4 | Engine in Tauri | native worker thread (`ofdbox-reader-engine`) | real threads, no 4 GB wasm cap, full memory budget, native font/file access; ~3-5x faster tiles than wasm |
 | D5 | Tile transport | web: raw RGBA (zero-copy transfer); Tauri: PNG over a custom protocol | PNG encode+decode is cheap for 512 px tiles and keeps the JS bridge out of the hot path; raw bytes would be ~1 MB per tile over IPC |
-| D6 | Raster backend | CPU (`vello_cpu`) only | measured: for a WebView frontend GPU offscreen + readback is not faster than CPU (`ui-platform-options.md`, Option A); one code path, no wgpu/GLES/NDK variants |
+| D6 | Raster backend | Web/wasm: CPU (`vello_cpu`) only; native Tauri (Android/PC): CPU default, GPU (wgpu) selectable | WebView offscreen GPU + readback is not faster than CPU for wasm pages (`ui-platform-options.md`, Option A); native clients keep the per-scene CPU fallback for unsupported scenes and let the user opt into wgpu. |
 | D7 | Layout ownership | Rust owns page geometry and DPI; TS owns scroll/zoom only | avoids per-frame IPC and keeps the layout math in one place |
 | D8 | Page rendering in the DOM | DOM scroll container + one canvas per visible tile | browser compositor does inertial scrolling off the main thread; no canvas ever nears an engine size limit, at any zoom |
 | D9 | CJK fonts | lazy assets, not bundled into wasm | 8.35 MB of TTF; only needed for DOCX/PPTX/Markdown and OFD pages without embedded fonts |
@@ -233,7 +233,7 @@ The web PC build replaces `desktop/` only when it passes a parity checklist:
 | 5 | Thumbnails sidebar, outline sidebar | required | |
 | 6 | Search with highlights and result list | required | |
 | 7 | Password prompt, missing-font prompt | required | |
-| 8 | Settings (compaction, memory profile, theme, backend info) | required | |
+| 8 | Settings (compaction, memory profile, theme, native render backend, backend info) | required | |
 | 9 | Status bar (file, page, zoom, mode, page size, DPI, compaction, parse time) | required | renderer/badge shows `native` or `wasm`, not GPU/CPU |
 | 10 | Keyboard shortcuts (`←/→/PgUp/PgDn/Space/Home/End/+/-/0/f/p/c/o/Ctrl+C/Esc`) | required | |
 | 11 | Attachments sidebar (list + save/download) | required | |
@@ -242,10 +242,11 @@ The web PC build replaces `desktop/` only when it passes a parity checklist:
 
 What the web PC build gives up: the iced app renders tiles with folio's wgpu backend into textures
 shared with iced's own device (no readback, no encode). A WebView can only receive pixels, so the
-web build uses the same CPU-tile + PNG path as mobile. Consequences: the desktop GPU/CPU toggle
-disappears (the status bar reports `native`/`wasm`), and a very large page at high zoom costs more
-GPU-side work than in iced. If that ever becomes the dominant PC complaint, a WebGPU path
-(`wgpu` inside the WebView) is a separate project, explicitly not planned here.
+browser/wasm build stays on the CPU-tile + PNG path. Native Tauri clients (Android and PC) bundle
+the native engine instead: they can opt into the wgpu backend in settings, but it still pays
+offscreen GPU + readback (no zero-copy) and falls back to CPU for unsupported scenes. If WebGPU in
+the WebView ever becomes the dominant PC complaint, that is a separate project, explicitly not
+planned here.
 
 What the web PC build buys (the reasons this plan exists; to be confirmed on the first PC build):
 one UI for mobile and PC, hot reload during development instead of Rust compile cycles, CSS for

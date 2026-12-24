@@ -156,6 +156,7 @@ export const fr: Strings = {
   renderBackend: 'Backend de rendu',
   backendGpu: 'Rendu GPU matériel',
   backendCpu: 'Rendu CPU logiciel',
+  renderBackendHint: 'Le backend de rendu prend effet à la prochaine ouverture d’un document',
   interfaceTheme: 'Thème de l’interface',
   renderSettingsNote:
     'Le niveau de compression reconstruit le cache des scènes et redessine immédiatement la page actuelle ; le backend de rendu prend effet à la prochaine ouverture d’un document.',

@@ -268,7 +268,15 @@ impl Engine {
         let compact = state.compact;
         // The source is about to be replaced; its generation is the last one on screen.
         let previous_generation = state.source.core().generation();
-        state.source = build_source(self.budget_bytes, backend);
+        let source = build_source(self.budget_bytes, backend);
+        if source.backend() != backend {
+            eprintln!(
+                "[engine] requested {backend:?} backend unavailable; using {:?}",
+                source.backend()
+            );
+            state.backend = source.backend();
+        }
+        state.source = source;
         state.source.set_compact_level(compact);
         let count = state
             .source
