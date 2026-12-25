@@ -4823,9 +4823,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6d01f17d7ec49d93fdb28a91795ce282b973d02d248d1b5ef52951d8273edb4"
+checksum = "2b50c96e7137a4c276834f9708171a8dd6dc1e22fcf0963bfc9e05b921b28e2f"
 dependencies = [
  "ofdbox-folio-docx",
  "ofdbox-folio-ir",
@@ -4842,9 +4842,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-docx"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "292a783ee8d747ff0438f414c206ee44a69bcfebe0cac8da62f0ba6080b4f7bf"
+checksum = "d5f3ed0123accd73ca130114459e45bb9686b2934b95851d78548e5d11efce8a"
 dependencies = [
  "ofdbox-folio-ir",
  "png",
@@ -4855,18 +4855,18 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-ir"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3315dfb128b0115b2e14b5620932d862ddd773d5375d65756f26045c73b96acd"
+checksum = "88a156bd1527c612b4255d26647ae7cc31420ca8f19a31c20b3790d672320ba1"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "ofdbox-folio-layout"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82cb75292a35aa011f0922ee0bc6f0ae1cb3fc6af76f6e4212e30301fbe03059"
+checksum = "c8a25bf034e61165e331b57ba25cf1a502aa8ee1977e8b1cc1b48aa6496bda39"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4875,9 +4875,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-markdown"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4691c2cc1b3be52fb9b5a031713337cd48f470b6622492c01f66b42c9a1b6793"
+checksum = "e2ca6088fcef81823f200f38d59ee74020c5934988c8849b36f769ddba0fc148"
 dependencies = [
  "ofdbox-folio-ir",
  "thiserror 2.0.21",
@@ -4885,18 +4885,18 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-metafile"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bd8e0ca3cb5eb325441169188a150a1d05fd355b364445d9484439c262b538a"
+checksum = "0e9f4976506315e8ba13c1669dd5f4d53e0864eb34dc3127faa92bd514cb2daf"
 dependencies = [
  "ofdbox-folio-ir",
 ]
 
 [[package]]
 name = "ofdbox-folio-ofd"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6344cdc1f01497dd58898883ae167c59c3445eb83f4265939518be730837d98f"
+checksum = "909f3084b833d86cdf6ebb1ac4151a394f5e84acd2a9034d8d4b30f955db921a"
 dependencies = [
  "bmp",
  "jpeg-decoder",
@@ -4912,9 +4912,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-pdf"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eb14c408f5fa808b8b87022f0505ee2249892ee8ab6f0f2c58e584b8d49ad12"
+checksum = "745cbb249f557e4e221a151d834f83afad7b035bc385a8e47680a25c8af074f0"
 dependencies = [
  "bmp",
  "flate2",
@@ -4932,14 +4932,15 @@ dependencies = [
  "sha1",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+ "tiff 0.9.1",
  "ttf-parser",
 ]
 
 [[package]]
 name = "ofdbox-folio-pptx"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acd66c9080ff66df3d8b36b193baf674c382b8afae6199d7b299e3c450dd92e1"
+checksum = "fb1c4b0eccfccb3ad718f73f6f98129f9dadcc327b455e0f0ced8e7edb2c3897"
 dependencies = [
  "ofdbox-folio-ir",
  "ofdbox-folio-metafile",
@@ -4950,9 +4951,9 @@ dependencies = [
 
 [[package]]
 name = "ofdbox-folio-render"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2f8ca9e87a51e8177a03be39a79adea171e4ebedd85e77f1a7bf98c0ed3706f"
+checksum = "88a18089933c8bac34e3f8a5c6a3393a582636ef0384cd49cb89003f2dd63478"
 dependencies = [
  "bmp",
  "gif",
