@@ -13,7 +13,7 @@ homepage = "https://github.com/ofdbox/ofdbox-reader"
 
 [workspace.dependencies]
 base64 = "0.23"
-ofdbox-folio = { version = "0.4.1", default-features = false, features = ["ofd", "pdf", "docx", "pptx", "markdown", "layout", "cpu", "hayro-syntax"] }
+ofdbox-folio = { version = "0.5.0", default-features = false, features = ["ofd", "pdf", "docx", "pptx", "markdown", "layout", "cpu", "hayro-syntax"] }
 ofdbox-reader-core = { path = "crates/ofdbox-reader-core" }
 ofdbox-reader-view = { path = "crates/ofdbox-reader-view" }
 png = "0.18"

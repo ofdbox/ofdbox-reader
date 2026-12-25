@@ -21,6 +21,16 @@ All notable changes to OFDBox Reader are recorded here. The format follows
   when GPU initialization fails instead of leaving the GPU label selected. Unsupported scenes
   still fall back to CPU per page; the wasm/web build stays CPU-only.
 
+### Changed
+
+- **GPU tile rendering**: native GPU tiles now use reusable `ofdbox-folio` capture targets
+  and readback buffers pooled by target size and DPI, encoding each tile render and its
+  readback in one GPU submission. The capture pool is bounded at 8 MiB and is cleared when
+  the rasterizer resets for a new document; unsupported paints still use the CPU fallback.
+- **Dependencies**: `ofdbox-folio` updated to the published 0.5.0 release. This brings the
+  reusable GPU capture/readback API, full-scene GPU compositing fixes for strokes, curves,
+  tiling, clip antialiasing, shadows and cache keys, and bounded GPU resource pools.
+
 ### Fixed
 
 - **Zoom tile scheduling**: zooming no longer mounts every intermediate tile window.

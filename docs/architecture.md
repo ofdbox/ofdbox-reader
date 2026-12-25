@@ -45,7 +45,7 @@ Default members (what a root `cargo build`/`cargo test` touches): `ofdbox-reader
 ```
 
 Cross-repo: `ofdbox-reader` consumes the published `ofdbox-folio` crates from crates.io
-(`0.4.1`, including PPTX support); `ofdbox-folio-ofd` consumes the
+(`0.5.0`, including PPTX support and reusable GPU tile capture); `ofdbox-folio-ofd` consumes the
 published `ofdbox-core`/`ofdbox-crypto`/`ofdbox-algo` crates from crates.io (a local `[patch]`
 is commented out in the reader workspace manifest, because mixing a local `ofdbox-core` with the
 registry `ofdbox-algo`/`ofdbox-crypto` breaks trait identity with E0053).

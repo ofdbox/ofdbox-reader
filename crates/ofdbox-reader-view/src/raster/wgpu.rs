@@ -1,7 +1,8 @@
 //! wgpu raster backend: reuses the compute pipeline of `ofdbox-folio-render`.
 //!
-//! Supports solid paths, strokes, linear gradients, clips and text outlines; images and
-//! blend modes are not supported yet, so such pages fall back to the CPU backend.
+//! Tiles render through reusable folio GPU captures pooled by target size and DPI:
+//! one submission covers scene encoding and readback, and the previous target and
+//! staging buffer are reused for later tiles at the same size and DPI.
 //! Native desktop integration reuses the UI framework device through
 //! [`WgpuRasterizer::with_device_queue`] to avoid a second GPU context in the process.
 //!
@@ -19,7 +20,7 @@ use std::sync::Arc;
 
 use ofdbox_folio::ir::{Element, Group, Page, Paint, Scene};
 use ofdbox_folio::render::{
-    CacheBudget, WgpuBackend, WgpuCapabilities, WgpuContext, WgpuContextOptions, WgpuTarget,
+    CacheBudget, WgpuBackend, WgpuCapabilities, WgpuCapture, WgpuContext, WgpuContextOptions,
 };
 
 use crate::raster::{BackendKind, CpuRasterizer, RasterError, Rasterizer, TileImage, TileView};
@@ -47,10 +48,81 @@ fn context_options() -> WgpuContextOptions {
     options
 }
 
+/// Target plus readback memory kept by pooled captures for the running viewport.
+///
+/// At 512x512 one capture holds about 2 MiB, and a viewport has at most four
+/// distinct target dimensions (interior plus right/bottom/corner edge tiles).
+const CAPTURE_POOL_BYTES: usize = 8 * 1024 * 1024;
+
+type CaptureKey = (u32, u32, u64);
+
+/// LRU pool of reusable GPU captures, bounded by approximate target+staging bytes.
+struct CapturePool {
+    entries: Vec<(CaptureKey, usize, WgpuCapture)>,
+    bytes: usize,
+}
+
+impl CapturePool {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    fn take(
+        &mut self,
+        backend: &WgpuBackend,
+        width: u32,
+        height: u32,
+        dpi: f64,
+    ) -> Result<WgpuCapture, RasterError> {
+        let key = (width, height, dpi.to_bits());
+        if let Some(index) = self.entries.iter().position(|(entry, _, _)| *entry == key) {
+            let (_, bytes, capture) = self.entries.remove(index);
+            self.bytes -= bytes;
+            return Ok(capture);
+        }
+        Ok(backend.create_capture(width, height, dpi)?)
+    }
+
+    fn put(&mut self, width: u32, height: u32, dpi: f64, capture: WgpuCapture) {
+        let bytes = capture_bytes(width, height);
+        if bytes > CAPTURE_POOL_BYTES {
+            return;
+        }
+        while self.bytes + bytes > CAPTURE_POOL_BYTES {
+            let Some((_, old_bytes, _)) = self.entries.first() else {
+                break;
+            };
+            let old_bytes = *old_bytes;
+            self.entries.remove(0);
+            self.bytes -= old_bytes;
+        }
+        self.entries
+            .push(((width, height, dpi.to_bits()), bytes, capture));
+        self.bytes += bytes;
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
+/// Bytes held by one capture's RGBA8 target and row-padded staging buffer.
+fn capture_bytes(width: u32, height: u32) -> usize {
+    let row = width as usize * 4;
+    let padded = row.div_ceil(256) * 256;
+    width as usize * height as usize * 4 + padded * height as usize
+}
+
 /// wgpu rasterizer.
 pub struct WgpuRasterizer {
     context: Arc<WgpuContext>,
     backend: WgpuBackend,
+    /// Reusable captures keyed by target size and DPI.
+    captures: CapturePool,
     /// Falls back automatically for unsupported elements (images/blend modes).
     cpu_fallback: CpuRasterizer,
     /// Budget the backends were built with, reused when the caches are dropped.
@@ -95,6 +167,7 @@ impl WgpuRasterizer {
         Ok(Self {
             context,
             backend,
+            captures: CapturePool::new(),
             cpu_fallback: CpuRasterizer::with_shared_budget(budget.clone()),
             budget,
         })
@@ -105,6 +178,7 @@ impl WgpuRasterizer {
         Ok(Self {
             context,
             backend,
+            captures: CapturePool::new(),
             cpu_fallback: CpuRasterizer::new(),
             budget: CacheBudget::new(1 << 30),
         })
@@ -112,10 +186,43 @@ impl WgpuRasterizer {
 
     /// Drop the decoded-image and glyph caches while keeping the shared device.
     pub fn reset(&mut self) -> Result<(), RasterError> {
+        // Captures belong to the old backend's layer pool; release them before replacing it.
+        self.captures.clear();
         self.backend =
             WgpuBackend::from_shared_with_budget(Arc::clone(&self.context), self.budget.clone())?;
         self.cpu_fallback = CpuRasterizer::with_shared_budget(self.budget.clone());
         Ok(())
+    }
+
+    fn render_supported(
+        &mut self,
+        scene: &Scene,
+        view: &TileView,
+    ) -> Result<TileImage, RasterError> {
+        let (width, height) = view.size_px;
+        let mut capture = self.captures.take(&self.backend, width, height, view.dpi)?;
+        let result = match self
+            .backend
+            .start_capture_region(&mut capture, scene, view.origin_px)
+        {
+            Ok(()) => match capture.try_wait() {
+                Ok(Some(data)) => Ok(data),
+                Ok(None) => capture.wait(),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(data) => {
+                self.captures.put(width, height, view.dpi, capture);
+                Ok(TileImage {
+                    width,
+                    height,
+                    data,
+                })
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Underlying wgpu context (for a native presenter to share the device).
@@ -136,16 +243,7 @@ impl Rasterizer for WgpuRasterizer {
             // fall back to CPU for the whole page so nothing is dropped.
             return self.cpu_fallback.rasterize(page, view);
         }
-        let target =
-            WgpuTarget::from_pixels(&self.context, view.size_px.0, view.size_px.1, view.dpi)?;
-        self.backend
-            .render_region(&page.content, &target, view.origin_px)?;
-        let data = target.read_rgba(&self.context)?;
-        Ok(TileImage {
-            width: view.size_px.0,
-            height: view.size_px.1,
-            data,
-        })
+        self.render_supported(&page.content, view)
     }
 
     fn rasterize_scene(
@@ -156,15 +254,7 @@ impl Rasterizer for WgpuRasterizer {
         if !scene_supported_with(scene, &self.backend.capabilities()) {
             return self.cpu_fallback.rasterize_scene(scene, view);
         }
-        let target =
-            WgpuTarget::from_pixels(&self.context, view.size_px.0, view.size_px.1, view.dpi)?;
-        self.backend.render_region(scene, &target, view.origin_px)?;
-        let data = target.read_rgba(&self.context)?;
-        Ok(TileImage {
-            width: view.size_px.0,
-            height: view.size_px.1,
-            data,
-        })
+        self.render_supported(scene, view)
     }
 
     fn backend(&self) -> BackendKind {
@@ -286,6 +376,35 @@ mod tests {
     #[test]
     fn plain_path_scene_is_supported() {
         assert!(scene_supported(&rect_scene()));
+    }
+
+    #[test]
+    fn capture_pool_reuses_tiles_across_calls() {
+        let Ok(mut rasterizer) = WgpuRasterizer::new() else {
+            return;
+        };
+        let scene = rect_scene();
+        let view = TileView {
+            key: crate::tiles::TileKey::new(0, 96, 0, 0),
+            size_px: (32, 32),
+            origin_px: (0.0, 0.0),
+            dpi: 96.0,
+        };
+        let first = rasterizer
+            .rasterize_scene(&scene, &view)
+            .expect("first capture");
+        assert_eq!(first.pixel(16, 16), Some([255, 0, 0, 255]));
+        assert_eq!(rasterizer.captures.entries.len(), 1);
+
+        let second = rasterizer
+            .rasterize_scene(&scene, &view)
+            .expect("reused capture");
+        assert_eq!(first, second);
+        assert_eq!(
+            rasterizer.captures.entries.len(),
+            1,
+            "the second render must reuse the pooled capture"
+        );
     }
 
     #[test]
