@@ -4,6 +4,10 @@
 //! (`DisplayState`, plain `Send` data) and gets layout/tile placements from its frame plan.
 //! Tiles are rendered by folio's wgpu backend into textures shared with iced (`page_view`).
 
+// Avoid an extra console window on Windows release builds. Debug builds keep the console
+// for diagnostics.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 #[cfg(feature = "alloc-trace")]
 mod alloc_trace;
 mod config;
