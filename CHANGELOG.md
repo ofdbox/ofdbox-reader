@@ -4,6 +4,17 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-27
+
+### Fixed
+
+- **Windows iced build**: release builds now use the Windows GUI subsystem, so launching the iced
+  desktop executable no longer opens a console/Windows Terminal window. Debug builds keep the
+  console for diagnostics.
+- **Linux release compatibility**: Ubuntu CI and release builds are pinned to `ubuntu-24.04`
+  (glibc 2.39) instead of `ubuntu-latest`, so the Linux iced and Tauri artifacts run on Ubuntu
+  24.04 and WSL Ubuntu 24.04 rather than requiring a newer glibc.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
@@ -208,6 +219,7 @@ the web build, and the batch CLI over the shared Rust display core.
   complex colour spaces).
 - The first release of the `ofdbox-folio` dependency used here is 0.1.1.
 
+[0.3.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.3.1
 [0.3.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.3.0
 [0.2.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.2.0

@@ -23,10 +23,11 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# Keep the Ubuntu runner pinned to 24.04: Linux release artifacts target its glibc 2.39 baseline.
 jobs:
   verify:
     name: Verify release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -110,7 +111,7 @@ jobs:
   build-web:
     name: Build web
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.verify.outputs.version }}
@@ -190,7 +191,7 @@ jobs:
   build-desktop-linux-iced:
     name: Build desktop (Linux, iced)
     needs: [verify]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.verify.outputs.version }}
@@ -273,7 +274,7 @@ jobs:
   build-desktop-linux-tauri:
     name: Build desktop (Linux, Tauri)
     needs: [verify, build-web]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.verify.outputs.version }}
@@ -426,7 +427,7 @@ jobs:
       - build-desktop-windows-tauri
       - build-desktop-linux-tauri
       - build-android
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: release
     permissions:

@@ -127,6 +127,9 @@ builds:
 
 The release job also publishes the GitHub release with `CHANGELOG.md` as notes.
 
+Linux release artifacts are built on Ubuntu 24.04 (glibc 2.39 baseline) so they run on Ubuntu
+24.04 and WSL Ubuntu 24.04 without a newer glibc.
+
 ## Documentation
 
 - [Architecture](docs/architecture.md)
