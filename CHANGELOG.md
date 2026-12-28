@@ -4,7 +4,7 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-28
 
 ### Added
 
@@ -19,6 +19,13 @@ All notable changes to OFDBox Reader are recorded here. The format follows
   iced desktop app has its own presentation view with the same navigation, HUD timeout, cursor
   hiding and fullscreen handling. Exiting returns to the last presented page and restores the
   previous reader view; adjacent pages are prefetched for faster stepping.
+
+### Changed
+
+- **Dependencies**: `ofdbox-folio` updated from 0.5.0 to 0.6.0. The reader picks up the 0.6.0
+  PDF signature-validation fix, PDF form/color/image writer improvements, DOCX/PPTX round-trip
+  and mutation-test coverage, and the new `PageLoader` convenience APIs; the workspace feature
+  selection is unchanged.
 
 ## [0.3.1] - 2026-12-27
 
@@ -235,6 +242,7 @@ the web build, and the batch CLI over the shared Rust display core.
   complex colour spaces).
 - The first release of the `ofdbox-folio` dependency used here is 0.1.1.
 
+[0.4.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.4.0
 [0.3.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.3.1
 [0.3.0]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.3.0
 [0.2.1]: https://github.com/ofdbox/ofdbox-reader/releases/tag/v0.2.1
