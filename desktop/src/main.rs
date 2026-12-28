@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{Receiver, Sender, UnboundedReceiver};
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -224,6 +225,14 @@ impl SettingsDraft {
     }
 }
 
+/// Reader state hidden while the iced window is in presentation mode.
+struct PresentationSnapshot {
+    mode: DisplayMode,
+    zoom: f64,
+    continuous: bool,
+    current_page: usize,
+}
+
 struct App {
     worker: worker::WorkerHandle,
     window_id: Option<window::Id>,
@@ -282,6 +291,11 @@ struct App {
     pan_last: Option<(f32, f32)>,
     /// Last known cursor position in window logical px.
     cursor: Option<(f32, f32)>,
+    /// Full-window, single-page slideshow mode.
+    presenting: bool,
+    presentation_hud: bool,
+    presentation_hud_deadline: Option<Instant>,
+    presentation_snapshot: Option<PresentationSnapshot>,
     /// Scrollbar drag: pointer offset inside the thumb, CSS px.
     scrollbar_grab: Option<f32>,
     recent: Vec<PathBuf>,
@@ -399,6 +413,12 @@ enum Message {
     /// The window size has been stable for the debounce delay; rebuild the frame plan.
     ResizeTick(u64),
     WindowFound(Option<window::Id>),
+    StartPresentation {
+        from_start: bool,
+    },
+    ExitPresentation,
+    PresentationShowHud,
+    PresentationFrame,
     WindowDrag,
     WindowMinimize,
     WindowMaximize,
@@ -501,6 +521,10 @@ impl App {
             tool: Tool::Hand,
             pan_last: None,
             cursor: None,
+            presenting: false,
+            presentation_hud: false,
+            presentation_hud_deadline: None,
+            presentation_snapshot: None,
             scrollbar_grab: None,
             recent: load_recent(),
             previews: HashMap::new(),
@@ -597,6 +621,9 @@ impl App {
     }
 
     fn viewport_css(&self) -> (f64, f64) {
+        if self.presenting {
+            return (f64::from(self.window_size.0), f64::from(self.window_size.1));
+        }
         let sidebar = if self.sidebar.is_some() {
             SIDEBAR_WIDTH
         } else {
@@ -879,6 +906,24 @@ impl App {
             if !self.pages.contains_key(&page) && requested.insert(page) {
                 self.worker.send_page(WorkerCommand::LoadPage {
                     page: page as usize,
+                    generation: self.view_generation,
+                });
+            }
+        }
+        // A presentation advances one page at a time; load both neighbours so stepping is quick.
+        if self.presenting {
+            let count = self.display.page_count();
+            let current = self.display.current_page();
+            for target in [current.saturating_sub(1), current + 1] {
+                if target == current || target >= count {
+                    continue;
+                }
+                let page = target as u32;
+                if self.pages.contains_key(&page) || requested.contains(&page) {
+                    continue;
+                }
+                self.worker.send_page(WorkerCommand::LoadPage {
+                    page: target,
                     generation: self.view_generation,
                 });
             }
@@ -1184,6 +1229,94 @@ impl App {
         }
     }
 
+    /// Set a window mode now, or once the window id is available.
+    fn window_mode_task(&self, mode: window::Mode) -> Task<Message> {
+        match self.window_id {
+            Some(id) => window::set_mode(id, mode),
+            None => window::latest().then(move |id| match id {
+                Some(id) => window::set_mode(id, mode),
+                None => Task::none(),
+            }),
+        }
+    }
+
+    fn show_presentation_hud(&mut self) {
+        self.presentation_hud = true;
+        self.presentation_hud_deadline = Some(Instant::now() + Duration::from_millis(2600));
+    }
+
+    fn start_presentation(&mut self, from_start: bool) -> Task<Message> {
+        if self.presenting || self.display.page_count() == 0 {
+            return Task::none();
+        }
+        self.presentation_snapshot = Some(PresentationSnapshot {
+            mode: self.display.mode(),
+            zoom: self.display.zoom(),
+            continuous: self.display.continuous(),
+            current_page: self.display.current_page(),
+        });
+        self.settings_open = false;
+        self.selection_anchor = None;
+        self.selected_text = None;
+        self.selection_overlays.clear();
+        self.presenting = true;
+        self.show_presentation_hud();
+        self.display.set_continuous(false);
+        self.display.set_mode(DisplayMode::FitPage);
+        if from_start {
+            self.display.set_current_page(0);
+        } else {
+            self.display.set_current_page(
+                self.presentation_snapshot
+                    .as_ref()
+                    .map_or(0, |s| s.current_page),
+            );
+        }
+        self.display.set_scroll((0.0, 0.0));
+        self.refresh_plan();
+        self.window_mode_task(window::Mode::Fullscreen)
+    }
+
+    fn exit_presentation(&mut self) -> Task<Message> {
+        if !self.presenting {
+            return Task::none();
+        }
+        let page = self.display.current_page();
+        let snapshot = self.presentation_snapshot.take();
+        self.presenting = false;
+        self.presentation_hud = false;
+        self.presentation_hud_deadline = None;
+        if let Some(snapshot) = snapshot {
+            self.display.set_continuous(snapshot.continuous);
+            if matches!(snapshot.mode, DisplayMode::Custom) {
+                self.display.set_zoom(snapshot.zoom);
+            } else {
+                self.display.set_mode(snapshot.mode);
+            }
+            self.display.set_current_page(page);
+            self.refresh_plan();
+            self.go_to_page(page);
+        }
+        self.window_mode_task(window::Mode::Windowed)
+    }
+
+    fn presentation_step(&mut self, delta: i32) {
+        let count = self.display.page_count();
+        if count == 0 {
+            return;
+        }
+        let current = self.display.current_page();
+        let next = if delta < 0 {
+            current.saturating_sub(delta.unsigned_abs() as usize)
+        } else {
+            current.saturating_add(delta as usize).min(count - 1)
+        };
+        if next != current {
+            self.go_to_page(next);
+        }
+        self.show_presentation_hud();
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::OpenFileFrom(path) => {
@@ -1382,9 +1515,42 @@ impl App {
                 }
                 WorkerEvent::Error(error) => self.status = error,
             },
-            Message::PrevPage => self.step(-1),
-            Message::NextPage => self.step(1),
-            Message::GoToPage(page) => self.go_to_page(page),
+            Message::StartPresentation { from_start } => {
+                return self.start_presentation(from_start);
+            }
+            Message::ExitPresentation => return self.exit_presentation(),
+            Message::PresentationShowHud => self.show_presentation_hud(),
+            Message::PresentationFrame => {
+                if self.presenting
+                    && self.presentation_hud
+                    && self
+                        .presentation_hud_deadline
+                        .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    self.presentation_hud = false;
+                    self.presentation_hud_deadline = None;
+                }
+            }
+            Message::PrevPage => {
+                if self.presenting {
+                    self.presentation_step(-1);
+                } else {
+                    self.step(-1);
+                }
+            }
+            Message::NextPage => {
+                if self.presenting {
+                    self.presentation_step(1);
+                } else {
+                    self.step(1);
+                }
+            }
+            Message::GoToPage(page) => {
+                self.go_to_page(page);
+                if self.presenting {
+                    self.show_presentation_hud();
+                }
+            }
             Message::SetMode(mode) => self.set_mode(mode),
             Message::ZoomIn => self.apply_zoom(self.display.zoom() * 1.25),
             Message::ZoomOut => self.apply_zoom(self.display.zoom() / 1.25),
@@ -1545,8 +1711,23 @@ impl App {
             }
             Message::CursorMoved(x, y) => {
                 self.cursor = Some((x, y));
+                if self.presenting {
+                    self.show_presentation_hud();
+                }
             }
             Message::Scroll(delta) => {
+                if self.presenting {
+                    let dy = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => y,
+                        mouse::ScrollDelta::Pixels { y, .. } => y / 40.0,
+                    };
+                    if dy < 0.0 {
+                        self.presentation_step(1);
+                    } else if dy > 0.0 {
+                        self.presentation_step(-1);
+                    }
+                    return Task::none();
+                }
                 // The sidebar has its own scroll area; wheel events bubble app-wide, so only
                 // scroll the page when the pointer is actually over the page canvas.
                 if !self.cursor_in_page_area() {
@@ -1636,74 +1817,80 @@ impl App {
                     let _ = self.worker.send(WorkerCommand::SaveAttachment { id, path });
                 }
             }
-            Message::Page(event) => match (self.tool, event) {
-                // Hand tool: drag the page (screen-space deltas, so it also works across pages).
-                (Tool::Hand, PageEvent::Press(point)) => {
-                    if !self.handle_scrollbar_pointer(PointerKind::Press, point.screen) {
-                        self.pan_last = Some(point.screen);
-                    }
-                }
-                (Tool::Hand, PageEvent::Move(point)) => {
-                    if self.handle_scrollbar_pointer(PointerKind::Move, point.screen) {
-                        // Scrollbar drag consumed the move.
-                    } else if let Some((last_x, last_y)) = self.pan_last {
-                        let (x, y) = point.screen;
-                        if x != last_x || y != last_y {
-                            self.display
-                                .scroll_by(-f64::from(x - last_x), -f64::from(y - last_y));
-                            self.pan_last = Some((x, y));
-                            self.refresh_plan();
+            Message::Page(event) => {
+                if !self.presenting {
+                    match (self.tool, event) {
+                        // Hand tool: drag the page (screen-space deltas, so it also works across pages).
+                        (Tool::Hand, PageEvent::Press(point)) => {
+                            if !self.handle_scrollbar_pointer(PointerKind::Press, point.screen) {
+                                self.pan_last = Some(point.screen);
+                            }
                         }
-                    }
-                }
-                (Tool::Hand, PageEvent::Release(_)) => {
-                    self.handle_scrollbar_pointer(PointerKind::Release, (0.0, 0.0));
-                    self.pan_last = None;
-                }
-                (Tool::Hand, PageEvent::Pointer(kind, screen)) => match kind {
-                    PointerKind::Press => {
-                        if !self.handle_scrollbar_pointer(kind, screen) {
-                            self.pan_last = Some(screen);
+                        (Tool::Hand, PageEvent::Move(point)) => {
+                            if self.handle_scrollbar_pointer(PointerKind::Move, point.screen) {
+                                // Scrollbar drag consumed the move.
+                            } else if let Some((last_x, last_y)) = self.pan_last {
+                                let (x, y) = point.screen;
+                                if x != last_x || y != last_y {
+                                    self.display
+                                        .scroll_by(-f64::from(x - last_x), -f64::from(y - last_y));
+                                    self.pan_last = Some((x, y));
+                                    self.refresh_plan();
+                                }
+                            }
                         }
-                    }
-                    PointerKind::Move => {
-                        if self.handle_scrollbar_pointer(kind, screen) {
-                            // Scrollbar drag consumed the move.
-                        } else if let Some((last_x, last_y)) = self.pan_last {
-                            let (x, y) = screen;
-                            if x != last_x || y != last_y {
-                                self.display
-                                    .scroll_by(-f64::from(x - last_x), -f64::from(y - last_y));
-                                self.pan_last = Some((x, y));
-                                self.refresh_plan();
+                        (Tool::Hand, PageEvent::Release(_)) => {
+                            self.handle_scrollbar_pointer(PointerKind::Release, (0.0, 0.0));
+                            self.pan_last = None;
+                        }
+                        (Tool::Hand, PageEvent::Pointer(kind, screen)) => match kind {
+                            PointerKind::Press => {
+                                if !self.handle_scrollbar_pointer(kind, screen) {
+                                    self.pan_last = Some(screen);
+                                }
+                            }
+                            PointerKind::Move => {
+                                if self.handle_scrollbar_pointer(kind, screen) {
+                                    // Scrollbar drag consumed the move.
+                                } else if let Some((last_x, last_y)) = self.pan_last {
+                                    let (x, y) = screen;
+                                    if x != last_x || y != last_y {
+                                        self.display.scroll_by(
+                                            -f64::from(x - last_x),
+                                            -f64::from(y - last_y),
+                                        );
+                                        self.pan_last = Some((x, y));
+                                        self.refresh_plan();
+                                    }
+                                }
+                            }
+                            PointerKind::Release => {
+                                self.handle_scrollbar_pointer(kind, screen);
+                                self.pan_last = None;
+                            }
+                        },
+                        (Tool::Select, PageEvent::Pointer(kind, screen)) => {
+                            self.handle_scrollbar_pointer(kind, screen);
+                        }
+                        (Tool::Select, PageEvent::Press(point)) => {
+                            self.selection_anchor = None;
+                            self.selected_text = None;
+                            self.selection_overlays.clear();
+                            self.request_hit(point);
+                        }
+                        (Tool::Select, PageEvent::Move(point)) => {
+                            if self.selection_anchor.is_some() {
+                                self.request_selection(point);
+                            }
+                        }
+                        (Tool::Select, PageEvent::Release(point)) => {
+                            if self.selection_anchor.is_some() {
+                                self.request_selection(point);
                             }
                         }
                     }
-                    PointerKind::Release => {
-                        self.handle_scrollbar_pointer(kind, screen);
-                        self.pan_last = None;
-                    }
-                },
-                (Tool::Select, PageEvent::Pointer(kind, screen)) => {
-                    self.handle_scrollbar_pointer(kind, screen);
                 }
-                (Tool::Select, PageEvent::Press(point)) => {
-                    self.selection_anchor = None;
-                    self.selected_text = None;
-                    self.selection_overlays.clear();
-                    self.request_hit(point);
-                }
-                (Tool::Select, PageEvent::Move(point)) => {
-                    if self.selection_anchor.is_some() {
-                        self.request_selection(point);
-                    }
-                }
-                (Tool::Select, PageEvent::Release(point)) => {
-                    if self.selection_anchor.is_some() {
-                        self.request_selection(point);
-                    }
-                }
-            },
+            }
             Message::CopySelection => {
                 if let Some(text) = self.selected_text.clone() {
                     self.status = format!("已复制 {} 个字符", text.chars().count());
@@ -1717,6 +1904,24 @@ impl App {
             }
             Message::Key(event) => {
                 if let keyboard::Event::KeyPressed { key, modifiers, .. } = &event {
+                    if self.presenting {
+                        if modifiers.control() || modifiers.alt() || modifiers.logo() {
+                            return Task::none();
+                        }
+                        if let Some(message) = key_message(key.as_ref(), self) {
+                            return self.update(message);
+                        }
+                        return Task::none();
+                    }
+                    if matches!(key.as_ref(), keyboard::Key::Named(keyboard::key::Named::F5))
+                        && !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                    {
+                        return self.update(Message::StartPresentation {
+                            from_start: modifiers.shift(),
+                        });
+                    }
                     if modifiers.control()
                         && matches!(key.as_ref(), keyboard::Key::Character("c" | "C"))
                     {
@@ -1736,7 +1941,7 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
+        let mut subscriptions = vec![
             Subscription::run(worker_event_stream),
             Subscription::run(resize_event_stream),
             keyboard::listen().map(Message::Key),
@@ -1750,10 +1955,119 @@ impl App {
                 _ => None,
             }),
             window::resize_events().map(|(_, size)| Message::Resize(size)),
-        ])
+        ];
+        // Time ticks only run while the presentation HUD is visible, so the idle slideshow
+        // does not keep waking the event loop.
+        if self.presenting && self.presentation_hud {
+            subscriptions.push(
+                iced::time::every(Duration::from_millis(200)).map(|_| Message::PresentationFrame),
+            );
+        }
+        Subscription::batch(subscriptions)
+    }
+
+    fn presentation_view(&self) -> Element<'_, Message> {
+        let area = mouse_area(self.page_area())
+            .on_press(Message::NextPage)
+            .on_right_press(Message::PrevPage)
+            .interaction(if self.presentation_hud {
+                mouse::Interaction::None
+            } else {
+                mouse::Interaction::Hidden
+            });
+        let stage = container(area)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Color::BLACK.into()),
+                ..container::Style::default()
+            });
+        if !self.presentation_hud {
+            return stage.into();
+        }
+        let hud = container(
+            mouse_area(self.presentation_hud_bar())
+                .on_press(Message::PresentationShowHud)
+                .interaction(mouse::Interaction::None),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            top: 0.0,
+            right: 0.0,
+            bottom: 22.0,
+            left: 0.0,
+        });
+        stack![stage, hud].into()
+    }
+
+    fn presentation_hud_bar(&self) -> Element<'_, Message> {
+        let page = format!("{} / {}", self.current() + 1, self.display.page_count());
+        let bar = row![
+            icon_button(
+                Glyph::ChevronLeft,
+                Color::WHITE,
+                18.0,
+                38.0,
+                presentation_button_style,
+                Message::PrevPage,
+            ),
+            container(label(page, 13.0, Color::WHITE))
+                .width(Length::Fixed(78.0))
+                .height(Length::Fixed(38.0))
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            icon_button(
+                Glyph::ChevronRight,
+                Color::WHITE,
+                18.0,
+                38.0,
+                presentation_button_style,
+                Message::NextPage,
+            ),
+            container(Space::new())
+                .width(Length::Fixed(1.0))
+                .height(Length::Fixed(22.0))
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(1.0, 1.0, 1.0, 0.18).into()),
+                    ..container::Style::default()
+                }),
+            icon_button(
+                Glyph::Close,
+                Color::WHITE,
+                15.0,
+                38.0,
+                presentation_button_style,
+                Message::ExitPresentation,
+            ),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center);
+        container(bar)
+            .padding([4, 8])
+            .style(|_| container::Style {
+                background: Some(Color::from_rgba(0.07, 0.08, 0.10, 0.82).into()),
+                border: Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.14),
+                    width: 1.0,
+                    radius: 999.0.into(),
+                },
+                shadow: Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                    offset: Vector::new(0.0, 8.0),
+                    blur_radius: 26.0,
+                },
+                ..container::Style::default()
+            })
+            .into()
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if self.presenting {
+            return self.presentation_view();
+        }
         let skin = Skin::new(self.dark);
 
         let mut body = row![self.rail(skin)]
@@ -2010,7 +2324,7 @@ impl App {
         .style(ui::chip_button(skin))
         .on_press(Message::ToggleRenderMode);
 
-        let right = row![
+        let mut right = row![
             continuous,
             divider(skin, 20.0),
             icon_button(
@@ -2038,9 +2352,27 @@ impl App {
                 ui::ghost_button(skin),
                 Message::ToggleTheme,
             ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        ];
+        if self.display.page_count() > 0 {
+            right = right
+                .push(icon_button(
+                    Glyph::Play,
+                    skin.accent,
+                    15.0,
+                    32.0,
+                    ui::ghost_button(skin),
+                    Message::StartPresentation { from_start: false },
+                ))
+                .push(icon_button(
+                    Glyph::PlayFirst,
+                    skin.text_muted,
+                    15.0,
+                    32.0,
+                    ui::ghost_button(skin),
+                    Message::StartPresentation { from_start: true },
+                ));
+        }
+        let right = right.spacing(6).align_y(Alignment::Center);
 
         container(
             row![
@@ -2350,7 +2682,11 @@ impl App {
                 HashMap::new()
             },
             pipeline_tiles: self.pipeline_tiles,
-            overlays: self.overlay_quads_with_scrollbar(),
+            overlays: if self.presenting {
+                Vec::new()
+            } else {
+                self.overlay_quads_with_scrollbar()
+            },
             paper: self.paper_quads(),
             preview,
             dpr: self.dpr,
@@ -3204,6 +3540,26 @@ impl App {
     }
 }
 
+/// White-on-dark icon button used by the presentation HUD.
+fn presentation_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                Some(Color::from_rgba(1.0, 1.0, 1.0, 0.14).into())
+            }
+            _ => None,
+        },
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
 /// Icon-only button with a fixed hit box.
 fn icon_button<'a>(
     glyph: Glyph,
@@ -3618,6 +3974,24 @@ fn flatten_outline(items: &[OutlineItem], depth: usize, out: &mut Vec<(usize, St
 fn key_message(key: keyboard::Key<&str>, app: &App) -> Option<Message> {
     use keyboard::Key;
     use keyboard::key::Named;
+    if app.presenting {
+        return match key {
+            Key::Named(Named::ArrowLeft)
+            | Key::Named(Named::ArrowUp)
+            | Key::Named(Named::PageUp)
+            | Key::Named(Named::Backspace) => Some(Message::PrevPage),
+            Key::Named(Named::ArrowRight)
+            | Key::Named(Named::ArrowDown)
+            | Key::Named(Named::PageDown)
+            | Key::Named(Named::Space) => Some(Message::NextPage),
+            Key::Named(Named::Home) => Some(Message::GoToPage(0)),
+            Key::Named(Named::End) => {
+                Some(Message::GoToPage(app.page_sizes().len().saturating_sub(1)))
+            }
+            Key::Named(Named::Escape) => Some(Message::ExitPresentation),
+            _ => None,
+        };
+    }
     match key {
         Key::Named(Named::ArrowLeft) | Key::Named(Named::PageUp) => Some(Message::PrevPage),
         Key::Named(Named::ArrowRight) | Key::Named(Named::PageDown) | Key::Named(Named::Space) => {

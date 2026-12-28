@@ -420,6 +420,10 @@ pub enum Glyph {
     Cursor,
     /// Panning tool (open hand).
     Hand,
+    /// Start a presentation from the current page.
+    Play,
+    /// Start a presentation from the first page.
+    PlayFirst,
 }
 
 /// A canvas program that paints one [`Glyph`].
@@ -689,6 +693,17 @@ impl Pen {
                     self.round_rect(12.9, 6.0, 2.3, 8.0, 1.15),
                     self.round_rect(15.9, 7.4, 2.3, 6.6, 1.15),
                     self.round_rect(6.0, 11.4, 13.2, 8.6, 4.3),
+                ],
+            ),
+            Glyph::Play => (
+                Vec::new(),
+                vec![self.polyline(&[(7.0, 4.5), (19.0, 12.0), (7.0, 19.5)], true)],
+            ),
+            Glyph::PlayFirst => (
+                Vec::new(),
+                vec![
+                    self.round_rect(4.0, 4.5, 2.2, 15.0, 0.8),
+                    self.polyline(&[(8.0, 4.5), (20.0, 12.0), (8.0, 19.5)], true),
                 ],
             ),
         }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import TopBar from '../components/TopBar.svelte';
   import TitleBar from '../components/TitleBar.svelte';
   import Icon from '../lib/Icon.svelte';
@@ -21,6 +21,7 @@
   import {
     app,
     isBookmarked,
+    presentationBridge,
     reader,
     settings,
     showToast,
@@ -138,6 +139,33 @@
   let handTool = $state(false);
   /** Desktop toolbar: the zoom preset dropdown. */
   let zoomMenu = $state(false);
+  /** Desktop toolbar: the presentation split-button menu. */
+  let presentMenu = $state(false);
+
+  /** Presentation mode: a full-window, single-page slideshow for any page-based document. */
+  let presenting = $state(false);
+  let presentationHud = $state(false);
+  let presentationHint = $state(false);
+  let presentationToast = $state<string | null>(null);
+  interface PresentationSnapshot {
+    fit: 'width' | 'page' | 'custom';
+    zoom: number;
+    continuous: boolean;
+    railHidden: boolean;
+    railSearch: boolean;
+    chromeVisible: boolean;
+    handTool: boolean;
+  }
+  let presentationSnapshot: PresentationSnapshot | null = null;
+  let presentationHudTimer: number | undefined;
+  let presentationToastTimer: number | undefined;
+  let presentationPointerStart: { id: number; x: number; y: number } | null = null;
+  let presentationSwipedAt = 0;
+  let presentationWheelAt = 0;
+  let presentationOwnsFullscreen = false;
+  let presentationWakeLock: { release: () => Promise<void> } | null = null;
+  let presentationHistoryPushed = false;
+  let presentationDestroyed = false;
   /** Text selection state (desktop pointer tool). */
   let selection = $state<SelectionResult | null>(null);
   let selectionAnchor: TextPosition | null = null;
@@ -200,9 +228,22 @@
   const zoom = $derived(reader.zoom);
 
   // Continuous mode lays out every page; single-page mode only the current one. The desktop
-  // shell can pair pages into spreads, which keeps the same column semantics.
-  const layout = $derived(
-    shell === 'desktop' && reader.spread && reader.continuous
+  // shell can pair pages into spreads, which keeps the same column semantics. Presentation is
+  // always one page, vertically centred on a fixed full-window stage.
+  const layout = $derived.by(() => {
+    if (presenting) {
+      const single = pageLayouts(doc?.pageSizesMm ?? [], zoom, dpr, viewport.w, pageIndex);
+      const pages = single.pages.map((page) => ({
+        ...page,
+        y: Math.max(0, (viewport.h - page.h) / 2)
+      }));
+      return {
+        ...single,
+        pages,
+        totalHeight: Math.max(viewport.h, pages[0]?.h ?? 0)
+      };
+    }
+    return shell === 'desktop' && reader.spread && reader.continuous
       ? spreadLayouts(doc?.pageSizesMm ?? [], zoom, dpr, viewport.w)
       : pageLayouts(
           doc?.pageSizesMm ?? [],
@@ -210,8 +251,8 @@
           dpr,
           viewport.w,
           reader.continuous ? undefined : pageIndex
-        )
-  );
+        );
+  });
 
   /** Panel header text for the desktop rail. */
   const panelTitle = $derived(
@@ -735,6 +776,25 @@
         (a, b) => (a.priority ?? 0) - (b.priority ?? 0) || (a.distance ?? 0) - (b.distance ?? 0)
       );
       for (const slot of orderedSlots) requestTile(slot.key);
+      // Presentation advances one page at a time, so warm both neighbours after the visible
+      // page's own tiles are queued. wantedKeys keeps those requests alive across the wait.
+      if (presenting && doc) {
+        const neighbours: TileKey[] = [];
+        for (const target of [pageIndex - 1, pageIndex + 1]) {
+          if (target < 0 || target >= count) continue;
+          const slot = pageLayouts(doc.pageSizesMm, zoom, dpr, viewport.w, target).pages[0];
+          if (!slot) continue;
+          const { cols, rows } = tileGrid(slot.device);
+          for (let row = 0; row < rows; row += 1) {
+            for (let col = 0; col < cols; col += 1) {
+              const key: TileKey = { page: target, dpi: slot.dpi, col, row };
+              wantedKeys.add(keyId(key));
+              neighbours.push(key);
+            }
+          }
+        }
+        for (const key of neighbours) requestTile(key);
+      }
     }
   }
 
@@ -831,6 +891,347 @@
     return current;
   }
 
+  // ------------------------------------------------------------------ presentation
+
+  const PRESENT_HUD_MS = 2600;
+
+  /** Android's native immersive/screen-on bridge; absent in every other shell. */
+  function nativePresentationBridge(): {
+    setPresentationActive?: (active: boolean) => void;
+  } | null {
+    if (!isTauri() || shell !== 'mobile') return null;
+    const bridge = (
+      window as unknown as {
+        OfdboxPresentation?: { setPresentationActive?: (active: boolean) => void };
+      }
+    ).OfdboxPresentation;
+    return bridge && typeof bridge.setPresentationActive === 'function' ? bridge : null;
+  }
+
+  function presentationExitHook(): void {
+    void exitPresentation();
+  }
+
+  presentationBridge.exit = presentationExitHook;
+
+  function clearPresentationTimers(): void {
+    if (presentationHudTimer !== undefined) {
+      window.clearTimeout(presentationHudTimer);
+      presentationHudTimer = undefined;
+    }
+    if (presentationToastTimer !== undefined) {
+      window.clearTimeout(presentationToastTimer);
+      presentationToastTimer = undefined;
+    }
+  }
+
+  function hidePresentationHud(): void {
+    if (presentationHudTimer !== undefined) {
+      window.clearTimeout(presentationHudTimer);
+      presentationHudTimer = undefined;
+    }
+    presentationHud = false;
+    presentationHint = false;
+  }
+
+  function schedulePresentationHudHide(): void {
+    if (presentationHudTimer !== undefined) window.clearTimeout(presentationHudTimer);
+    presentationHudTimer = window.setTimeout(() => {
+      presentationHudTimer = undefined;
+      presentationHud = false;
+      presentationHint = false;
+    }, PRESENT_HUD_MS);
+  }
+
+  function showPresentationHud(initial = false): void {
+    presentationHud = true;
+    if (initial) presentationHint = true;
+    schedulePresentationHudHide();
+  }
+
+  function togglePresentationHud(): void {
+    if (presentationHud) hidePresentationHud();
+    else showPresentationHud();
+  }
+
+  function flashPresentationToast(message: string): void {
+    presentationToast = message;
+    if (presentationToastTimer !== undefined) window.clearTimeout(presentationToastTimer);
+    presentationToastTimer = window.setTimeout(() => {
+      presentationToastTimer = undefined;
+      presentationToast = null;
+    }, 1300);
+  }
+
+  async function enterDesktopFullscreen(): Promise<void> {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const current = getCurrentWindow();
+      if (await current.isFullscreen()) return;
+      presentationOwnsFullscreen = true;
+      await current.setFullscreen(true);
+    } catch (error) {
+      presentationOwnsFullscreen = false;
+      console.warn('[reader] could not enter fullscreen for presentation', error);
+    }
+  }
+
+  async function leaveOwnedDesktopFullscreen(): Promise<void> {
+    if (!presentationOwnsFullscreen) return;
+    presentationOwnsFullscreen = false;
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      await getCurrentWindow().setFullscreen(false);
+    } catch (error) {
+      console.warn('[reader] could not leave presentation fullscreen', error);
+    }
+  }
+
+  function enterWebFullscreen(): void {
+    if (document.fullscreenElement) return;
+    const request = document.documentElement.requestFullscreen?.();
+    if (!request) return;
+    presentationOwnsFullscreen = true;
+    void request
+      .then(() => {
+        // A fast exit before the request settled must not leave the browser fullscreen.
+        if (!presenting && presentationOwnsFullscreen) {
+          presentationOwnsFullscreen = false;
+          void document.exitFullscreen().catch(() => {});
+        }
+      })
+      .catch(() => {
+        // The in-page presentation still works when browser fullscreen is refused.
+        presentationOwnsFullscreen = false;
+      });
+  }
+
+  function rememberPresentationHistory(): void {
+    if (isTauri()) return;
+    try {
+      const current = history.state;
+      const base =
+        current && typeof current === 'object'
+          ? { ...(current as Record<string, unknown>) }
+          : {};
+      history.pushState({ ...base, __ofdboxPresentation: true }, '');
+      presentationHistoryPushed = true;
+    } catch {
+      presentationHistoryPushed = false;
+    }
+  }
+
+  async function acquirePresentationWakeLock(): Promise<void> {
+    if (nativePresentationBridge()) return;
+    const wakeLock = (
+      navigator as unknown as {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      }
+    ).wakeLock;
+    if (!wakeLock) return;
+    try {
+      presentationWakeLock = await wakeLock.request('screen');
+    } catch {
+      presentationWakeLock = null;
+    }
+  }
+
+  function releasePresentationWakeLock(): void {
+    const lock = presentationWakeLock;
+    presentationWakeLock = null;
+    if (lock) void lock.release().catch(() => {});
+  }
+
+  function enterPresentationPlatform(): void {
+    const bridge = nativePresentationBridge();
+    if (bridge) {
+      bridge.setPresentationActive?.(true);
+      return;
+    }
+    if (isTauri()) {
+      void enterDesktopFullscreen();
+    } else {
+      enterWebFullscreen();
+      rememberPresentationHistory();
+    }
+    void acquirePresentationWakeLock();
+  }
+
+  function leavePresentationPlatform(): void {
+    const bridge = nativePresentationBridge();
+    if (bridge) {
+      bridge.setPresentationActive?.(false);
+      releasePresentationWakeLock();
+      return;
+    }
+    if (isTauri()) {
+      void leaveOwnedDesktopFullscreen();
+    } else {
+      const owned = presentationOwnsFullscreen;
+      presentationOwnsFullscreen = false;
+      if (owned && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+      if (presentationHistoryPushed) {
+        presentationHistoryPushed = false;
+        history.back();
+      }
+    }
+    releasePresentationWakeLock();
+  }
+
+  function startPresentation(fromStart = false): void {
+    if (!doc || count === 0 || presenting) return;
+    presentationSnapshot = {
+      fit: reader.fit,
+      zoom: reader.zoom,
+      continuous: reader.continuous,
+      railHidden: app.railHidden,
+      railSearch,
+      chromeVisible,
+      handTool
+    };
+    presentationBridge.active = true;
+    presentationPointerStart = null;
+    presentationToast = null;
+    clearSelection();
+    clearPageToast();
+    app.sheet = null;
+    zoomMenu = false;
+    presentMenu = false;
+    handTool = false;
+    chromeVisible = false;
+    reader.continuous = false;
+    reader.fit = 'page';
+    reader.page = fromStart ? 0 : pageIndex;
+    presenting = true;
+    presentationHud = false;
+    showPresentationHud(true);
+    enterPresentationPlatform();
+  }
+
+  async function exitPresentation(options: { restore?: boolean } = {}): Promise<void> {
+    if (!presenting) return;
+    const restore = options.restore !== false;
+    const target = pageIndex;
+    const snapshot = presentationSnapshot;
+    presentationSnapshot = null;
+    presenting = false;
+    presentationBridge.active = false;
+    presentationPointerStart = null;
+    clearPresentationTimers();
+    presentationHud = false;
+    presentationHint = false;
+    presentationToast = null;
+    leavePresentationPlatform();
+    clearSelection();
+    if (!restore) return;
+    if (snapshot) {
+      reader.fit = snapshot.fit;
+      reader.continuous = snapshot.continuous;
+      reader.zoom = snapshot.zoom;
+      app.railHidden = snapshot.railHidden;
+      railSearch = snapshot.railSearch;
+      chromeVisible = snapshot.chromeVisible;
+      handTool = snapshot.handTool;
+    }
+    reader.page = target;
+    await tick();
+    if (presentationDestroyed || presenting) return;
+    requestAnimationFrame(() => {
+      if (!presentationDestroyed && !presenting && doc) goTo(target);
+    });
+  }
+
+  function reportPresentationPosition(page: number): void {
+    if (presentationHud) {
+      schedulePresentationHudHide();
+    } else {
+      flashPresentationToast(`${page + 1} / ${count}`);
+    }
+  }
+
+  function presentationMove(delta: number): void {
+    if (!presenting || !doc) return;
+    const target = pageIndex + delta;
+    if (target < 0) {
+      flashPresentationToast(strings.presentFirstPage);
+      return;
+    }
+    if (target >= count) {
+      flashPresentationToast(strings.presentLastPage);
+      return;
+    }
+    goTo(target);
+    reportPresentationPosition(target);
+  }
+
+  function presentationJump(target: number): void {
+    if (!presenting || !doc || target < 0 || target >= count) return;
+    goTo(target);
+    reportPresentationPosition(target);
+  }
+
+  function onPresentationClick(event: MouseEvent): void {
+    if (!presenting || event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('[data-presentation-controls]')) return;
+    if (performance.now() < presentationSwipedAt) return;
+    if (shell !== 'mobile') {
+      presentationMove(1);
+      return;
+    }
+    const x = event.clientX / Math.max(1, window.innerWidth);
+    if (x < 1 / 3) presentationMove(-1);
+    else if (x > 2 / 3) presentationMove(1);
+    else togglePresentationHud();
+  }
+
+  function onPresentationContextMenu(event: MouseEvent): void {
+    if (!presenting) return;
+    event.preventDefault();
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('[data-presentation-controls]')) return;
+    if (shell !== 'mobile') presentationMove(-1);
+  }
+
+  function onPresentationPointerDown(event: PointerEvent): void {
+    if (!presenting || event.pointerType !== 'touch') return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest('[data-presentation-controls]')) return;
+    presentationPointerStart = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  }
+
+  function onPresentationPointerMove(event: PointerEvent): void {
+    if (!presenting) return;
+    if (event.pointerType === 'mouse') showPresentationHud();
+  }
+
+  function onPresentationPointerUp(event: PointerEvent): void {
+    if (!presenting) return;
+    const start = presentationPointerStart;
+    if (!start || start.id !== event.pointerId) return;
+    presentationPointerStart = null;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+    presentationSwipedAt = performance.now() + 450;
+    presentationMove(dx < 0 ? 1 : -1);
+  }
+
+  function onPresentationPointerCancel(event: PointerEvent): void {
+    if (presentationPointerStart?.id === event.pointerId) presentationPointerStart = null;
+  }
+
+  function onPresentationWheel(event: WheelEvent): void {
+    if (!presenting) return;
+    const now = performance.now();
+    if (now - presentationWheelAt < 250) return;
+    if (Math.abs(event.deltaY) < 4) return;
+    presentationWheelAt = now;
+    presentationMove(event.deltaY > 0 ? 1 : -1);
+  }
+
   const PAGE_TOAST_MS = 1200;
 
   function clearPageToast(): void {
@@ -843,7 +1244,7 @@
 
   /** Page number feedback for the immersive mobile state; the visible pill already shows it. */
   function showPageToast(page: number, total: number): void {
-    if (shell !== 'mobile' || chromeVisible) return;
+    if (presenting || shell !== 'mobile' || chromeVisible) return;
     pageToast = { page, count: total };
     if (pageToastTimer !== undefined) window.clearTimeout(pageToastTimer);
     pageToastTimer = window.setTimeout(() => {
@@ -860,12 +1261,19 @@
   }
 
   function onStageClick(event: MouseEvent): void {
-    if (shell !== 'mobile') return;
+    if (presenting || shell !== 'mobile') return;
     if (event.button !== 0) return;
     toggleChrome();
   }
 
   onDestroy(() => {
+    presentationDestroyed = true;
+    if (presenting) void exitPresentation({ restore: false });
+    clearPresentationTimers();
+    if (presentationBridge.exit === presentationExitHook) {
+      presentationBridge.exit = null;
+      presentationBridge.active = false;
+    }
     clearPageToast();
     if (zoomSettleTimer !== undefined) window.clearTimeout(zoomSettleTimer);
   });
@@ -1029,6 +1437,7 @@
   }
 
   function onStagePointerDown(event: PointerEvent): void {
+    if (presenting) return;
     if (event.pointerType === 'mouse') {
       // Pointer tool selects text; the hand tool pans a zoomed page.
       if (event.button !== 0) return;
@@ -1072,6 +1481,7 @@
   }
 
   function onStagePointerMove(event: PointerEvent): void {
+    if (presenting) return;
     if (selecting) {
       updateSelection(event.clientX, event.clientY);
       return;
@@ -1096,6 +1506,7 @@
   }
 
   function endPointer(event: PointerEvent): void {
+    if (presenting) return;
     if (selecting) {
       void finalizeSelection();
       return;
@@ -1125,6 +1536,18 @@
   /** Desktop shortcuts: page navigation and zoom without touching the toolbar. */  $effect(() => {
     if (shell !== 'desktop') return;
     const onKey = (event: KeyboardEvent) => {
+      if (presenting) return;
+      if (
+        event.key === 'F5' &&
+        isTauri() &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        event.preventDefault();
+        startPresentation(event.shiftKey);
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') {
         openFromMenu();
         event.preventDefault();
@@ -1166,8 +1589,102 @@
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  /** Presentation keys are deliberately limited to navigation and exit. */
+  $effect(() => {
+    if (!presenting) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      switch (event.key) {
+        case 'ArrowLeft':
+        case 'ArrowUp':
+        case 'PageUp':
+        case 'Backspace':
+          event.preventDefault();
+          presentationMove(-1);
+          break;
+        case 'ArrowRight':
+        case 'ArrowDown':
+        case 'PageDown':
+        case ' ':
+        case 'Spacebar':
+          event.preventDefault();
+          presentationMove(1);
+          break;
+        case 'Home':
+          event.preventDefault();
+          presentationJump(0);
+          break;
+        case 'End':
+          event.preventDefault();
+          presentationJump(count - 1);
+          break;
+        case 'Escape':
+          event.preventDefault();
+          void exitPresentation();
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  /** Wake lock, Android immersive mode and browser fullscreen/history stay in sync while presenting. */
+  $effect(() => {
+    if (!presenting) return;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        nativePresentationBridge()?.setPresentationActive?.(true);
+        void acquirePresentationWakeLock();
+      } else {
+        releasePresentationWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  });
+
+  $effect(() => {
+    if (!presenting || isTauri()) return;
+    const onFullscreen = () => {
+      if (presenting && !document.fullscreenElement) void exitPresentation();
+    };
+    const onPopState = () => {
+      if (!presenting) return;
+      // The entry pushed on enter has already been popped; do not call history.back() again.
+      presentationHistoryPushed = false;
+      void exitPresentation();
+    };
+    document.addEventListener('fullscreenchange', onFullscreen);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreen);
+      window.removeEventListener('popstate', onPopState);
+    };
+  });
+
+  $effect(() => {
+    if (!presentMenu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if ((event.target as HTMLElement | null)?.closest('.present-wrap')) return;
+      presentMenu = false;
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') presentMenu = false;
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  });
+
   function handleMore(action: MoreAction): void {
     switch (action) {
+      case 'present':
+        app.sheet = null;
+        startPresentation(true);
+        break;
       case 'attachments':
         app.sheet = 'attachments';
         break;
@@ -1354,6 +1871,7 @@
 
   /** Highlight rectangles of a page, in CSS pixels inside the page box. */
   function pageHighlights(page: number): { kind: 'search' | 'selection'; rects: [number, number, number, number][] }[] {
+    if (presenting) return [];
     const slot = layout.pages.find((entry) => entry.page === page);
     const mm = doc?.pageSizesMm[page];
     if (!slot || !mm) return [];
@@ -1498,7 +2016,7 @@
     </div>
   </main>
     <div class="paint-cover" class:gone={firstPaint}></div>
-    {#if missingFonts.length > 0}
+    {#if !presenting && missingFonts.length > 0}
       <div class="font-missing" role="status">
         <span class="font-missing-text">{strings.missingFonts(missingFonts)}</span>
         <button class="font-missing-action" disabled={fontBusy} onclick={() => void loadMissingFonts()}>
@@ -1510,7 +2028,7 @@
       </div>
     {/if}
   </div>
-  {#if selectionToolbar && selection?.text}
+  {#if !presenting && selectionToolbar && selection?.text}
     <div
       class="selection-bar"
       style="left:{selectionToolbar.x}px;top:{selectionToolbar.y}px"
@@ -1526,7 +2044,56 @@
   {/if}
 {/snippet}
 
-{#if shell === 'desktop'}
+{#if presenting}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+  <div
+    class="presentation"
+    tabindex="-1"
+    class:desktop={shell === 'desktop'}
+    class:mobile={shell === 'mobile'}
+    class:hud-hidden={!presentationHud}
+    role="dialog"
+    aria-modal="true"
+    aria-label={strings.present}
+    onclick={onPresentationClick}
+    oncontextmenu={onPresentationContextMenu}
+    onpointerdown={onPresentationPointerDown}
+    onpointermove={onPresentationPointerMove}
+    onpointerup={onPresentationPointerUp}
+    onpointercancel={onPresentationPointerCancel}
+    onwheel={onPresentationWheel}
+  >
+    {@render stageView()}
+    <div class="presentation-hud" class:visible={presentationHud} data-presentation-controls>
+      <button
+        class="presentation-btn"
+        aria-label={strings.previousPage}
+        onclick={() => presentationMove(-1)}><Icon name="chevron-left" size={20} /></button
+      >
+      <span class="presentation-page">{pageIndex + 1} / {count}</span>
+      <button
+        class="presentation-btn"
+        aria-label={strings.nextPage}
+        onclick={() => presentationMove(1)}><Icon name="chevron-right" size={20} /></button
+      >
+      <span class="presentation-divider"></span>
+      <button
+        class="presentation-btn"
+        aria-label={strings.presentExit}
+        title={strings.presentExit}
+        onclick={() => void exitPresentation()}><Icon name="x" size={17} /></button
+      >
+    </div>
+    {#if presentationHint && presentationHud}
+      <div class="presentation-hint">
+        {shell === 'mobile' ? strings.presentHintMobile : strings.presentHintDesktop}
+      </div>
+    {/if}
+    {#if presentationToast}
+      <div class="presentation-toast" role="status" aria-live="polite">{presentationToast}</div>
+    {/if}
+  </div>
+{:else if shell === 'desktop'}
   <TitleBar docName={doc?.name ?? ''} />
 
   <div class="toolbar">
@@ -1583,6 +2150,41 @@
         <button class="g" onclick={() => void toggleFullscreen()} aria-label={strings.fullscreen}>
           <Icon name="expand" size={14} />
         </button>
+        <div class="present-wrap">
+          <button
+            class="g"
+            onclick={() => startPresentation(false)}
+            aria-label={strings.present}
+            title={isTauri() ? `${strings.present} (F5)` : strings.present}
+          >
+            <Icon name="play" size={14} />
+          </button>
+          <button
+            class="g caret"
+            onclick={() => (presentMenu = !presentMenu)}
+            aria-label={strings.presentFromStart}
+            title={isTauri() ? `${strings.presentFromStart} (Shift+F5)` : strings.presentFromStart}
+            aria-expanded={presentMenu}
+          >
+            <Icon name="chevron-down" size={12} />
+          </button>
+          {#if presentMenu}
+            <div class="present-menu">
+              <button
+                onclick={() => {
+                  presentMenu = false;
+                  startPresentation(false);
+                }}>{strings.present}</button
+              >
+              <button
+                onclick={() => {
+                  presentMenu = false;
+                  startPresentation(true);
+                }}>{strings.presentFromStart}</button
+              >
+            </div>
+          {/if}
+        </div>
       </div>
 
       {#if zoomMenu}
@@ -1751,6 +2353,7 @@
         title={doc?.name ?? strings.appName}
         onBack={closeReader}
         onSearch={() => (app.sheet = 'search')}
+        onPresent={() => startPresentation(false)}
         onMore={() => (app.sheet = 'more')}
       />
       <div class="hairline"></div>
@@ -1837,7 +2440,7 @@
   </div>
 {/if}
 
-{#if shell === 'desktop'}
+{#if !presenting && shell === 'desktop'}
   <Dialog
     open={app.sheet === 'settings'}
     title={strings.renderSettings}
@@ -1849,6 +2452,162 @@
 {/if}
 
 <style>
+  /* ---------------------------------------------------------------- presentation */
+  .presentation {
+    position: absolute;
+    inset: 0;
+    z-index: 45;
+    display: flex;
+    overflow: hidden;
+    background: #000;
+    color: #fff;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .presentation .stage-wrap {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .presentation .stage {
+    flex: 1 1 auto;
+    overflow: hidden;
+    background: #000;
+    touch-action: none;
+    cursor: inherit;
+    scrollbar-width: none;
+  }
+
+  .presentation .stage::-webkit-scrollbar {
+    display: none;
+  }
+
+  .presentation .paint-cover {
+    background: #000;
+  }
+
+  .presentation .page {
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .presentation.desktop.hud-hidden {
+    cursor: none;
+  }
+
+  .presentation-hud {
+    position: absolute;
+    left: 50%;
+    bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    background: rgba(18, 20, 25, 0.82);
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28);
+    color: #fff;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateX(-50%);
+    transition: opacity 140ms ease, visibility 140ms ease;
+  }
+
+  .presentation-hud.visible {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+
+  .presentation-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    color: #fff;
+  }
+
+  .presentation-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .presentation-page {
+    min-width: 64px;
+    padding: 0 4px;
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    white-space: nowrap;
+  }
+
+  .presentation-divider {
+    width: 1px;
+    height: 22px;
+    margin: 0 3px;
+    background: rgba(255, 255, 255, 0.18);
+  }
+
+  .presentation-hint {
+    position: absolute;
+    left: 50%;
+    bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+    z-index: 10;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(18, 20, 25, 0.64);
+    color: rgba(255, 255, 255, 0.82);
+    font-size: 12px;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    white-space: normal;
+    text-align: center;
+    pointer-events: none;
+    transform: translateX(-50%);
+  }
+
+  .presentation-toast {
+    position: absolute;
+    left: 50%;
+    bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+    z-index: 11;
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: rgba(18, 20, 25, 0.84);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    transform: translateX(-50%);
+  }
+
+  .presentation.mobile .presentation-hud {
+    bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .presentation.mobile .presentation-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  @media (max-width: 480px) {
+    .presentation-hint {
+      max-width: calc(100vw - 32px);
+      white-space: normal;
+      text-align: center;
+    }
+  }
+
   /* ---------------------------------------------------------------- desktop shell */
   /* Sizes come from design/ofdbox-reader-desktop (node n12): title 40, command 56,
      status 28, buttons 34/28, rail 56, panel 288. */
@@ -2049,6 +2808,44 @@
   }
 
   .zoom-menu button:hover {
+    background: var(--surface-2);
+  }
+
+  .present-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .present-wrap .g.caret {
+    width: 20px;
+  }
+
+  .present-menu {
+    position: absolute;
+    top: 38px;
+    right: 0;
+    z-index: 50;
+    min-width: 170px;
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+    box-shadow: var(--shadow-page);
+  }
+
+  .present-menu button {
+    display: block;
+    width: 100%;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    text-align: left;
+    white-space: nowrap;
+  }
+
+  .present-menu button:hover {
     background: var(--surface-2);
   }
 

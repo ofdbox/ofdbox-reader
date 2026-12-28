@@ -6,10 +6,11 @@
     title: string;
     onBack: () => void;
     onSearch?: () => void;
+    onPresent?: () => void;
     onMore?: () => void;
   }
 
-  const { title, onBack, onSearch, onMore }: Props = $props();
+  const { title, onBack, onSearch, onPresent, onMore }: Props = $props();
 </script>
 
 <header class="topbar">
@@ -20,6 +21,11 @@
   {#if onSearch}
     <button class="icon-btn" onclick={() => onSearch?.()} aria-label={strings.search}>
       <Icon name="search" />
+    </button>
+  {/if}
+  {#if onPresent}
+    <button class="icon-btn" onclick={() => onPresent?.()} aria-label={strings.present}>
+      <Icon name="play" />
     </button>
   {/if}
   {#if onMore}

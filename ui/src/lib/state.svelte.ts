@@ -75,6 +75,15 @@ function loadShellPreference(): ShellPreference {
   return 'auto';
 }
 
+/**
+ * Page-agnostic presentation hand-off. The reader owns the presentation UI; the app shell only
+ * needs to know whether a back gesture belongs to the presentation and who should consume it.
+ */
+export const presentationBridge = {
+  active: false,
+  exit: null as (() => void) | null
+};
+
 export const app = $state({
   screen: 'home' as Screen,
   sheet: null as SheetKind,

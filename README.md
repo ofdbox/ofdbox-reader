@@ -16,6 +16,9 @@ OFDBox Reader is a local-first document reader and converter for **OFD**, **PDF*
 - Browse panels with thumbnails, document outline, embedded attachments (list, save/download),
   bookmarks and streaming search with page highlights
 - One-page and continuous scrolling, zoom/fit modes, themes and keyboard navigation
+- Presentation mode: full-window single-page slideshow for every page-based document, with
+  desktop/mobile entry points, keyboard/mouse/touch navigation, a toggleable HUD, immersive
+  mobile presentation and state-preserving exit
 - Password-protected PDFs, with separate wrong-password and password-required states
 - Bundled CJK fallback faces and system/bundled font matching (see [font coverage](docs/font-coverage.md))
 - Batch conversion between OFD, PDF, DOCX, PPTX, PNG and text dumps through the CLI

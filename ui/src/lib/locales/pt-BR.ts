@@ -213,5 +213,12 @@ export const ptBR: Strings = {
   emptyFile: 'O arquivo está vazio ou não pode ser lido',
   wrongPassword: 'Senha incorreta',
   passwordRequired: 'Senha necessária para abrir',
+  present: 'Apresentar',
+  presentFromStart: 'Apresentar desde o início',
+  presentExit: 'Sair da apresentação',
+  presentHintDesktop: 'Use ← / → para mudar de página · Esc para sair',
+  presentHintMobile: 'Deslize ou toque nas laterais para mudar de página · Voltar para sair',
+  presentFirstPage: 'Você já está na primeira página',
+  presentLastPage: 'Você já está na última página',
   documentNotOpened: 'Nenhum documento aberto'
 };

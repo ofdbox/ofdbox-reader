@@ -190,5 +190,12 @@ export const ja: Strings = {
   emptyFile: 'ファイルが空か読み取れません',
   wrongPassword: 'パスワードが正しくありません',
   passwordRequired: '開くにはパスワードが必要です',
+  present: '上映',
+  presentFromStart: '最初から上映',
+  presentExit: '上映を終了',
+  presentHintDesktop: '←/→ でページ移動 · Esc で終了',
+  presentHintMobile: '左右にスワイプまたは両側をタップしてページ移動 · 戻るで終了',
+  presentFirstPage: '最初のページです',
+  presentLastPage: '最後のページです',
   documentNotOpened: 'ドキュメントが開かれていません'
 };

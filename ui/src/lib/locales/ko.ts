@@ -189,5 +189,12 @@ export const ko: Strings = {
   emptyFile: '파일이 비어 있거나 읽을 수 없습니다',
   wrongPassword: '비밀번호가 올바르지 않습니다',
   passwordRequired: '열려면 비밀번호가 필요합니다',
+  present: '발표',
+  presentFromStart: '처음부터 발표',
+  presentExit: '발표 종료',
+  presentHintDesktop: '←/→ 페이지 이동 · Esc 종료',
+  presentHintMobile: '좌우로 밀거나 양쪽을 탭하여 페이지 이동 · 뒤로 가기로 종료',
+  presentFirstPage: '첫 페이지입니다',
+  presentLastPage: '마지막 페이지입니다',
   documentNotOpened: '열린 문서가 없습니다'
 };
