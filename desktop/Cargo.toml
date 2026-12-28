@@ -18,7 +18,7 @@ alloc-trace = []
 
 [dependencies]
 dhat = { version = "0.3", optional = true }
-iced = { version = "0.14", features = ["image", "canvas"] }
+iced = { version = "0.14", features = ["image", "canvas", "tokio"] }
 bytemuck = { version = "1.20", features = ["derive"] }
 log = "0.4"
 rfd = { workspace = true }

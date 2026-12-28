@@ -212,5 +212,12 @@ export const fr: Strings = {
   emptyFile: 'Le fichier est vide ou illisible',
   wrongPassword: 'Mot de passe incorrect',
   passwordRequired: 'Mot de passe requis pour l’ouverture',
+  present: 'Présenter',
+  presentFromStart: 'Présenter depuis le début',
+  presentExit: 'Quitter la présentation',
+  presentHintDesktop: 'Utilisez ← / → pour changer de page · Échap pour quitter',
+  presentHintMobile: 'Balayez ou touchez les côtés pour changer de page · Retour pour quitter',
+  presentFirstPage: 'Vous êtes déjà sur la première page',
+  presentLastPage: 'Vous êtes déjà sur la dernière page',
   documentNotOpened: 'Aucun document n’est ouvert'
 };

@@ -185,6 +185,13 @@ export const zhCN = {
   emptyFile: '文件为空或无法读取',
   wrongPassword: '密码不正确',
   passwordRequired: '需要打开密码',
+  present: '放映',
+  presentFromStart: '从头放映',
+  presentExit: '退出放映',
+  presentHintDesktop: '←/→ 翻页 · Esc 退出',
+  presentHintMobile: '左右滑动或点击两侧翻页 · 返回退出',
+  presentFirstPage: '已是第一页',
+  presentLastPage: '已是最后一页',
   documentNotOpened: '尚未打开文档'
 };
 

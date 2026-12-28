@@ -193,5 +193,12 @@ export const en: Strings = {
   emptyFile: 'The file is empty or unreadable',
   wrongPassword: 'Incorrect password',
   passwordRequired: 'Password required to open',
+  present: 'Present',
+  presentFromStart: 'Present from start',
+  presentExit: 'Exit presentation',
+  presentHintDesktop: 'Use ← / → to change page · Esc to exit',
+  presentHintMobile: 'Swipe or tap the sides to change page · Back to exit',
+  presentFirstPage: 'Already at the first page',
+  presentLastPage: 'Already at the last page',
   documentNotOpened: 'No document is open'
 };

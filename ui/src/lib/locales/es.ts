@@ -197,5 +197,12 @@ export const es: Strings = {
   emptyFile: 'El archivo está vacío o no se puede leer',
   wrongPassword: 'Contraseña incorrecta',
   passwordRequired: 'Se requiere contraseña para abrir',
+  present: 'Presentar',
+  presentFromStart: 'Presentar desde el inicio',
+  presentExit: 'Salir de la presentación',
+  presentHintDesktop: 'Usa ← / → para cambiar de página · Esc para salir',
+  presentHintMobile: 'Desliza o toca los lados para cambiar de página · Atrás para salir',
+  presentFirstPage: 'Ya estás en la primera página',
+  presentLastPage: 'Ya estás en la última página',
   documentNotOpened: 'No hay ningún documento abierto'
 };

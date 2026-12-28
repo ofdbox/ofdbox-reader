@@ -210,5 +210,12 @@ export const de: Strings = {
   emptyFile: 'Die Datei ist leer oder unlesbar',
   wrongPassword: 'Falsches Kennwort',
   passwordRequired: 'Kennwort zum Öffnen erforderlich',
+  present: 'Präsentieren',
+  presentFromStart: 'Von Anfang an präsentieren',
+  presentExit: 'Präsentation beenden',
+  presentHintDesktop: 'Mit ← / → Seite wechseln · Esc zum Beenden',
+  presentHintMobile: 'Wischen oder die Seiten antippen, um die Seite zu wechseln · Zurück zum Beenden',
+  presentFirstPage: 'Bereits auf der ersten Seite',
+  presentLastPage: 'Bereits auf der letzten Seite',
   documentNotOpened: 'Kein Dokument geöffnet'
 };

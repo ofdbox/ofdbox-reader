@@ -27,6 +27,15 @@
 
   <section class="group">
     <h3 class="group-title">{strings.readingSection}</h3>
+    <button class="row" onclick={() => onAction('present')}>
+      <span class="row-left">
+        <span class="row-icon"><Icon name="play" size={18} /></span>
+        <span class="row-label">{strings.presentFromStart}</span>
+      </span>
+      <span class="row-right">
+        <span class="chevron"><Icon name="chevron-right" size={16} /></span>
+      </span>
+    </button>
     <button
       class="row"
       role="switch"

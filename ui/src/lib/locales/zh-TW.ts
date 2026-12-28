@@ -187,5 +187,12 @@ export const zhTW: Strings = {
   emptyFile: '檔案為空或無法讀取',
   wrongPassword: '密碼不正確',
   passwordRequired: '需要開啟密碼',
+  present: '放映',
+  presentFromStart: '從頭放映',
+  presentExit: '退出放映',
+  presentHintDesktop: '←/→ 翻頁 · Esc 退出',
+  presentHintMobile: '左右滑動或點擊兩側翻頁 · 返回退出',
+  presentFirstPage: '已是第一頁',
+  presentLastPage: '已是最後一頁',
   documentNotOpened: '尚未開啟文件'
 };

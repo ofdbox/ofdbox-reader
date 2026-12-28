@@ -1,9 +1,14 @@
 package com.ofdbox.reader
 
 import android.content.Intent
+import android.os.Bundle
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
-import android.os.Bundle
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -20,6 +25,47 @@ class MainActivity : TauriActivity() {
     ExternalOpen.capture(this, intent)
   }
   private var webView: WebView? = null
+  private var presenting = false
+
+  /**
+   * Presentation mode owns the system bars and the screen-on flag on Android. The reader UI
+   * calls this through the JS bridge so the desktop and mobile browsers keep their own handlers.
+   */
+  private inner class PresentationBridge {
+    @JavascriptInterface
+    fun setPresentationActive(active: Boolean) {
+      applyPresentationMode(active)
+    }
+  }
+
+  private fun applyPresentationMode(active: Boolean) {
+    runOnUiThread {
+      presenting = active
+      val window = window
+      val controller = WindowCompat.getInsetsController(window, window.decorView)
+      if (active) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        controller.systemBarsBehavior =
+          WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+      } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        controller.show(WindowInsetsCompat.Type.systemBars())
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+      }
+    }
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus && presenting) applyPresentationMode(true)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    if (presenting) applyPresentationMode(true)
+  }
 
   /**
    * Tauri disables its own back handling, so the reader screen would exit the app instead of
@@ -28,6 +74,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    webView.addJavascriptInterface(PresentationBridge(), "OfdboxPresentation")
     onBackPressedDispatcher.addCallback(
       this,
       object : OnBackPressedCallback(true) {

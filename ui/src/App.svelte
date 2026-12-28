@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import HomeScreen from './screens/HomeScreen.svelte';
   import ReaderScreen from './screens/ReaderScreen.svelte';
-  import { app, reader, setTheme } from './lib/state.svelte';
+  import { app, presentationBridge, reader, setTheme } from './lib/state.svelte';
   import { isTauri } from './lib/engine-select';
   import { nativeShell, webShell } from './lib/shell';
   import type { ReaderPort } from './lib/port';
@@ -54,9 +54,14 @@
         });
     }
 
-    // The Android activity asks the page whether it wants the back gesture: a sheet closes
-    // first, then the reader returns home, and only the home screen lets the app exit.
+    // The Android activity asks the page whether it wants the back gesture: presentation exits
+    // first, then a sheet closes, then the reader returns home, and only the home screen lets
+    // the app exit.
     (window as unknown as { __ofdboxBack?: () => boolean }).__ofdboxBack = () => {
+      if (presentationBridge.active) {
+        presentationBridge.exit?.();
+        return true;
+      }
       if (app.sheet) {
         app.sheet = null;
         return true;
@@ -78,6 +83,7 @@
         const { invoke } = await import('@tauri-apps/api/core');
         const path = await invoke<string | null>('take_pending_open');
         if (path) {
+          if (presentationBridge.active) presentationBridge.exit?.();
           app.pendingOpen = path;
           app.screen = 'home';
         }
