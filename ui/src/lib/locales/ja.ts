@@ -172,6 +172,8 @@ export const ja: Strings = {
   engineProgress: (loaded, total) => `エンジンを読み込み中 ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded) => `エンジンを読み込み中 ${loaded} MB`,
   starting: '起動中…',
+  bootFailed: 'リーダーを起動できませんでした',
+  bootRetry: '再読み込み',
   openFailed: '開くのに失敗しました',
   readFileFailed: 'ファイルを読み取れません',
   engineError: 'エンジンエラー',

@@ -171,6 +171,8 @@ export const ko: Strings = {
   engineProgress: (loaded, total) => `엔진을 불러오는 중 ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded) => `엔진을 불러오는 중 ${loaded} MB`,
   starting: '시작 중…',
+  bootFailed: '리더를 시작하지 못했습니다',
+  bootRetry: '다시 불러오기',
   openFailed: '열기 실패',
   readFileFailed: '파일을 읽을 수 없습니다',
   engineError: '엔진 오류',

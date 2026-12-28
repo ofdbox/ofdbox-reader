@@ -175,6 +175,8 @@ export const en: Strings = {
   engineProgress: (loaded, total) => `Loading engine ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded) => `Loading engine ${loaded} MB`,
   starting: 'Starting…',
+  bootFailed: 'The reader failed to start',
+  bootRetry: 'Reload',
   openFailed: 'Failed to open',
   readFileFailed: 'Unable to read file',
   engineError: 'Engine error',

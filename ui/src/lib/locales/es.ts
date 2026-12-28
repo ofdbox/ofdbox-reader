@@ -178,6 +178,8 @@ export const es: Strings = {
   engineProgress: (loaded, total) => `Cargando motor ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded) => `Cargando motor ${loaded} MB`,
   starting: 'Iniciando…',
+  bootFailed: 'No se pudo iniciar el lector',
+  bootRetry: 'Recargar',
   openFailed: 'No se pudo abrir',
   readFileFailed: 'No se pudo leer el archivo',
   engineError: 'Error del motor',

@@ -4,6 +4,17 @@ All notable changes to OFDBox Reader are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Tauri startup**: the desktop shell no longer registers the browser build's offline
+  service worker. Old Tauri service worker caches are removed and the page reloads once
+  when needed, so an upgraded desktop app cannot stay on a stale app shell at the boot
+  overlay. Boot failures now retry once and then show a localized error with a reload
+  button instead of waiting on the loading screen; the native port also times out its
+  first IPC call so startup cannot hang indefinitely.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added
