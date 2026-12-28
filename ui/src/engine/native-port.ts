@@ -156,10 +156,6 @@ export async function pickNativeDocument(): Promise<string | null> {
   }
 }
 export async function createNativePort(): Promise<ReaderPort> {
-  const base = await invoke<string>('protocol_base');
-  let generation = 0;
-  let outline: OutlineItem[] = [];
-
   /** Rejects if a shell request does not answer in time, so its slot is not held forever. */
   function withDeadline<T>(work: Promise<T>, ms = 12_000): Promise<T> {
     return Promise.race([
@@ -169,6 +165,12 @@ export async function createNativePort(): Promise<ReaderPort> {
       )
     ]);
   }
+
+  // The first IPC call can race the WebView bridge during startup. Fail fast instead of
+  // leaving the boot overlay on screen forever; main.ts reloads once on a boot failure.
+  const base = await withDeadline(invoke<string>('protocol_base'), 5_000);
+  let generation = 0;
+  let outline: OutlineItem[] = [];
 
   async function fetchBitmap(url: string): Promise<ImageBitmap> {
     // A request the shell never answers (cancelled by the WebView, or a stuck render) would

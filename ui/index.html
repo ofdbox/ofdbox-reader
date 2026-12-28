@@ -48,6 +48,17 @@
         transition: width 140ms ease;
       }
       #boot .boot-pct { margin-top: 8px; font-size: 11px; opacity: 0.5; }
+      #boot .boot-retry {
+        margin-top: 14px;
+        padding: 7px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 6px;
+        background: #205295;
+        color: inherit;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
     </style>
   </head>
   <body>
@@ -127,12 +138,61 @@
     </script>
     <script type="module" src="/src/main.ts"></script>
     <script>
-      // Install as a home-screen app and keep working offline.
-      if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js').catch(() => {});
-        });
-      }
+      // Tauri serves the bundled frontend from its own origin and does not need an offline
+      // service worker. Earlier Tauri builds registered one, and its cache can keep serving a
+      // stale app shell after the desktop app updates, leaving the boot overlay on screen.
+      // Remove any old registration and its caches, then reload once to escape the old
+      // worker's control. The browser build keeps its offline service worker.
+      (function () {
+        var isTauri =
+          Boolean(window.__TAURI_INTERNALS__) ||
+          location.hostname === 'tauri.localhost' ||
+          location.protocol === 'tauri:';
+        if (isTauri) {
+          if ('serviceWorker' in navigator) {
+            var hadController = Boolean(navigator.serviceWorker.controller);
+            navigator.serviceWorker
+              .getRegistrations()
+              .then(function (registrations) {
+                return Promise.all(
+                  registrations.map(function (registration) {
+                    return registration.unregister();
+                  })
+                );
+              })
+              .then(function () {
+                if (!window.caches) return undefined;
+                return caches.keys().then(function (keys) {
+                  return Promise.all(
+                    keys.map(function (key) {
+                      return caches.delete(key);
+                    })
+                  );
+                });
+              })
+              .then(function () {
+                if (!hadController) return;
+                var flag = 'ofdbox:service-worker-reset';
+                var alreadyReloaded = false;
+                try {
+                  alreadyReloaded = Boolean(sessionStorage.getItem(flag));
+                  if (!alreadyReloaded) sessionStorage.setItem(flag, '1');
+                } catch (error) {
+                  // Session storage can be unavailable; allow the single recovery reload.
+                }
+                if (!alreadyReloaded) location.reload();
+              })
+              .catch(function () {});
+          }
+          return;
+        }
+        // Install as a home-screen app and keep working offline.
+        if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+          window.addEventListener('load', function () {
+            navigator.serviceWorker.register('./sw.js').catch(function () {});
+          });
+        }
+      })();
     </script>
   </body>
 </html>

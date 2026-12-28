@@ -193,6 +193,8 @@ export const fr: Strings = {
   engineProgress: (loaded, total) => `Chargement du moteur ${loaded} / ${total} Mo`,
   engineProgressUnknown: (loaded) => `Chargement du moteur ${loaded} Mo`,
   starting: 'Démarrage…',
+  bootFailed: 'Impossible de démarrer le lecteur',
+  bootRetry: 'Recharger',
   openFailed: 'Échec de l’ouverture',
   readFileFailed: 'Impossible de lire le fichier',
   engineError: 'Erreur du moteur',

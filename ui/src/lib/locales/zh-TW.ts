@@ -169,6 +169,8 @@ export const zhTW: Strings = {
   engineProgress: (loaded, total) => `正在載入引擎 ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded) => `正在載入引擎 ${loaded} MB`,
   starting: '正在啟動…',
+  bootFailed: '閱讀器啟動失敗',
+  bootRetry: '重新載入',
   openFailed: '開啟失敗',
   readFileFailed: '無法讀取檔案',
   engineError: '引擎錯誤',

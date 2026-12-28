@@ -55,6 +55,23 @@ export function reportEngineReady(): void {
   if (percent) percent.textContent = '100%';
 }
 
+/** Stops the progress bar and shows a localized error with a manual reload button. */
+export function showBootError(): void {
+  const { root, hint, fill, percent } = elements();
+  if (hint) hint.textContent = strings.bootFailed;
+  if (fill) fill.style.width = '100%';
+  if (percent) percent.textContent = '';
+  if (!root || root.querySelector('.boot-retry')) return;
+  const inner = root.querySelector<HTMLElement>('.boot-inner');
+  if (!inner) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'boot-retry';
+  button.textContent = strings.bootRetry;
+  button.addEventListener('click', () => window.location.reload());
+  inner.append(button);
+}
+
 /** Removes the overlay once the app has rendered. */
 export function hideBootOverlay(): void {
   const { root } = elements();

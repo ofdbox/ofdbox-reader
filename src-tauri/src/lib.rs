@@ -58,6 +58,57 @@ struct AppState {
     engine: EngineHandle,
 }
 
+/// Removes a legacy browser service worker before any page script runs.
+///
+/// Tauri serves the bundled frontend itself, so the offline worker used by the web build is
+/// unnecessary. Older Tauri builds registered one; WebView2 can keep serving its cached app
+/// shell after the desktop app updates, leaving the boot overlay on screen. This runs from the
+/// Tauri initialization script even when the old worker serves cached HTML, clears the
+/// registration and caches, and reloads once to leave the old worker's control.
+const LEGACY_SERVICE_WORKER_CLEANUP: &str = r#"
+(function () {
+  try {
+    if (window.top !== window || !('serviceWorker' in navigator)) return;
+    // A cached old Tauri page may still try to register its worker when it loads. Stop that
+    // before the cleanup below hands control back to a fresh page.
+    try {
+      navigator.serviceWorker.register = function () {
+        return Promise.reject(new Error('service workers are disabled in the Tauri shell'));
+      };
+    } catch (error) {}
+    var flag = 'ofdbox:service-worker-reset';
+    var alreadyReset = false;
+    try { alreadyReset = Boolean(sessionStorage.getItem(flag)); } catch (error) {}
+    var controlled = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker
+      .getRegistrations()
+      .then(function (registrations) {
+        return Promise.all(
+          registrations.map(function (registration) {
+            return registration.unregister();
+          })
+        );
+      })
+      .then(function () {
+        if (!window.caches) return undefined;
+        return caches.keys().then(function (keys) {
+          return Promise.all(
+            keys.map(function (key) {
+              return caches.delete(key);
+            })
+          );
+        });
+      })
+      .then(function () {
+        if (!controlled || alreadyReset) return;
+        try { sessionStorage.setItem(flag, '1'); } catch (error) { return; }
+        location.reload();
+      })
+      .catch(function () {});
+  } catch (error) {}
+})();
+"#;
+
 /// Read a document from a filesystem path or from an Android `content://` URI.
 ///
 /// Tauri's IPC cannot carry raw bodies on Android, so the bytes are read inside the shell:
@@ -691,7 +742,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .append_invoke_initialization_script(format!(
-            "\n;window.__OFDBOX_NATIVE_SHELL__ = {native_shell:?};"
+            "\n;window.__OFDBOX_NATIVE_SHELL__ = {native_shell:?};\n{LEGACY_SERVICE_WORKER_CLEANUP}"
         ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())

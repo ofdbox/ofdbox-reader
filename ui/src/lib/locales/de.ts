@@ -191,6 +191,8 @@ export const de: Strings = {
   engineProgress: (loaded, total) => `Engine wird geladen: ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded) => `Engine wird geladen: ${loaded} MB`,
   starting: 'Wird gestartet…',
+  bootFailed: 'Reader konnte nicht gestartet werden',
+  bootRetry: 'Neu laden',
   openFailed: 'Öffnen fehlgeschlagen',
   readFileFailed: 'Datei konnte nicht gelesen werden',
   engineError: 'Engine-Fehler',

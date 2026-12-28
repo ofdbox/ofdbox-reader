@@ -194,6 +194,8 @@ export const ptBR: Strings = {
   engineProgress: (loaded, total) => `Carregando mecanismo ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded) => `Carregando mecanismo ${loaded} MB`,
   starting: 'Iniciando…',
+  bootFailed: 'Não foi possível iniciar o leitor',
+  bootRetry: 'Recarregar',
   openFailed: 'Falha ao abrir',
   readFileFailed: 'Não foi possível ler o arquivo',
   engineError: 'Erro do mecanismo',

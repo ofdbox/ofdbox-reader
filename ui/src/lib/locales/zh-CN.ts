@@ -167,6 +167,8 @@ export const zhCN = {
   engineProgress: (loaded: string, total: string) => `正在加载引擎 ${loaded} / ${total} MB`,
   engineProgressUnknown: (loaded: string) => `正在加载引擎 ${loaded} MB`,
   starting: '正在启动…',
+  bootFailed: '阅读器启动失败',
+  bootRetry: '重新加载',
   openFailed: '打开失败',
   readFileFailed: '无法读取文件',
   engineError: '引擎错误',
